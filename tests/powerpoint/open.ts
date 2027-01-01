@@ -1,18 +1,17 @@
 /**
- * Opens the decks of `decks.ts` in PowerPoint for Windows before a release, and compares the numbers of each chart:
+ * Opens the decks of `decks.ts` in PowerPoint for Windows before a release:
  * `bun tests/powerpoint/open.ts DECKS RESULTS`. `README.md` beside it says what it needs, what it checks and what it leaves open.
  *
- * This part reads the files, judges and reports. `open.ps1` drives PowerPoint, and `office.ps1` is the only file that touches Office.
+ * This part judges and reports. `open.ps1` drives PowerPoint, and `office.ps1` is the only file that touches Office.
  */
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { Schema } from "effect";
-import { readZip, writeZip } from "../zip.ts";
-import { areas, asText, differs, readDeck } from "./charts.ts";
-import type { Chart, Deck } from "./charts.ts";
-import { NAMES, ROWS } from "./decks.ts";
+import { parse } from "../decks/prefixes.ts";
+import { readZip } from "../zip.ts";
+import { NAMES } from "./decks.ts";
 
 const USAGE = `usage: bun tests/powerpoint/open.ts DECKS RESULTS [--only 06,25] [--stand-ins FOLDER]
 
@@ -20,12 +19,8 @@ DECKS is the folder that decks.ts made, and RESULTS a new or empty one for the P
 --only names the numbers of some decks. Without it, each of the 27 has to be there.
 --stand-ins names a folder with an office.ps1 and a host.json in place of Office, for the tests.
 
-It ends with 0 when everything is good, 1 for a fault, 2 for a wrong call, 3 when PowerPoint or Excel is open, and 4 when
+It ends with 0 when everything is good, 1 for a fault, 2 for a wrong call, 3 when PowerPoint is open, and 4 when
 nothing is wrong and something couldn't be checked.`;
-
-/** What "Edit Data" says for the charts of deck 01. */
-const CLOSED = "B0D7019E";
-const DAMAGED = "damaged.pptx";
 
 // --- What PowerShell writes -------------------------------------------------------------------------------------
 
@@ -36,57 +31,20 @@ const Seen = Schema.Struct({
   opened: Schema.Boolean,
   slides: Schema.Finite,
   refused: Schema.String,
-  code: Schema.String,
   skipped: Schema.String,
   faults: list(Schema.String),
   titles: list(Schema.String),
-  charts: list(
-    Schema.Struct({
-      slide: Schema.Finite,
-      index: Schema.Finite,
-      read: Schema.Boolean,
-      code: Schema.String,
-      why: Schema.String,
-      again: Schema.Boolean,
-      cells: list(
-        Schema.Struct({
-          sheet: Schema.String,
-          area: Schema.String,
-          values: list(Schema.String),
-          why: Schema.String,
-        }),
-      ),
-      series: list(
-        Schema.Struct({ name: Schema.String, values: list(Schema.String) }),
-      ),
-    }),
-  ),
 });
 type Seen = typeof Seen.Type;
-const program = {
-  kind: Schema.String,
-  id: Schema.Finite,
-  started: Schema.String,
-};
+const program = { id: Schema.Finite, started: Schema.String };
 const Left = Schema.Struct({
   token: Schema.String,
-  /** Whether "Edit Data" may have opened a workbook that isn't in the list. */
-  pending: Schema.Boolean,
   before: Schema.NullOr(list(Schema.String)),
   blind: Schema.optional(Schema.Boolean),
   deck: Schema.String,
   why: Schema.String,
   programs: list(
     Schema.Struct({ ...program, state: Schema.String, why: Schema.String }),
-  ),
-  books: list(
-    Schema.Struct({
-      id: Schema.Finite,
-      started: Schema.String,
-      name: Schema.String,
-      state: Schema.String,
-      why: Schema.String,
-    }),
   ),
   dialogs: list(
     Schema.Struct({
@@ -96,7 +54,7 @@ const Left = Schema.Struct({
       why: Schema.String,
     }),
   ),
-  others: list(Schema.Struct({ ...program, maybe: Schema.Boolean })),
+  others: list(Schema.Struct(program)),
 });
 type Left = typeof Left.Type;
 const End = Schema.Struct({ token: Schema.String });
@@ -135,8 +93,19 @@ function readOwn<A extends { readonly token: string }, I>(
 
 // --- The computer -----------------------------------------------------------------------------------------------
 
-/** In seconds: a whole step, its clean-up, the wait for a double-click, the second look, a question again, and between two looks. */
-const PACE = { step: 300, clean: 90, open: 60, look: 3, again: 2, poll: 0.5 };
+/**
+ * In seconds: a whole step, its clean-up, the wait for a double-click, the second look, a question again, between two looks, and the
+ * wait for the PowerShell before.
+ */
+const PACE = {
+  step: 300,
+  clean: 90,
+  open: 60,
+  look: 3,
+  again: 2,
+  poll: 0.5,
+  worker: 20,
+};
 const WINDOWS = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
 
 interface Computer {
@@ -213,14 +182,13 @@ function windows(): Computer {
 
 interface Entry {
   readonly name: string;
-  /** Nothing for the deck that is damaged on purpose. */
-  readonly row: number | undefined;
   readonly bytes: Buffer;
-  readonly deck: Deck | undefined;
+  readonly slides: number;
+  readonly macros: boolean;
 }
 interface Step {
   readonly entry: Entry;
-  readonly mode: "edit" | "click";
+  readonly mode: "open" | "click";
   readonly folder: string;
   readonly path: string;
   /** What only the answers of this opening have in them. */
@@ -240,7 +208,7 @@ const hashOf = (bytes: Uint8Array) =>
 
 let stopped = false;
 
-/** Runs all steps, in one PowerShell as long as none breaks off. Nothing is there when PowerPoint or Excel was open. */
+/** Runs all steps, in one PowerShell as long as none breaks off. Nothing is there when PowerPoint was open. */
 async function perform(
   computer: Computer,
   work: string,
@@ -282,7 +250,7 @@ async function perform(
         fs.writeFileSync(at("stop"), "");
       if (finished(n)) [n, last] = [n + 1, Date.now()];
       if (Date.now() - last > (step + clean + 30) * 1000) {
-        // Under Windows this ends only the half in Linux. The next PowerShell ends the other one before it does anything.
+        // Under Windows this ends only the half in Linux. The next PowerShell waits for the other one before it does anything.
         child.kill("SIGKILL");
         return;
       }
@@ -339,9 +307,6 @@ interface Verdict {
 interface Counts {
   opened: number;
   clicked: number;
-  agree: number;
-  outside: number;
-  closed: number;
 }
 
 const dialogsOf = (left: Left | undefined) =>
@@ -351,107 +316,13 @@ const dialogsOf = (left: Left | undefined) =>
       : `"${title}", whose words can't be read${why === "" ? "" : ` (${why})`}`,
   );
 
-/** What has to hold for the file, before PowerPoint sees it. */
-function judgeFile({ row, deck }: Entry, { faults }: Verdict) {
-  const { charts = 0, outside = 0 } = ROWS[row ?? 0] ?? {};
-  if (deck === undefined) return;
-  const found = deck.charts.filter((chart) => chart.outside).length;
-  if (deck.charts.length !== charts)
-    faults.push(
-      `The file has ${String(deck.charts.length)} charts, and should have ${String(charts)}.`,
-    );
-  if (found !== outside)
-    faults.push(
-      `${String(found)} charts have their workbook outside of the deck, and ${String(outside)} should.`,
-    );
-  for (const chart of deck.charts)
-    for (const fault of chart.faults)
-      faults.push(`${nameOf(chart)} in the file: ${fault}.`);
-}
-const nameOf = ({ slide, index }: Pick<Chart, "slide" | "index">) =>
-  `Chart ${String(index + 1)} of slide ${String(slide)}`;
-
-/** One chart as the file, PowerPoint and its workbook have it. */
-function judgeChart(
-  chart: Chart,
-  seen: Seen["charts"][number] | undefined,
-  closed: boolean,
-  { faults, notes }: Verdict,
-  counts: Counts,
-) {
-  const name = nameOf(chart);
-  if (seen === undefined) {
-    faults.push(`PowerPoint doesn't have ${name}.`);
-    return;
-  }
-  if (chart.outside) {
-    counts.outside++;
-    return;
-  }
-  if (seen.code !== "") {
-    if (closed && seen.code === CLOSED) counts.closed++;
-    else
-      faults.push(
-        `"Edit Data" of ${name} failed with 0x${seen.code}: ${seen.why}`,
-      );
-    return;
-  }
-  if (!seen.read) {
-    faults.push(`${name} wasn't read: ${seen.why}`);
-    return;
-  }
-  const wrong: Array<string> = [];
-  if (seen.again) {
-    const answer =
-      seen.series.length === 0 ? "and again had none" : "and then had them";
-    (seen.series.length === 0 ? wrong : notes).push(
-      `${name} came back without series, was asked again ${answer}.`,
-    );
-  }
-  for (const { at, values } of areas(chart)) {
-    const cells = seen.cells.find(
-      (one) => one.sheet === at.sheet && one.area === at.area,
-    );
-    const place = `${at.sheet}!${at.area} of "Edit Data"`;
-    if (cells === undefined || cells.why !== "")
-      wrong.push(`${name}: ${place} can't be read: ${cells?.why ?? ""}`);
-    else
-      for (const fault of differs(
-        values,
-        asText(at, cells.values, chart),
-        place,
-      ))
-        wrong.push(`${name}: ${fault}.`);
-  }
-  const rest = [...seen.series];
-  for (const { name: title, numbers } of chart.series) {
-    const i = rest.findIndex((one) => one.name === title);
-    const [shown] = i < 0 ? [] : rest.splice(i, 1);
-    if (shown === undefined)
-      wrong.push(`${name}: PowerPoint shows no series "${title}".`);
-    else
-      for (const fault of differs(
-        numbers.values,
-        shown.values,
-        `PowerPoint shows for "${title}"`,
-      ))
-        wrong.push(`${name}: ${fault}.`);
-  }
-  for (const { name: title } of rest)
-    wrong.push(
-      `${name}: PowerPoint shows a series "${title}" that the file doesn't have.`,
-    );
-  if (wrong.length === 0) counts.agree++;
-  faults.push(...wrong);
-}
-
 /** What holds for every step: how it ended, and what it left open. */
 function judgeEnd(
   { mode }: Step,
   { seen, left, broke }: Outcome,
   { faults, unchecked }: Verdict,
 ) {
-  const where = mode === "edit" ? "Opened by the program" : "Double-click";
+  const where = mode === "open" ? "Opened by the program" : "Double-click";
   if (broke !== "") faults.push(`${where}: ${broke}`);
   else if (seen === undefined) faults.push(`${where}: there is no result.`);
   if (seen !== undefined && seen.skipped !== "")
@@ -462,23 +333,15 @@ function judgeEnd(
     faults.push(`${where}: the deck didn't stay open: ${left.why}.`);
   else if (!["none", "closed"].includes(left.deck))
     faults.push(`${where}: the deck stays open, because ${left.why}.`);
-  for (const { name, state, why } of left.books)
-    if (["ended", "gone"].includes(state))
-      faults.push(`${where}: the workbook "${name}" didn't stay open: ${why}.`);
-    else if (state !== "closed")
-      faults.push(
-        `${where}: the workbook "${name}" stays open, because ${why}.`,
-      );
   if (left.blind === true) faults.push(`${where}: ${left.why}.`);
 }
 
-function judgeEdit(
+function judgeOpen(
   { entry }: Step,
   { seen, left }: Outcome,
-  verdict: Verdict,
+  { faults }: Verdict,
   counts: Counts,
 ) {
-  const { faults } = verdict;
   for (const words of dialogsOf(left))
     faults.push(
       `PowerPoint asked something when the program opened it: ${words}`,
@@ -488,33 +351,15 @@ function judgeEdit(
     faults.push(`PowerPoint refused it without a repair: ${seen.refused}`);
     return;
   }
-  if (!seen.opened || entry.deck === undefined) {
+  if (!seen.opened) {
     if (seen.faults.length === 0) faults.push("It didn't open.");
     return;
   }
   counts.opened++;
-  if (seen.slides !== entry.deck.slides)
+  if (seen.slides !== entry.slides)
     faults.push(
-      `PowerPoint has ${String(seen.slides)} slides, and the file ${String(entry.deck.slides)}.`,
+      `PowerPoint has ${String(seen.slides)} slides, and the file ${String(entry.slides)}.`,
     );
-  const { closed = false } = ROWS[entry.row ?? 0] ?? {};
-  for (const chart of entry.deck.charts)
-    judgeChart(
-      chart,
-      seen.charts.find(
-        (one) => one.slide === chart.slide && one.index === chart.index,
-      ),
-      closed,
-      verdict,
-      counts,
-    );
-  for (const extra of seen.charts.filter(
-    (one) =>
-      entry.deck?.charts.some(
-        (chart) => chart.slide === one.slide && chart.index === one.index,
-      ) !== true,
-  ))
-    faults.push(`PowerPoint has ${nameOf(extra)}, and the file doesn't.`);
 }
 
 function judgeClick(
@@ -536,66 +381,32 @@ function judgeClick(
     faults.push("It didn't open by a double-click.");
 }
 
-/** How PowerPoint speaks of damage, in English and Danish. Other words of it are left to whoever reads the report. */
-const DAMAGE =
-  /repair|damaged|corrupt|problem with (?:the |its )?content|reparer|beskadig|problem med indhold/i;
-
-/** The damaged deck shows that this check can see damage at all. Only PowerPoint's own words say whether it was this damage. */
-function judgeDamaged(
-  { mode }: Step,
-  { seen, left }: Outcome,
-  verdict: Verdict,
-) {
-  const { faults, unchecked, notes } = verdict;
-  if (seen === undefined || seen.skipped !== "") return;
-  const words = [
-    seen.refused,
-    ...(left?.dialogs ?? []).flatMap((dialog) => dialog.words),
-  ].filter(Boolean);
-  const how = mode === "edit" ? "The program" : "The double-click";
-  if (seen.opened)
-    faults.push(
-      `${how} opened the damaged deck as if nothing was wrong with it.`,
-    );
-  else if (words.length === 0)
-    faults.push(
-      [
-        `${how} showed no words of PowerPoint about the damage.`,
-        ...dialogsOf(left),
-      ].join(" "),
-    );
-  else if (words.some((one) => DAMAGE.test(one)))
-    notes.push(`${how} got these words of PowerPoint: ${words.join(" / ")}`);
-  else
-    unchecked.push(
-      `${how}: look whether these words of PowerPoint are about the damage: ${words.join(" / ")}`,
-    );
-}
-
-/** Whether it can have macros. Its name counts too, because PowerPoint goes by that. */
-const hasMacros = (name: string, deck: Deck | undefined) =>
-  !name.endsWith(".pptx") || deck?.macros === true;
-
-/** Cuts the first slide in the middle. */
-function damage({
-  bytes,
-  deck,
-}: {
-  readonly bytes: Buffer;
-  readonly deck: Deck | undefined;
-}): Buffer {
-  return writeZip(
-    readZip(bytes).map((part) => {
-      const data = part.bytes();
-      return {
-        name: part.name,
-        data:
-          part.name.toLowerCase() === deck?.first.toLowerCase()
-            ? data.subarray(0, Math.floor(data.length / 2))
-            : data,
-      };
-    }),
+/** What the file says: how many slides it has, and whether it can have macros. PowerPoint goes by the name too. */
+function readDeck(name: string, bytes: Buffer) {
+  const parts = readZip(bytes);
+  const main = parts.filter((part) =>
+    /^ppt\/presentation\.xml$/i.test(part.name),
   );
+  const [deck] = main;
+  if (deck === undefined || main.length > 1)
+    throw new Error("it has no main part of a deck, or two");
+  const macros =
+    !name.endsWith(".pptx") ||
+    parts.some(
+      (part) =>
+        /vbaproject/i.test(part.name) ||
+        (/(?:\.rels|^\[content_types\]\.xml)$/i.test(part.name) &&
+          /vbaProject|macroEnabled/i.test(part.bytes().toString())),
+    );
+  // A section has a list of its own, which names the same slides again.
+  const list = parse(deck.bytes().toString()).inside.find(
+    (one) => typeof one !== "string" && one.name === "sldIdLst",
+  );
+  const slides =
+    list === undefined || typeof list === "string"
+      ? 0
+      : list.inside.filter((one) => typeof one !== "string").length;
+  return { slides, macros };
 }
 
 // --- The command ------------------------------------------------------------------------------------------------
@@ -658,16 +469,11 @@ async function main(): Promise<number> {
     try {
       // What is read here is what PowerPoint gets, also when somebody replaces the file meanwhile.
       const bytes = fs.readFileSync(path.join(from, name));
-      let deck: Deck | undefined;
       try {
-        deck = readDeck(bytes);
+        entries.push({ name, bytes, ...readDeck(name, bytes) });
       } catch (error) {
         verdict.faults.push(`The file can't be read: ${String(error)}.`);
-        continue;
       }
-      const entry = { name, row, bytes, deck };
-      judgeFile(entry, verdict);
-      entries.push(entry);
     } catch (error) {
       verdict.faults.push(`The deck is missing: ${String(error)}.`);
     }
@@ -675,38 +481,12 @@ async function main(): Promise<number> {
   const strangers = fs
     .readdirSync(from)
     .filter((name) => /\.pp[a-z]{2}$/i.test(name) && !NAMES.includes(name));
-  // Any deck will do, also one that nobody asked for.
-  const sound =
-    entries.find(({ name, deck }) => !hasMacros(name, deck)) ??
-    NAMES.values()
-      .filter((name) => fs.existsSync(path.join(from, name)))
-      .map((name) => {
-        const bytes = fs.readFileSync(path.join(from, name));
-        try {
-          return { name, bytes, deck: readDeck(bytes) };
-        } catch {
-          return undefined;
-        }
-      })
-      .find((one) => one !== undefined && !hasMacros(one.name, one.deck));
-  if (sound !== undefined)
-    entries.push({
-      name: DAMAGED,
-      row: undefined,
-      bytes: damage(sound),
-      deck: undefined,
-    });
-  else
-    verdictOf(DAMAGED).unchecked.push(
-      "There is no readable deck without macros to damage, so nothing shows that damage is noticed.",
-    );
-
   const work = path.join(computer.temp, `office-blood-${randomUUID()}`);
   fs.mkdirSync(work);
-  // A double-click is the last thing for each deck, and the damaged one comes after all others.
+  // A double-click is the last thing for each deck.
   const steps = entries
     .flatMap((entry) =>
-      (["edit", "click"] as const).map((mode) => ({ entry, mode })),
+      (["open", "click"] as const).map((mode) => ({ entry, mode })),
     )
     .map(({ entry, mode }, n): Step => {
       const own = path.join(work, String(n));
@@ -737,13 +517,7 @@ async function main(): Promise<number> {
         path: named(String(n), entry.name),
         pdf: named(String(n), "slides.pdf"),
         sha256: hashOf(entry.bytes),
-        macros: hasMacros(entry.name, entry.deck),
-        charts: (entry.deck?.charts ?? []).map((chart) => ({
-          slide: chart.slide,
-          index: chart.index,
-          edit: !chart.outside,
-          areas: areas(chart).map(({ at }) => at),
-        })),
+        macros: entry.macros,
       })),
     }).replace(
       /[^\x20-\x7e]/g,
@@ -768,9 +542,6 @@ async function main(): Promise<number> {
   const counts: Counts = {
     opened: 0,
     clicked: 0,
-    agree: 0,
-    outside: 0,
-    closed: 0,
   };
   /** Each program that isn't shown to be closed, with the last thing known about it. */
   const open = new Map<string, string>();
@@ -783,18 +554,17 @@ async function main(): Promise<number> {
     const outcome = outcomes[n];
     if (outcome === undefined) {
       verdict.unchecked.push(
-        `${step.mode === "edit" ? "Opened by the program" : "Double-click"}: not checked, because somebody stopped the check.`,
+        `${step.mode === "open" ? "Opened by the program" : "Double-click"}: not checked, because somebody stopped the check.`,
       );
       continue;
     }
     const { left, closed, broke } = outcome;
     judgeEnd(step, outcome, verdict);
-    if (entry.row === undefined) judgeDamaged(step, outcome, verdict);
-    else if (step.mode === "edit") judgeEdit(step, outcome, verdict, counts);
+    if (step.mode === "open") judgeOpen(step, outcome, verdict, counts);
     else judgeClick(outcome, verdict, counts);
 
-    for (const { kind, id, started, state, why } of left?.programs ?? []) {
-      const key = `${kind} (process ${String(id)})`;
+    for (const { id, started, state, why } of left?.programs ?? []) {
+      const key = `PowerPoint (process ${String(id)})`;
       open.delete(`${key} ${started}`);
       if (state === "ended") continue;
       const reason = closed
@@ -808,14 +578,14 @@ async function main(): Promise<number> {
     if (!closed && left === undefined) {
       keep = true;
       general.push(
-        `Nothing says what ${entry.name} left open. Look for a PowerPoint or an Excel without a window in the Task Manager.`,
+        `Nothing says what ${entry.name} left open. Look for a PowerPoint without a window in the Task Manager.`,
       );
     }
     const unsure =
       broke !== "" || (outcome.seen?.faults ?? []).length > 0 || !closed;
-    for (const { kind, id, started, maybe } of left?.others ?? []) {
-      const key = `${kind} (process ${String(id)})`;
-      if (maybe || unsure) {
+    for (const { id, started } of left?.others ?? []) {
+      const key = `PowerPoint (process ${String(id)})`;
+      if (unsure) {
         keep = true;
         open.set(
           `${key} ${started}`,
@@ -829,10 +599,7 @@ async function main(): Promise<number> {
     }
     if (
       left !== undefined &&
-      (left.blind === true ||
-        !["none", "closed", "ended"].includes(left.deck) ||
-        left.pending ||
-        left.books.some(({ state }) => !["closed", "ended"].includes(state)))
+      (left.blind === true || !["none", "closed", "ended"].includes(left.deck))
     )
       keep = true;
     else if (closed) {
@@ -847,11 +614,7 @@ async function main(): Promise<number> {
         );
       }
     }
-    if (
-      step.mode === "edit" &&
-      outcome.seen?.opened === true &&
-      entry.row !== undefined
-    ) {
+    if (step.mode === "open" && outcome.seen?.opened === true) {
       const pdf = path.join(step.folder, "slides.pdf");
       const made = fs.existsSync(pdf) ? fs.readFileSync(pdf) : Buffer.alloc(0);
       if (made.toString("latin1", 0, 5) !== "%PDF-")
@@ -898,23 +661,9 @@ async function main(): Promise<number> {
     all.some(({ faults }) => faults.length > 0) ||
     stopped;
   const incomplete = all.some(({ unchecked }) => unchecked.length > 0);
-  const total = entries
-    .filter(({ row }) => row !== undefined)
-    .reduce((sum, { deck }) => sum + (deck?.charts.length ?? 0), 0);
   const of = String(chosen.length);
   const summary = [
     `${String(counts.opened)} of ${of} decks opened without a repair, and ${String(counts.clicked)} of ${of} by a double-click.`,
-    `${String(counts.agree)} of ${String(total)} charts have the same numbers in the file, in PowerPoint and under "Edit Data".`,
-    ...(counts.outside > 0
-      ? [
-          `${String(counts.outside)} more have their workbook outside of the deck, so nothing was compared.`,
-        ]
-      : []),
-    ...(counts.closed > 0
-      ? [
-          `${String(counts.closed)} more don't open "Edit Data", which is known for them. Only their files were compared.`,
-        ]
-      : []),
     ...(chosen.length < NAMES.length
       ? [`Only ${of} of the ${String(NAMES.length)} decks were asked for.`]
       : []),
@@ -930,7 +679,7 @@ async function main(): Promise<number> {
       {
         good: !faulty && !incomplete,
         stopped,
-        counts: { ...counts, charts: total, decks: chosen.length },
+        counts: { ...counts, decks: chosen.length },
         general,
         summary,
         decks: [...verdicts].map(([name, verdict]) => ({

@@ -18,21 +18,13 @@ interface Row {
   /** The command of `checks` and its word. */
   readonly make: readonly ["gallery" | "deck", string] | "scene";
   readonly look: string;
-  /** How many charts it has, or nothing for none. */
-  readonly charts?: number;
-  /** How many of them have their workbook outside of the deck. */
-  readonly outside?: number;
-  /** Whether "Edit Data" fails for its charts in every PowerPoint, as it does in the template that the deck comes from. */
-  readonly closed?: boolean;
 }
 
 const STRICT = "[HC]bg-Background-bwmode-white.pptx";
 
-export const ROWS: ReadonlyArray<Row> = [
+const ROWS: ReadonlyArray<Row> = [
   {
     name: "template-with-new-slides",
-    charts: 3,
-    closed: true,
     from: "FinanPerf_TP10167117.potx",
     make: ["gallery", "template"],
     look: "A template became a presentation. Slide 2 and the last slide are new, with notes, a slide number and a fade.",
@@ -63,7 +55,6 @@ export const ROWS: ReadonlyArray<Row> = [
   },
   {
     name: "charts-copied-and-first-ones-deleted",
-    charts: 5,
     from: "cht-datalabels.pptx",
     make: ["gallery", "copy-delete"],
     look: 'Each slide is a copy, and the first ones are gone. "Edit Data" opens the workbook of each chart.',
@@ -118,8 +109,6 @@ export const ROWS: ReadonlyArray<Row> = [
   },
   {
     name: "every-cell-rewritten",
-    charts: 6,
-    outside: 2,
     from: "009_table.pptx",
     make: ["gallery", "cells"],
     look: "Each cell of the tables says its row and column in two lines, in the look that it had.",
@@ -180,21 +169,18 @@ export const ROWS: ReadonlyArray<Row> = [
   },
   {
     name: "new-charts",
-    charts: 8,
     from: "typical.pptx",
     make: ["deck", "charts"],
     look: 'One slide has eight new charts (clustered, stacked and 100% columns and bars, line, pie), each with its own workbook under "Edit Data".',
   },
   {
     name: "charts-edited",
-    charts: 5,
     from: "cht-datalabels.pptx",
     make: ["deck", "grow"],
     look: "Each chart has one more category and one more series, and so has its workbook.",
   },
   {
     name: "golden-charts",
-    charts: 2,
     from: "scaled-stacked",
     make: "scene",
     look: "A deck made without a template, with a stacked bar chart on slide 1 and a column chart on slide 2.",

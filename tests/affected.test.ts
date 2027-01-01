@@ -78,7 +78,6 @@ test("the check of PowerPoint has a test, which a change of its scripts or of a 
   const name = "tests/powerpoint.test.ts";
   for (const file of [
     "open.ts",
-    "charts.ts",
     "decks.ts",
     "open.ps1",
     "office.ps1",

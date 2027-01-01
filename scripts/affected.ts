@@ -115,7 +115,7 @@ const ROWS: ReadonlyArray<
   ],
   // The test starts the first one by its path, and that one starts or reads the others.
   [
-    /^tests\/powerpoint\/(?:(?:open|charts)\.ts|(?:stand-ins\/)?\w+\.ps1)$/,
+    /^tests\/powerpoint\/(?:open\.ts|(?:stand-ins\/)?\w+\.ps1)$/,
     () => ["tests/affected.test.ts", "tests/powerpoint.test.ts"],
   ],
   // Someone starts these by hand.

@@ -22,7 +22,6 @@ namespace OfficeCheck {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr size, StringBuilder text, uint flags, uint wait, out IntPtr result);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint GetLongPathName(string path, StringBuilder full, uint size);
-    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr window, uint what, ref Guid kind, [MarshalAs(UnmanagedType.IDispatch)] out object found);
     [DllImport("ole32.dll")] static extern int CoRegisterMessageFilter(IFilter filter, out IFilter old);
 
     public static int ProcessOf(long window) {
@@ -58,21 +57,6 @@ namespace OfficeCheck {
       return GetLongPathName(path, full, 32768) == 0 ? path : full.ToString();
     }
     public static object Running(string name) { return Marshal.GetActiveObject(name); }
-    // A window of a workbook gives the object model of its own Excel, which the list of running objects may not have.
-    public static object BookWindow(int process) {
-      object found = null;
-      EnumWindows((window, data) => {
-        uint owner; GetWindowThreadProcessId(window, out owner);
-        if (owner != process) { return true; }
-        EnumChildWindows(window, (child, more) => {
-          var dispatch = new Guid("00020400-0000-0000-C000-000000000046");
-          if (Kind(child) == "EXCEL7") { AccessibleObjectFromWindow(child, 0xFFFFFFF0, ref dispatch, out found); }
-          return found == null;
-        }, IntPtr.Zero);
-        return found == null;
-      }, IntPtr.Zero);
-      return found;
-    }
     public static int WaitWhenBusy() { IFilter old; return CoRegisterMessageFilter(new Filter(), out old); }
   }
   [ComImport, Guid("00000016-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -92,7 +76,7 @@ namespace OfficeCheck {
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 [void][OfficeCheck.Win]::WaitWhenBusy()
 
-# Every PowerPoint and Excel. Windows sometimes gives an empty list of processes, and a real one has this PowerShell in it.
+# Every PowerPoint. Windows sometimes gives an empty list of processes, and a real one has this PowerShell in it.
 function Get-Programs {
   $all = @()
   foreach ($ask in 1, 2) {
@@ -101,16 +85,16 @@ function Get-Programs {
     $all = @()
   }
   if ($all.Count -eq 0) { throw 'Windows gave no list of processes' }
-  $ours = @($all | Where-Object { $_.ProcessName -in 'POWERPNT', 'EXCEL' })
+  $ours = @($all | Where-Object { $_.ProcessName -eq 'POWERPNT' })
   $commands = @{}
   if ($ours.Count -gt 0) {
-    try { foreach ($row in @(Get-CimInstance Win32_Process -Filter "Name='POWERPNT.EXE' OR Name='EXCEL.EXE'" -OperationTimeoutSec 10 -ErrorAction Stop)) { $commands[[int]$row.ProcessId] = [string]$row.CommandLine } } catch { }
+    try { foreach ($row in @(Get-CimInstance Win32_Process -Filter "Name='POWERPNT.EXE'" -OperationTimeoutSec 10 -ErrorAction Stop)) { $commands[[int]$row.ProcessId] = [string]$row.CommandLine } } catch { }
   }
   foreach ($one in $ours) {
     # Windows tells nobody when the program of another user started. Such a program is never one of this check.
     $started = try { $one.StartTime.ToUniversalTime().Ticks.ToString() } catch { '' }
     if ($one.HasExited) { continue }
-    [pscustomobject]@{ kind = $(if ($one.ProcessName -eq 'EXCEL') { 'Excel' } else { 'PowerPoint' }); id = [int]$one.Id; started = $started; command = [string]$commands[[int]$one.Id]; process = $one }
+    [pscustomobject]@{ id = [int]$one.Id; started = $started; command = [string]$commands[[int]$one.Id]; process = $one }
   }
 }
 
@@ -120,16 +104,6 @@ function Stop-Program($program) { $program.process.Kill() }
 function Get-WindowOwner($handle) { [OfficeCheck.Win]::ProcessOf([long]$handle) }
 function New-PowerPoint { New-Object -ComObject PowerPoint.Application }
 function Get-RunningPowerPoint { [OfficeCheck.Win]::Running('PowerPoint.Application') }
-
-function Get-RunningExcel([int]$id) {
-  try {
-    $excel = [OfficeCheck.Win]::Running('Excel.Application')
-    if ((Get-WindowOwner $excel.Hwnd) -eq $id) { return $excel }
-  } catch { }
-  $window = [OfficeCheck.Win]::BookWindow($id)
-  if ($null -eq $window) { throw 'it gives no way to ask it' }
-  $window.Application
-}
 
 function Start-ByDoubleClick([string]$path) { Start-Process -FilePath $path }
 

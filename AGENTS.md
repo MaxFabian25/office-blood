@@ -93,7 +93,7 @@ A pull request runs only the tests that its change can affect. `scripts/affected
 | `tests/decks/model.ts`, `tests/decks/many.ts`                  | A deck with everything that the package reads, and decks with very many of each thing in it. `tests/deck-growth.test.ts` doubles them |
 | `checks/src/deck_cost.blood`                                   | Measures each kind of call on a deck                                                                                                  |
 | `checks/src/gallery.blood`                                     | Changes that somebody can see, for the decks that PowerPoint itself opens                                                             |
-| `tests/powerpoint/`                                            | Opens decks in PowerPoint itself before a release and compares their charts, as its `README.md` says. CI only has stand-ins for it    |
+| `tests/powerpoint/`                                            | Opens decks in PowerPoint itself before a release, as its `README.md` says. CI only has stand-ins for it                              |
 
 | File of `npm`                                     | What it does                                                                                         |
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
