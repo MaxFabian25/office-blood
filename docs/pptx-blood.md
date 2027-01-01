@@ -125,7 +125,7 @@ What PowerPoint does was measured with PowerPoint for Windows 16.0.20625, by tak
 - **IDs cross as texts.** The key of an ID says which file it belongs to, so `Deck.shape_id` refuses one from another file.
 - **What the types of Blood rule out, the kernel refuses in words,** such as a negative width or a cell `7B`. It is a `RequestRefusal`.
 - **The sentences are those of the two packages.** `NAMES` in `call.blood` puts the TypeScript name in place of a Blood one, and a test finds a name that is missing there.
-- **The module is built for size with `--opt s`,** 3.11 MB or 1.15 MB with gzip. `-O3` was a quarter larger and no faster beyond the noise on a sheet with 838,000 cells, and `--opt z` took about half as long again.
+- **The module is built for size with `--opt s`,** 3.12 MB or 1.13 MB with gzip. `-O3` was a quarter larger and no faster beyond the noise on a sheet with 838,000 cells, and `--opt z` took about half as long again.
 - **A Worker takes files up to 16 MB** instead of 20 as in Blood, because JavaScript holds the old file and the new one beside the module.
 
 ## Files from strangers
