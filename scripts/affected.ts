@@ -72,11 +72,23 @@ const LARGE_DECKS: ReadonlySet<string> = new Set([
   FULL,
 ]);
 export const PARTS = ["all", "decks", "others"] as const;
-/** The names that belong to a part. Each name is in one of the two. */
-export const inPart = (part: (typeof PARTS)[number], names: Names): Names =>
+/**
+ * The names that belong to a part. Each is in one of the two, but a test file that changed is in both: `effect-config tests` takes a
+ * choice without it for a mistake, and then runs everything.
+ */
+export const inPart = (
+  part: (typeof PARTS)[number],
+  names: Names,
+  changed: Names,
+): Names =>
   part === "all"
     ? names
-    : names.filter((name) => LARGE_DECKS.has(name) === (part === "decks"));
+    : names.filter(
+        (name) =>
+          LARGE_DECKS.has(name) === (part === "decks") ||
+          changed.includes(name),
+      );
+
 interface All {
   /** The tests in Blood and every test file. */
   readonly everyTest: Names;
@@ -180,7 +192,9 @@ const main = Effect.gen(function* () {
         .filter((file) => file !== ""),
     catch: cannot,
   });
-  yield* Console.log(JSON.stringify(inPart(part, (yield* chooser)(files))));
+  yield* Console.log(
+    JSON.stringify(inPart(part, (yield* chooser)(files), files)),
+  );
 });
 
 if (import.meta.main) await Effect.runPromise(main);
