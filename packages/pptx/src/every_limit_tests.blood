@@ -23,7 +23,7 @@ fn least_for(file: Vec<u8>, i: u64) -> u64 {
 
 /// One call that changes the deck, as the dice say. The dice roll as often whether it is taken or not.
 fn any_call(mut d: Deck, mut dice: Dice, picture: MediaId, is_made: bool) -> str {
-    let (kind, a, b, n) = (dice.roll(13), dice.roll(5040), dice.roll(5040), dice.roll(300))
+    let (kind, a, b, n) = (dice.roll(15), dice.roll(5040), dice.roll(5040), dice.roll(300))
     let new = any_shape(mut dice, picture, 1)
     let chart = any_chart(mut dice).data
     let slides = d.slides()
@@ -45,6 +45,12 @@ fn any_call(mut d: Deck, mut dice: Dice, picture: MediaId, is_made: bool) -> str
             },
             8 => { let _ = d.add_shape(slide, new)? },
             9 => { let shapes = d.read(slide)?.shapes; if shapes.len() > 0 { d.remove_shape(shapes[b % shapes.len()].id)? } },
+            13 | 14 => {
+                // The full deck has a master of its own, and the other one has the same as the deck here.
+                let from = if n % 3 == 0 { open_file(full_deck()) } else { open_file(deck_file(rich_made())) }
+                let slides = from.slides()
+                let _ = d.take_slides(from, if b % 2 == 0 { slides } else { [slides[slides.len() - 1]] }, if kind == 13 { .Source } else { .Destination })?
+            },
             _ => d.start_section(slide, "part $n")?,
         }
         ""
@@ -60,12 +66,24 @@ fn changed_by_dice(file: Vec<u8>, limits: Limits, seed: u64, takes: Vec<bool>, m
     d.finish(if seed % 2 == 0 { .AsItWas } else { .Presentation })?.file.clone()
 }
 
+/// How long a part is without the numbers in the IDs of relations. After a refused call, a new relation gets a higher one than without it.
+fn bytes_without_ids(xml: [u8]) -> u64 {
+    let out = xml.len
+    for i in 3..xml.len {
+        if xml[i - 3] != 'r' || xml[i - 2] != 'I' || xml[i - 1] != 'd' { continue }
+        let end = i
+        while end < xml.len && xml[end] >= '0' && xml[end] <= '9' { end += 1 }
+        out -= end - i
+    }
+    out
+}
+
 /// What each slide shows, and the parts with their lengths.
 fn listed_whole(file: Vec<u8>) -> str {
     try {
         let out = shown_in(Deck.open(file.clone(), Limits {})?)
         let package = checked(try opc.Package.open(file.clone(), opc.Limits {}))?
-        for part in package.parts() { out.push("${part.text()} ${checked(try package.size(part))?}\n") }
+        for part in package.parts() { out.push("${part.text()} ${bytes_without_ids(checked(try package.bytes(part))?)}\n") }
         out
     } catch { FileRefusal { message, .. } => message }
 }

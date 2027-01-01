@@ -17,6 +17,8 @@ const OFFICE_TYPE = "application/vnd.openxmlformats-officedocument.";
 const TYPES: Readonly<Record<string, string>> = {
   "ppt/presentation.xml": `${PRESENTATION}presentation.main+xml`,
   "ppt/viewProps.xml": `${PRESENTATION}viewProps+xml`,
+  "ppt/tableStyles.xml": `${PRESENTATION}tableStyles+xml`,
+  "ppt/fonts/font1.fntdata": "application/x-fontdata",
   "ppt/slides/slide1.xml": `${PRESENTATION}slide+xml`,
   "ppt/slides/slide2.xml": `${PRESENTATION}slide+xml`,
   "ppt/slides/slide3.xml": `${PRESENTATION}slide+xml`,
@@ -47,7 +49,7 @@ const AREA = `<a:off x="100" y="200"/><a:ext cx="3000" cy="400"/>`;
 const HEAD = `<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>`;
 const words = (text: string) => `<a:p><a:r><a:t>${text}</a:t></a:r></a:p>`;
 const shape = (id: string, name: string, body: string, mark = "") =>
-  `<p:sp>${about("Sp", id, name, mark)}<p:spPr/><p:txBody><a:bodyPr/>${body}</p:txBody></p:sp>`;
+  `<p:sp>${about("Sp", id, name, mark)}<p:spPr/><p:style><a:lnRef idx="0"/><a:fillRef idx="0"/><a:effectRef idx="0"/><a:fontRef idx="none"/></p:style><p:txBody><a:bodyPr/>${body}</p:txBody></p:sp>`;
 const frame = (id: string, name: string, uri: string, inside: string) =>
   `<p:graphicFrame>${about("GraphicFrame", id, name)}<p:xfrm>${AREA}</p:xfrm><a:graphic><a:graphicData uri="${uri}">${inside}</a:graphicData></a:graphic></p:graphicFrame>`;
 const picture = (id: string, name: string, blip: string, mark = "") =>
@@ -123,7 +125,7 @@ const FIRST = [
     "16",
     "Table",
     "t/table",
-    `<a:tbl><a:tblPr firstRow="1"/><a:tblGrid><a:gridCol w="10"/><a:gridCol w="10"/></a:tblGrid><a:tr h="5"><a:tc><a:txBody><a:bodyPr/>${words("cell {{x}}")}</a:txBody><a:tcPr marL="1" anchor="ctr"><a:solidFill><a:schemeClr val="bg1"/></a:solidFill></a:tcPr></a:tc><a:tc gridSpan="1"><a:txBody><a:bodyPr/>${words("b")}</a:txBody></a:tc></a:tr></a:tbl>`,
+    `<a:tbl><a:tblPr firstRow="1"><a:tableStyleId>{T}</a:tableStyleId></a:tblPr><a:tblGrid><a:gridCol w="10"/><a:gridCol w="10"/></a:tblGrid><a:tr h="5"><a:tc><a:txBody><a:bodyPr/>${words("cell {{x}}")}</a:txBody><a:tcPr marL="1" anchor="ctr"><a:solidFill><a:schemeClr val="bg1"/></a:solidFill></a:tcPr></a:tc><a:tc gridSpan="1"><a:txBody><a:bodyPr/>${words("b")}</a:txBody></a:tc></a:tr></a:tbl>`,
   ),
   shape(
     "17",
@@ -161,7 +163,7 @@ export const DECK: Readonly<Record<string, string>> = {
     ["rId1", "officeDocument", "ppt/presentation.xml"],
     ["rId{n}x", "extra", "docProps/app.xml"],
   ),
-  "ppt/presentation.xml": `<p:presentation ${NAMES}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:notesMasterIdLst><p:notesMasterId r:id="rId2"/></p:notesMasterIdLst><p:sldIdLst><p:sldId id="256" r:id="rId3"/><p:sldId id="257" r:id="rId4"/><p:sldId id="258" r:id="rId5"/><p:sldId id="259" r:id="rId6"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/><p:custShowLst><p:custShow name="Short{n}" id="{n}"><p:sldLst><p:sld r:id="rId4"/><p:sld r:id="rId3"/></p:sldLst></p:custShow></p:custShowLst><p:defaultTextStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:defaultTextStyle><p:extLst><p:ext uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}"><p14:sectionLst><p14:section name="Part" id="{{n}}"><p14:sldIdLst><p14:sldId id="256"/><p14:sldId id="257"/><p14:sldId id="258"/><p14:sldId id="{1000+n}"/></p14:sldIdLst></p14:section><p14:section name="End" id="{E}"><p14:sldIdLst><p14:sldId id="259"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst></p:presentation>`,
+  "ppt/presentation.xml": `<p:presentation ${NAMES}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:notesMasterIdLst><p:notesMasterId r:id="rId2"/></p:notesMasterIdLst><p:sldIdLst><p:sldId id="256" r:id="rId3"/><p:sldId id="257" r:id="rId4"/><p:sldId id="258" r:id="rId5"/><p:sldId id="259" r:id="rId6"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/><p:embeddedFontLst><p:embeddedFont><p:font typeface="Font{n}"/><p:regular r:id="fontA"/></p:embeddedFont></p:embeddedFontLst><p:custShowLst><p:custShow name="Short{n}" id="{n}"><p:sldLst><p:sld r:id="rId4"/><p:sld r:id="rId3"/></p:sldLst></p:custShow></p:custShowLst><p:defaultTextStyle><a:lvl1pPr><a:defRPr sz="1400" b="1"><a:solidFill><a:srgbClr val="AA0000"/></a:solidFill><a:latin typeface="Arial"/></a:defRPr></a:lvl1pPr></p:defaultTextStyle><p:extLst><p:ext uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}"><p14:sectionLst><p14:section name="Part" id="{{n}}"><p14:sldIdLst><p14:sldId id="256"/><p14:sldId id="257"/><p14:sldId id="258"/><p14:sldId id="{1000+n}"/></p14:sldIdLst></p14:section><p14:section name="End" id="{E}"><p14:sldIdLst><p14:sldId id="259"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst></p:presentation>`,
   "ppt/_rels/presentation.xml.rels": relations(
     ["rId1", "slideMaster", "slideMasters/slideMaster1.xml"],
     ["rId2", "notesMaster", "notesMasters/notesMaster1.xml"],
@@ -171,8 +173,12 @@ export const DECK: Readonly<Record<string, string>> = {
     ["rId6", "slide", "slides/slide4.xml"],
     ["rId7", "viewProps", "viewProps.xml"],
     ["rId8", "theme", "theme/theme1.xml"],
+    ["styles", "tableStyles", "tableStyles.xml"],
+    ["fontA", "font", "fonts/font1.fntdata"],
     ["rId{n}x", "extra", "extra.xml"],
   ),
+  "ppt/tableStyles.xml": `<a:tblStyleLst ${NAMES} def="{T}"><a:tblStyle styleId="{T}" styleName="Style{n}"><a:wholeTbl><a:tcTxStyle b="on"/><a:tcStyle/></a:wholeTbl></a:tblStyle></a:tblStyleLst>`,
+  "ppt/fonts/font1.fntdata": "font",
   "ppt/viewProps.xml": `<p:viewPr ${NAMES}><p:outlineViewPr><p:cViewPr/><p:sldLst><p:sld r:id="rId1" collapse="1"/><p:sld r:id="rId2"/></p:sldLst></p:outlineViewPr></p:viewPr>`,
   "ppt/_rels/viewProps.xml.rels": relations(
     ["rId1", "slide", "slides/slide1.xml"],

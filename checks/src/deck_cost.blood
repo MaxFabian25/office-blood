@@ -11,14 +11,15 @@ namespace checks.deck_cost
 @derive(std.Json) struct Calls { file: str, calls: Vec<Call> }
 
 /// Calls that follow each other on one deck. `finish` comes behind the last.
-const PLANS: [str; 29] = [
+const PLANS: [str; 33] = [
     "read", "read-last", "layouts", "text text", "echo", "cell", "png picture picture", "svg picture", "pixels", "fill", "fill-first", "notes notes", "notes-last", "morph fade none", "group remove-new", "table", "place", "chart", "numbers", "remove", "section",
     "section-first", "copy copy-copy delete-copy delete-copy", "copy delete", "delete-second", "delete-last", "move", "move-first", "add",
+    "other take take-again", "other adapt", "other take-into", "other adapt-into",
 ]
 
 /// What the calls are about, besides the shapes of the first slide as it was opened. Those are there once, because they can be most of what
 /// the program holds.
-struct About { slides: Vec<pptx_blood.SlideId>, layout: Option<pptx_blood.LayoutId>, layouts: Vec<pptx_blood.Layout>, picture: Option<pptx_blood.MediaId> = .None, added: Option<pptx_blood.ShapeId> = .None, copies: Vec<pptx_blood.SlideId> = [] }
+struct About { other: Option<pptx_blood.Deck> = .None, slides: Vec<pptx_blood.SlideId>, layout: Option<pptx_blood.LayoutId>, layouts: Vec<pptx_blood.Layout>, picture: Option<pptx_blood.MediaId> = .None, added: Option<pptx_blood.ShapeId> = .None, copies: Vec<pptx_blood.SlideId> = [] }
 
 const SVG: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>"
 
@@ -98,10 +99,42 @@ fn call(mut d: pptx_blood.Deck, what: str, shapes: Vec<pptx_blood.Shape>, mut a:
         "delete-last" => d.delete_slide(end)?,
         "move" => d.move_slide(end, 0)?,
         "move-first" => d.move_slide(first, a.slides.len().to_u32() - 1)?,
+        // Every slide of a deck comes into a copy of it, or into a new one.
+        "other" => a.other = .Some(without_section_zooms(d)?),
+        "take" | "take-again" | "adapt" => if a.other is .Some(other) { let _ = d.take_slides(other, each_once(other.slides()), if what == "adapt" { .Destination } else { .Source })? },
+        "take-into" | "adapt-into" => if a.other is .Some(other) {
+            let new = checks.pptx.small_deck()?
+            let _ = new.take_slides(other, each_once(other.slides()), if what == "take-into" { .Source } else { .Destination })?
+            let _ = (move new).finish(.AsItWas)?
+        },
         "add" => { let c = checks.pptx.Change {}; checks.pptx.add(mut d, mut c)? },
         _ => return false,
     }
     true
+}
+
+/// A list that names one slide thousands of times gives thousands of copies of it, and a call may not look through so much.
+fn each_once(slides: Vec<pptx_blood.SlideId>) -> Vec<pptx_blood.SlideId> {
+    let out: Vec<pptx_blood.SlideId> = []
+    for s in slides { if out.is_empty() || s != out[out.len() - 1] { out.push(s) } }
+    out
+}
+
+/// The same deck for another one that takes its slides. A slide with a zoom on a section can't come along, so those are called something else.
+fn without_section_zooms(d: pptx_blood.Deck) -> pptx_blood.Deck fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let file = d.clone().finish(.AsItWas)?.file.clone()
+    let renamed: Option<Vec<u8>> = try renamed_zooms(file)
+    pptx_blood.Deck.open(renamed ?? file, pptx_blood.Limits {})?
+}
+
+fn renamed_zooms(file: Vec<u8>) -> Vec<u8> fails { opc.Refused } {
+    let c = opc.Change.of(opc.Package.open(file.clone(), opc.Limits {})?)
+    for part in c.before().parts() {
+        if !part.text().contains("/slides/") || !part.text().ends_with(".xml") { continue }
+        let xml = std.text.from_utf8(c.bytes(part)?) ?? continue
+        if xml.contains("ectionZmObj") || xml.contains("ummaryZmObj") { c.replace(part, xml.replace("sectionZmObj", "someZmObj").replace("summaryZmObj", "allZmObj"))? }
+    }
+    c.finish()?
 }
 
 /// Every name and value is another one, and there is one more category.

@@ -154,6 +154,12 @@ test "the styles of the tables come along, and a style with the same ID stays as
 /// The same deck with slides of another size.
 fn sized(file: Vec<u8>, width: u64, height: u64) -> Vec<u8> { swapped(file, MAIN, "</p:sldIdLst>", "</p:sldIdLst><p:sldSz cx=\"$width\" cy=\"$height\"/>") }
 
+test "slides get free numbers, also when the highest one is taken" {
+    let full = swapped(here(), MAIN, "<p:sldId id=\"256\"", "<p:sldId id=\"2147483646\"")
+    let (a, _) = taken_from(full, three_file(), [0, 1, 2], .Source)
+    assert titles(a.deck) == "ZABC" && numbers_in(a.file) == "2147483646 2147483647 256 257"
+}
+
 test "a slide of another size is made to fit and stands in the middle, and a layout is stretched" {
     let placed = sp("A", "<a:p><a:pPr marL=\"1000\" indent=\"-500\"/><a:r><a:rPr sz=\"1800\"/><a:t>a</a:t></a:r></a:p>").replace("<p:spPr/>", "<p:spPr><a:xfrm><a:off x=\"100\" y=\"200\"/><a:ext cx=\"300\" cy=\"400\"/></a:xfrm></p:spPr>")
     let group = "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"5\" name=\"G\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"10\" cy=\"10\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"10\" cy=\"10\"/></a:xfrm></p:grpSpPr>$placed</p:grpSp>"
@@ -161,7 +167,7 @@ test "a slide of another size is made to fit and stands in the middle, and a lay
     let (a, said) = taken_from(sized(here(), 16000, 9000), there, [0], .Source)
     let new = part_text(a.file, "ppt/slides/slide2.xml")
     // Three times as large, and 2,000 from each side.
-    assert said == "1 LetterSize \n" && count_of(new, "<a:off x=\"2300\" y=\"600\"/><a:ext cx=\"900\" cy=\"1200\"/>") == 1 && new.contains("marL=\"3000\" indent=\"-1500\"") && count_of(new, "sz=\"5400\"") == 2
+    assert said == "0 LetterSize \n1 LetterSize \n" && count_of(new, "<a:off x=\"2300\" y=\"600\"/><a:ext cx=\"900\" cy=\"1200\"/>") == 1 && new.contains("marL=\"3000\" indent=\"-1500\"") && count_of(new, "sz=\"5400\"") == 2
     // What is in the group keeps its own measure, because the group as a whole grows.
     assert new.contains("<a:off x=\"2000\" y=\"0\"/><a:ext cx=\"30\" cy=\"30\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"10\" cy=\"10\"/>") && count_of(new, "<a:off x=\"100\" y=\"200\"/>") == 1
     assert new.contains("<a:off x=\"2003\" y=\"6\"/><a:ext cx=\"9\" cy=\"12\"/>")
@@ -169,6 +175,55 @@ test "a slide of another size is made to fit and stands in the middle, and a lay
     assert part_text(a.file, "ppt/slideLayouts/slideLayout3.xml").contains("<a:off x=\"400\" y=\"600\"/><a:ext cx=\"12000\" cy=\"1200\"/>")
     let (b, said) = taken_from(sized(here(), 4000, 3000), there, [0], .Source)
     assert said == "" && part_text(b.file, "ppt/slides/slide2.xml").contains("<a:off x=\"100\" y=\"200\"/><a:ext cx=\"300\" cy=\"400\"/>")
+}
+
+test "the drawing of SmartArt grows with the slide, and a master without sizes is named" {
+    let drawing = Extra { name: "ppt/diagrams/drawing1.xml", content: "application/vnd.ms-office.drawingml.diagramDrawing+xml", xml: "<d:drawing xmlns:d=\"http://schemas.microsoft.com/office/drawing/2008/diagram\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><d:sp><d:spPr><a:xfrm><a:off x=\"10\" y=\"20\"/><a:ext cx=\"30\" cy=\"40\"/></a:xfrm></d:spPr><d:txBody><a:p><a:r><a:rPr sz=\"1000\"/></a:r></a:p></d:txBody><d:txXfrm><a:off x=\"1\" y=\"2\"/><a:ext cx=\"3\" cy=\"4\"/></d:txXfrm></d:sp></d:drawing>" }
+    let lost = sp("L", p("l")).replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"body\" idx=\"4294967295\"/></p:nvPr>")
+    let there = sized(deck_file(Made { pages: [Page { shapes: lost, links: [("diagramDrawing", "ppt/diagrams/drawing1.xml")] }], parts: [drawing] }), 4000, 3000)
+    let (a, said) = taken_from(sized(here(), 16000, 9000), there, [0], .Source)
+    let new = part_text(a.file, "ppt/diagrams/drawing1.xml")
+    assert new.contains("<a:off x=\"30\" y=\"60\"/><a:ext cx=\"90\" cy=\"120\"/>") && new.contains("<a:off x=\"3\" y=\"6\"/><a:ext cx=\"9\" cy=\"12\"/>") && new.contains("sz=\"3000\"")
+    assert said == "0 LetterSize \n" && part_text(a.file, "ppt/slides/slide2.xml").contains("sz=\"5400\"")
+    let styled = part_text(there, "ppt/slideMasters/slideMaster1.xml").replace("</p:sldMaster>", "<p:txStyles/></p:sldMaster>")
+    let (b, said) = taken_from(here(), with_part(there, "ppt/slideMasters/slideMaster1.xml", styled), [0], .Source)
+    assert said == "" && part_text(b.file, "ppt/diagrams/drawing1.xml").contains("<a:ext cx=\"68580\" cy=\"91440\"/>")
+}
+
+/// A deck whose presentation says how letters look that nothing else describes.
+fn lettered(file: Vec<u8>, size: str, rest: str) -> Vec<u8> { swapped(file, MAIN, "</p:sldIdLst>", "</p:sldIdLst><p:defaultTextStyle><a:lvl1pPr><a:defRPr $size>$rest</a:defRPr></a:lvl1pPr></p:defaultTextStyle>") }
+
+test "letters that only the presentation describes keep their size and, with the look of their deck, their font and colour" {
+    let (own, title) = (sp("A", "<a:p><a:r><a:t>a</a:t></a:r><a:r><a:rPr sz=\"900\"/><a:t>b</a:t></a:r></a:p><a:p/>"), sp("T", p("t")))
+    let cell = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"9\" name=\"C\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm/><a:graphic><a:graphicData uri=\"u\"><a:tbl><a:tr h=\"10\"><a:tc><a:txBody><a:bodyPr/><a:p><a:endParaRPr/></a:p></a:txBody><a:tcPr marL=\"100\"/></a:tc><a:tc><a:txBody><a:bodyPr/><a:p/></a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+    let placed = title.replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"title\"/></p:nvPr>")
+    let deck = deck_file(Made { pages: [Page { shapes: "$own$placed" }] })
+    let (a, said) = taken_from(here(), lettered(deck, "sz=\"1400\" b=\"1\"", "<a:solidFill><a:srgbClr val=\"123456\"/></a:solidFill><a:latin typeface=\"A&amp;B\"/>"), [0], .Source)
+    let new = part_text(a.file, "ppt/slides/slide2.xml")
+    assert said == "" && count_of(new, "sz=\"1400\"") == 2 && count_of(new, "<a:lstStyle>") == 1 && new.contains("<a:r><a:rPr sz=\"1400\"/><a:t>a</a:t></a:r><a:r><a:rPr sz=\"900\"/><a:t>b</a:t></a:r></a:p><a:p><a:endParaRPr sz=\"1400\"/></a:p>")
+    assert new.contains("<a:lvl1pPr><a:defRPr b=\"true\" i=\"false\"><a:solidFill><a:srgbClr val=\"123456\"/></a:solidFill><a:latin typeface=\"A&amp;B\"/><a:ea typeface=\"+mn-ea\"/><a:cs typeface=\"+mn-cs\"/></a:defRPr></a:lvl1pPr>")
+    // The look of this deck has its own letters.
+    let (b, said) = taken_from(here(), lettered(deck, "sz=\"1400\" b=\"1\"", ""), [0], .Destination)
+    assert said == "" && !part_text(b.file, "ppt/slides/slide2.xml").contains("1400") && !part_text(b.file, "ppt/slides/slide2.xml").contains("lvl1pPr")
+    // On a slide that is twice as large, each letter is.
+    let (c, _) = taken_from(sized(here(), 8000, 6000), sized(deck_file(Made { pages: [Page { shapes: "$own$placed$cell" }] }), 4000, 3000), [0], .Destination)
+    let large = part_text(c.file, "ppt/slides/slide2.xml")
+    assert count_of(large, "sz=\"3600\"") == 4 && count_of(large, "sz=\"1800\"") == 1 && large.contains("<a:tr h=\"20\">")
+    assert large.contains("marR=\"182880\"") && large.contains("marL=\"200\"") && large.contains("<a:tcPr marL=\"182880\" marR=\"182880\" marT=\"91440\" marB=\"91440\"/>")
+}
+
+fn in_x(shapes: str) -> Vec<u8> { lettered(deck_file(Made { pages: [Page { shapes: shapes.clone() }] }), "", "<a:latin typeface=\"X\"/>") }
+
+test "a level that a shape describes stays in its order, and the answer says what it lost" {
+    let listed = sp("A", "<a:p><a:pPr lvl=\"1\"/><a:r><a:t>a</a:t></a:r></a:p><a:p><a:r><a:t>b</a:t></a:r></a:p>").replace("<a:bodyPr/>", "<a:bodyPr/><a:lstStyle><a:lvl3pPr/></a:lstStyle>")
+    let style = "<p:style><a:lnRef idx=\"0\"/><a:fillRef idx=\"0\"/><a:effectRef idx=\"0\"/><a:fontRef idx=\"minor\"><a:schemeClr val=\"lt1\"/></a:fontRef></p:style>"
+    let (a, said) = taken_from(here(), in_x(listed), [0], .Source)
+    let new = part_text(a.file, "ppt/slides/slide2.xml")
+    assert said == "" && count_of(new, "<a:latin typeface=\"X\"/>") == 1 && new.contains("</a:lvl1pPr><a:lvl3pPr/></a:lstStyle>")
+    let (b, said) = taken_from(here(), in_x(listed.replace("lvl3pPr", "lvl1pPr")), [0], .Source)
+    assert said == "1 LetterLook \n" && !part_text(b.file, "ppt/slides/slide2.xml").contains("\"X\"")
+    let (c, said) = taken_from(here(), in_x(listed.replace("<p:txBody>", "$style<p:txBody>")), [0], .Source)
+    assert said == "" && !part_text(c.file, "ppt/slides/slide2.xml").contains("\"X\"")
 }
 
 test "a zoom leads to the new slide, and is refused when that one or a section stays behind" {
@@ -179,6 +234,7 @@ test "a zoom leads to the new slide, and is refused when that one or a section s
     let d = a.deck
     assert whole_slide(mut d, "delete", d.slides()[1]).starts_with("USED_ELSEWHERE: Slide 3 shows")
     assert not_taken(here(), there, [0, 2], .Source) == "USED_ELSEWHERE: Slide 1 of the other deck shows another slide in a zoom, and that one doesn't come along. Take both in one call, or remove the zoom in PowerPoint first."
+    assert not_taken(here(), deck_file(zoomed(to_slide.replace("257", "999"), [], 1)), [0], .Source).starts_with("USED_ELSEWHERE: Slide 1 of the other deck has a zoom on a slide that isn't in that deck.")
     let to_section = "<z:sectionZm xmlns:z=\"http://schemas.microsoft.com/office/powerpoint/2016/sectionzoom\"><z:sectionZmObj sectionId=\"{0A}\"/></z:sectionZm>"
     assert not_taken(here(), deck_file(zoomed(to_section, [("A", "{0A}", [256])], 1)), [0], .Destination) == "USED_ELSEWHERE: Slide 1 of the other deck shows a section in a zoom, and sections don't come along. Remove the zoom in PowerPoint first."
 }

@@ -121,6 +121,19 @@ fn change(op: str, move file: Vec<u8>, mut c: Change) -> Vec<u8> fails { pptx_bl
     done.file.clone()
 }
 
+/// A deck without slides, whose master nobody else has.
+pub fn small_deck() -> pptx_blood.Deck fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let c = pptx_blood.Rgb { red: 1, green: 2, blue: 3 }
+    let (wide, high) = (emu(12192000), emu(6858000))
+    let layouts: Vec<pptx_blood.NewLayout> = []
+    if pptx_blood.Area.of(emu(0), emu(0), wide, emu(900000)) is .Some(area) { layouts.push(pptx_blood.NewLayout { name: "Small", places: [pptx_blood.NewPlace { kind: .Title, area }] }) }
+    pptx_blood.Deck.blank(pptx_blood.DeckLook {
+        name: "Small", width: wide, height: high, title_font: "Arial", body_font: "Arial", layouts,
+        colors: pptx_blood.ThemeColors { text1: c, background1: c, text2: c, background2: c, link: c, followed_link: c, accents: pptx_blood.Accents { one: c, two: c, three: c, four: c, five: c, six: c } },
+        about: pptx_blood.About { title: "Small", creator: "checks", time: std.time.Timestamp { ns: 1798113600000000000 } },
+    })?
+}
+
 /// Takes the slides of the next deck that has any, in its look with `take` and in the one of the first deck with `adapt`. With `half` it takes every
 /// second one, so that links lead to slides that stay. A deck in the other form of the standard is passed over.
 fn take(op: str, files: Vec<str>, at: u64, mut c: Change) -> Vec<u8> needs { std.sys.Fs } fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
@@ -332,7 +345,7 @@ fn every(move file: Vec<u8>, mut c: Change) fails { pptx_blood.FileRefusal, pptx
     let before: Option<pptx_blood.SlideId> = .None
     for slide in d.slides() { if before == .Some(slide) { continue }; before = .Some(slide); if (try { c.count += d.read(slide)?.shapes.len(); true } catch { pptx_blood.FileRefusal { .. } => false, pptx_blood.ChangeRefusal { .. } => false }) == false { c.shape = "unread" } }
     let picture = d.add_picture(PNG)?
-    for step in ["words", "twice", "paragraphs", "cell", "picture", "fill", "notes", "next", "shapes", "place", "section", "copy", "delete", "move", "add", "remove", "charts", "numbers", "grow", "shrink"] {
+    for step in ["words", "twice", "paragraphs", "cell", "picture", "fill", "notes", "next", "shapes", "place", "section", "copy", "delete", "move", "add", "remove", "charts", "numbers", "grow", "shrink", "take", "adapt"] {
         try { one_of_each(mut d, step, picture)? } catch {
             pptx_blood.FileRefusal { code, .. } => c.changed.push("$step ${code.name()}"),
             pptx_blood.ChangeRefusal { code, .. } => c.changed.push("$step ${code.name()}"),
@@ -376,6 +389,8 @@ fn one_of_each(mut d: pptx_blood.Deck, step: str, picture: pptx_blood.MediaId) f
         "delete" => { d.delete_slide(first)?; d.delete_slide(d.slides()[0])? },
         "move" => d.move_slide(slides[slides.len() - 1], 0)?,
         "add" => { let c = Change {}; add(mut d, mut c)? },
+        "take" => { let new = small_deck()?; let _ = new.take_slides(d, [first], .Source)? },
+        "adapt" => { let new = small_deck()?; let _ = new.take_slides(d, [first], .Destination)? },
         _ => for shape in d.read(first)?.shapes {
             if step == "words" && shape.holds is .Text(_) { d.set_text(shape.id, "a\nb\nc")?; return }
             if step == "twice" && shape.holds is .Text(_) { let lines = "a"; for _ in 0..12 { lines = "$lines\n$lines" }; d.set_text(shape.id, lines)?; return }

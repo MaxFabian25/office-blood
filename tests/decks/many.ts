@@ -679,6 +679,8 @@ export const LINKED: ReadonlyArray<Many> = [
     name,
     make: grown(add),
     most: PARTS / (name.includes(" each") ? 2 : 1),
+    // A deck that took them twice has three times as many lists of relations, and those have a limit together.
+    ...(name.includes("for all") ? { mostChanged: 3_500 } : {}),
   })),
   ...Object.entries(RELATIONS).map(([name, add]) => ({
     name,

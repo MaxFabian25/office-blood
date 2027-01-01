@@ -312,6 +312,70 @@ test("a call without changes gives the same bytes", async () => {
     file: deck,
     changedParts: [],
     filled: [],
+    leftOut: [],
+  });
+});
+
+test("slides of other decks come by their number or ID, and a later change can name them", async () => {
+  const { slides } = await run((office) => office.readDeck(deck));
+  const decks = { other: deck };
+  const taken = await run((office) =>
+    office.makeDeck(
+      LOOK,
+      [
+        {
+          type: "takeSlides",
+          deck: "other",
+          slides: [slides[1]?.id ?? "", { number: 1 }],
+          look: "destination",
+          as: ["second", "first"],
+        },
+        { type: "setNotes", slide: { named: "first" }, text: "Mine" },
+        { type: "takeSlides", deck: "other", look: "source" },
+      ],
+      { decks },
+    ),
+  );
+  expect(taken.leftOut).toEqual([
+    { change: 0, kind: "section", name: "Summary" },
+    { change: 2, kind: "section", name: "Summary" },
+  ]);
+  const { slides: now } = await run((office) => office.readDeck(taken.file));
+  expect(now.map(({ notes }) => notes && wordsOf(notes))).toEqual([
+    "Speaker notes",
+    "Mine",
+    "Speaker notes",
+    "Speaker notes",
+  ]);
+  const change = { type: "takeSlides", deck: "other", look: "source" } as const;
+  for (const [wrong, says] of [
+    [{ ...change, deck: "none" }, 'The call has no other deck "none".'],
+    [
+      { ...change, slides: [{ number: 3 }] },
+      'The deck "other" has no slide 3. It has 2, and the first is 1.',
+    ],
+    [{ ...change, as: ["one"] }, '"as" has 1 names for 2 slides.'],
+  ] as const)
+    expect(
+      await refusal((office) => office.changeDeck(deck, [wrong], { decks })),
+    ).toMatchObject({ tag: "RequestRefusal", change: 0, message: says });
+  expect(
+    await refusal((office) =>
+      office.changeDeck(deck, [change], { decks: { other: book } }),
+    ),
+  ).toMatchObject({
+    tag: "DeckFileRefusal",
+    code: "NOT_A_DECK",
+    message: expect.stringContaining('The deck "other" can\'t be read: '),
+  });
+  expect(
+    await refusal((office) => office.changeDeck(deck, [change], { decks }), {
+      package: { fileBytes: deck.length * 2 - 1 },
+    }),
+  ).toMatchObject({
+    tag: "DeckFileRefusal",
+    code: "TOO_LARGE",
+    message: expect.stringContaining("The decks of this call have more than"),
   });
 });
 

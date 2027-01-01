@@ -139,3 +139,30 @@ fn change_damaged(state: u64) fails { opc.Refused, FileRefusal, ChangeRefusal } 
 test "200 damaged decks take a change or refuse it, and what they take is in the file" { change_damaged(25)? }
 
 test "200 more damaged decks do the same" { change_damaged(26)? }
+
+/// Takes the slides of 200 damaged decks into one that isn't, and slides of that one into each of them.
+fn take_damaged(state: u64) fails { opc.Refused, FileRefusal, ChangeRefusal } {
+    let file = full_deck()
+    let clean = Deck.open(here(), Limits {})?
+    let texts = [part_text(file, name) for name in PARTS]
+    let dice = Dice { state }
+    let (taken, refused): (u64, u64) = (0, 0)
+    for i in 0..200u64 {
+        let k = i % PARTS.len
+        let bad = match try Deck.open(damaged(file, PARTS[k], texts[k], mut dice)?, Limits {}) { .Ok(d) => d, .Err(_) => continue }
+        let look: TakenLook = if dice.roll(2) == 0 { .Source } else { .Destination }
+        for is_from in [true, false] {
+            let (d, from) = if is_from { (clean.clone(), bad.clone()) } else { (bad.clone(), clean.clone()) }
+            let was = shown_in(d)
+            let message = try { let _ = d.take_slides(from, from.slides(), look)?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+            let now = shown_in(d)
+            if message.len() == 0 { taken += 1 } else { refused += 1; assert message.ends_with(".") && now == was }
+            assert shown_in(Deck.open(d.finish(.AsItWas)?.file.clone(), Limits {})?) == now
+        }
+    }
+    assert taken > 100 && refused > 20
+}
+
+test "200 damaged decks give their slides or refuse, and get some or refuse" { take_damaged(27)? }
+
+test "200 more damaged decks do the same with slides of another deck" { take_damaged(28)? }

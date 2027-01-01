@@ -269,7 +269,7 @@ priv fn enter_all(mut d: Deck, b: Budget, parts: Vec<(u32, Option<u32>)>, after:
     let last = last_section(w.t, k)
     settle(d, b)?
     let new: Vec<Entry> = []
-    for (part, given) in parts { new.push(Entry { part, number: given ?? free_number(numbers), relation: relate(mut d, main, "slide", part)? }) }
+    for (part, given) in parts { new.push(Entry { part, number: given ?? free_numbers(numbers, 1)[0], relation: relate(mut d, main, "slide", part)? }) }
     if masters.len() > 0 {
         let list = w.t.child(w.t.root(), k.p, "sldMasterIdLst")
         let pen = w.t.pen(list ?? w.t.root())
@@ -331,16 +331,22 @@ priv fn last_section(t: PartXml, k: Known) -> Option<opc.Element> {
     out
 }
 
-/// The number of a new slide: one more than the highest, or the first free one. PowerPoint takes those from 256 to 2147483647.
-priv fn free_number(numbers: Vec<u64>) -> u32 {
+/// Numbers for new slides: each one more than the highest, and where those end, the first free ones. PowerPoint takes those from 256 to
+/// 2147483647.
+priv fn free_numbers(numbers: Vec<u64>, count: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
     let highest: u64 = 255
     for n in numbers { highest = std.num.max(highest, n) }
-    if highest < 0x7fffffff { return highest.to_u32() + 1 }
+    while out.len() < count && highest < 0x7fffffff { highest += 1; out.push(highest.to_u32()) }
+    if out.len() == count { return out }
     let sorted = numbers.clone()
     sorted.sort()
-    let out: u64 = 256
-    for n in sorted { if n == out { out += 1 } }
-    out.to_u32()
+    let free: u64 = 256
+    for n in sorted {
+        while free < n && out.len() < count { out.push(free.to_u32()); free += 1 }
+        if free == n { free += 1 }
+    }
+    out
 }
 
 /// Puts a slide elsewhere. `to` is the place that it has afterwards, and 0 is the first. It joins the section of the slide before it. It is

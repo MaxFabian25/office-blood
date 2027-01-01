@@ -40,7 +40,7 @@ const MOST_MILLISECONDS = Number(SECONDS) * 1000 * (DEEP ? 1 : 4);
 const MOST_MEGABYTES = Number(MEGABYTES) * (DEEP ? 1 : 2);
 const MEGABYTE = 1_000_000;
 /** How many different calls the program makes, with `finish` behind them. */
-const CALLS = 70;
+const CALLS = 80;
 
 let root = "";
 beforeAll(() => {
@@ -183,6 +183,19 @@ test("the deck as it is takes every call", async () => {
 const REFUSED: ReadonlyArray<readonly [name: string, why: string]> = [
   ["<p:sldId>", "A slide is there once, so the lists of slides stand for it."],
   ["page of notes for all", "Notes of two slides aren't changed from one."],
+  ...[
+    "slide1.xml <p:cSld>",
+    "slide1.xml <p:spTree>",
+    "slide1.xml <mc:AlternateContent>",
+    "slide1.xml <n:sldZm>",
+    "slide1.xml <n:sldZmObj>",
+  ].map(
+    (name) =>
+      [
+        name,
+        "With each value different, a zoom leads to no slide, and no other deck takes that. The full test has them with the same one too.",
+      ] as const,
+  ),
 ];
 
 test("each element of the model can be there three times for each call", async () => {

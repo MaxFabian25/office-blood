@@ -78,7 +78,10 @@ for (const change of changes) {
     const [old, now] = [before.get(file), after[i]];
     if (old === undefined || now === undefined)
       throw new Error(`Nothing is known about ${file}`);
-    if (old.refused !== null || (made.from !== "" && before.get(made.from)?.refused !== null)) {
+    if (
+      old.refused !== null ||
+      (made.from !== "" && before.get(made.from)?.refused !== null)
+    ) {
       closed++;
       continue;
     }

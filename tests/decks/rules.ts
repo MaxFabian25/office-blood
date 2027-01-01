@@ -249,10 +249,9 @@ export function judge(
   const known = new Set([...old, ...old.map(missing)]);
   const other = source === undefined ? undefined : new Deck(source);
   const theirs = new Set(
-    (other === undefined
-      ? []
-      : faults(other, new Set(other.parts.keys()))
-    ).map(anywhere),
+    (other === undefined ? [] : faults(other, new Set(other.parts.keys()))).map(
+      anywhere,
+    ),
   );
   return {
     changed,

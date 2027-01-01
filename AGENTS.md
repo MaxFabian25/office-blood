@@ -77,6 +77,7 @@ A pull request runs only the tests that its change can affect. `scripts/affected
 | `src/edit.blood`, `src/paragraph.blood`                        | New words with the old look, filling in, and texts with a look of their own                                                           |
 | `src/picture.blood`, `src/notes.blood`, `src/transition.blood` | Pictures, notes and transitions                                                                                                       |
 | `src/slides.blood`, `src/new_slide.blood`                      | Deletes, copies, moves and adds slides                                                                                                |
+| `src/take.blood`, `src/take_tests.blood`                       | Takes slides from another deck, with what they lead to                                                                                |
 | `src/new_shape.blood`, `src/table.blood`                       | Adds shapes and tables, and takes shapes away                                                                                         |
 | `src/new_chart.blood`, `src/new_numbers.blood`                 | Adds charts, and gives a chart other numbers                                                                                          |
 | `src/workbook.blood`                                           | The workbook behind a chart: a new one, or new numbers in the one that is there                                                       |

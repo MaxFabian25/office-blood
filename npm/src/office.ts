@@ -1,6 +1,6 @@
 /** The service that reads, changes and writes PowerPoint and Excel files. */
 import { Context, Effect, Layer, Schema } from "effect";
-import { Deck } from "./deck.ts";
+import { Deck, LeftOut } from "./deck.ts";
 import type { ChangedDeck, DeckChange, DeckLook } from "./deck.ts";
 import {
   DeckChangeRefusal,
@@ -23,7 +23,12 @@ import type {
 /** Pictures by the names that the changes of a call give them, as PNG, JPEG, GIF or SVG. */
 export type Pictures = Readonly<Record<string, Uint8Array>>;
 
+/** Decks by the names that the changes of a call give them. */
+export type Decks = Readonly<Record<string, Uint8Array>>;
+
 export interface DeckOptions {
+  /** Other decks, from which `takeSlides` brings slides. */
+  readonly decks?: Decks;
   readonly pictures?: Pictures;
 }
 
@@ -195,6 +200,7 @@ const file = Schema.Struct({
   type: Schema.Literal("file"),
   changedParts: Schema.Array(Schema.String),
   filled: Schema.Array(Schema.Finite),
+  leftOut: Schema.Array(LeftOut),
 });
 const REPLY = {
   deck: replyOf(
@@ -267,15 +273,19 @@ function make(
   const deckChanged = Effect.fnUntraced(function* (
     call: Call,
     files: ReadonlyArray<Uint8Array>,
-    pictures: Pictures = {},
+    { decks = {}, pictures = {} }: DeckOptions,
   ) {
     const { answer, bytes } = yield* ask(
-      { ...call, pictures: Object.keys(pictures) },
-      [...files, ...Object.values(pictures)],
+      {
+        ...call,
+        decks: Object.keys(decks),
+        pictures: Object.keys(pictures),
+      },
+      [...files, ...Object.values(decks), ...Object.values(pictures)],
       REPLY.deckFile,
     );
-    const { changedParts, filled } = answer;
-    return { file: bytes, changedParts, filled };
+    const { changedParts, filled, leftOut } = answer;
+    return { file: bytes, changedParts, filled, leftOut };
   });
   const workbookChanged = Effect.fnUntraced(function* (
     call: Call,
@@ -299,15 +309,14 @@ function make(
       return answer.sizes.map((size) => bytes.slice(from, (from += size)));
     }),
     changeDeck: Effect.fn("Office.changeDeck")(
-      (file, changes, { pictures, ...options } = {}) =>
-        deckChanged(
-          { type: "changeDeck", changes, ...options },
-          [file],
-          pictures,
-        ),
+      (file, changes, { decks, pictures, ...options } = {}) =>
+        deckChanged({ type: "changeDeck", changes, ...options }, [file], {
+          ...(decks && { decks }),
+          ...(pictures && { pictures }),
+        }),
     ),
-    makeDeck: Effect.fn("Office.makeDeck")((look, changes, { pictures } = {}) =>
-      deckChanged({ type: "makeDeck", look, changes }, [], pictures),
+    makeDeck: Effect.fn("Office.makeDeck")((look, changes, options = {}) =>
+      deckChanged({ type: "makeDeck", look, changes }, [], options),
     ),
     readWorkbook: Effect.fn("Office.readWorkbook")(function* (file) {
       const { answer } = yield* ask(

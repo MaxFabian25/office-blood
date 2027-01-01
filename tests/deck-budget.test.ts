@@ -36,6 +36,7 @@ const SETTLING = [
   "finish_work",
   "keep_main",
   "enter",
+  "enter_all",
   "put_transition",
   "write_notes",
   "fill_notes",
@@ -65,6 +66,8 @@ const RULES: Readonly<Record<string, Rule>> = {
     except: {
       "change.blood: open.lookup(": "It takes only the length.",
       "finish.blood: open.lookup(": "Each part goes into the file once.",
+      "take.blood: open.lookup(":
+        "A part of another deck goes once into this one, and `walk` has charged for it.",
       "notes.blood: open.lookup(":
         "A copy of a slide copies each part that is the slide's alone once.",
     },
@@ -151,6 +154,7 @@ const RULES: Readonly<Record<string, Rule>> = {
       ["workbook.blood: r", "The first part of a new workbook."],
       ["new_shape.blood: p", "The part for tags, which is new."],
       ["picture.blood: asvg", "Its element declares it."],
+      ["take.blood: a", "The whole part for styles of tables."],
       ["transition.blood: mc", "Its element declares it."],
       ["transition.blood: p14", "Its element declares it."],
       ["transition.blood: p159", "The element around it declares it."],

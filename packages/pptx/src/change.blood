@@ -210,18 +210,18 @@ priv fn check_readable(mut d: Deck, all: Vec<Changed>) fails { FileRefusal } {
     }
     if !has_main && slides.len() == 0 { return }
     for c in all { if c.form is .Plain(xml) { d.trial.insert(c.part, xml.clone()) } }
-    let tried: Result<(), FileRefusal> = try try_reading(d, has_main, slides)
+    let opened: Result<(), FileRefusal> = if has_main { try try_opening(d) } else { .Ok(()) }
+    let tried: Result<(), FileRefusal> = try try_slides(d, slides)
     d.trial.clear()
+    // The deck was opened within these limits, and each change since then came through here.
+    if opened is .Err(refused) { fail refused }
     if tried is .Err(refused) {
-        let before: Result<(), FileRefusal> = try try_reading(d, has_main, slides)
+        let before: Result<(), FileRefusal> = try try_slides(d, slides)
         if before is .Ok(_) { fail refused }
     }
 }
 
-priv fn try_reading(d: Deck, has_main: bool, slides: Set<u32>) fails { FileRefusal } {
-    if has_main { try_opening(d)? }
-    for part in slides.items_view() { try_slide(d, part)? }
-}
+priv fn try_slides(d: Deck, slides: Set<u32>) fails { FileRefusal } { for part in slides.items_view() { try_slide(d, part)? } }
 
 /// Reads a slide as whoever has the finished deck would.
 priv fn try_slide(d: Deck, part: u32) fails { FileRefusal } {

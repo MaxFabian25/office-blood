@@ -30,8 +30,12 @@ pub enum LeftKind {
     Font
     /// A style for tables that leads to a picture. `name` is its ID.
     TableStyle
-    /// The letters in the charts and the SmartArt of the slide keep their size, although the slide was made larger or smaller. `name` is empty.
+    /// The slide was made larger or smaller, and some letters keep their size: those in its charts, those in its SmartArt once somebody changes
+    /// it, and titles and lists whose slide master doesn't give them any. `name` is empty.
     LetterSize
+    /// Letters took their font or colour from the default of the other deck, in a table or beside a look of their own, and now take that of
+    /// this deck. `name` is empty.
+    LetterLook
 }
 
 /// One thing that didn't come along. `slide` is the number that PowerPoint shows in the other deck, and `.None` when it is about the layouts or
@@ -58,9 +62,11 @@ pub struct Taken { pub slides: Vec<SlideId>, pub left_out: Vec<LeftOut> }
 /// ```
 pub fn Deck.take_slides(mut d: Deck, from: Deck, slides: Vec<SlideId>, look: TakenLook) -> Taken fails { FileRefusal, ChangeRefusal } {
     let before = begin(mut d)
+    // One call can use many names, and each of them is free again after a refusal.
+    let names = d.last_names.clone()
     try { take_all(mut d, from, slides, look)? } catch {
-        FileRefusal { code, part, at, message } => { take_back(mut d, before); fail FileRefusal { code, part, at, message } },
-        ChangeRefusal { code, slide, shape, message } => { take_back(mut d, before); fail ChangeRefusal { code, slide, shape, message } },
+        FileRefusal { code, part, at, message } => { take_back(mut d, before); d.last_names = names.clone(); fail FileRefusal { code, part, at, message } },
+        ChangeRefusal { code, slide, shape, message } => { take_back(mut d, before); d.last_names = names.clone(); fail ChangeRefusal { code, slide, shape, message } },
     }
 }
 
@@ -97,7 +103,13 @@ priv struct Taking {
     /// The relation of a new master for notes.
     notes_id: Option<str>
     zooms: Vec<(u32, Shown)>
+    /// How letters look there and here when nothing on the slide or its layout says it, for each level of a paragraph.
+    letters_there: Vec<Letters>
+    letters_here: Vec<Letters>
 }
+
+/// What `defaultTextStyle` says about one level. `color` is the element and its value, or `?` for one that this package doesn't write.
+priv struct Letters { size: u64, bold: bool, italic: bool, latin: str, asian: str, complex: str, color: (str, str) }
 
 priv struct Coming { source: u32, was: u32, part: u32, number: u32, mark: u64 }
 
@@ -147,7 +159,7 @@ priv fn begin_taking(d: Deck, b: Budget, there: PartXml, look: TakenLook) -> Tak
         look, fit: if old == new { .None } else { .Some(Scale { width: old.0, height: old.1, new_width: new.0, new_height: new.1 }) },
         slides: [], first: Map.new<u32, u64>(), shared: Map.new<u32, u32>(), names: std.BTreeMap.new<opc.PartName, opc.PartName>(), left: [], said: std.BTreeMap.new<str, bool>(), styles: std.BTreeMap.new<str, bool>(),
         media: MediaHere { by_size: std.BTreeMap.new<u64, Vec<u32>>(), known: std.BTreeMap.new<(u64, u64), u32>(), is_listed: false }, ids: std.BTreeMap.new<u64, bool>(), next_id: 2147483648, masters: [],
-        home: .None, offers: [], joined: [], layouts: [], notes: .None, notes_id: .None, zooms: [],
+        home: .None, offers: [], joined: [], layouts: [], notes: .None, notes_id: .None, zooms: [], letters_there: letters_of(there, there.known), letters_here: letters_of(main, k),
     }
     let relations = relations_of(d, d.main)?
     let all = main.inside(main.root())
@@ -198,15 +210,14 @@ priv fn add_empty_slides(mut d: Deck, from: Deck, b: Budget, places: Vec<u64>, m
     let numbers = [s.number.to_u64() for s in d.slides]
     for m in members_in(main, d.known) { numbers.push(m.1) }
     settle(d, b)?
-    for at in places {
+    let free = free_numbers(numbers, places.len())
+    for i in 0..places.len() {
+        let at = places[i]
         let source = from.slides[at].part
         let name = name_of(from, source)
         let part = add_part(mut d, name.text(), "${TYPES}presentationml.slide+xml", b"")?
-        if !b.walk(numbers.len()) { settle(d, b)? }
-        let number = free_number(numbers)
-        numbers.push(number.to_u64())
         if !t.first.contains(source) { t.first.insert(source, t.slides.len()); t.names.insert(name, name_of(d, part)) }
-        t.slides.push(Coming { source, was: at.to_u32() + 1, part, number, mark: std.hash.xxh64(name_of(d, part).text(), d.made) % 0xfffffffe + 1 })
+        t.slides.push(Coming { source, was: at.to_u32() + 1, part, number: free[i], mark: std.hash.xxh64(name_of(d, part).text(), d.made) % 0xfffffffe + 1 })
     }
 }
 
@@ -381,7 +392,9 @@ priv fn edit_there(from: Deck, b: Budget, part: u32, slide: Option<u64>, mut t: 
         if r.target is .Part(to) && find_part(from, to) is .Some(target) && is_slide(from, target) && !t.first.contains(target) { stays[i] = .Some(target); has_any = true }
     }
     let is_pattern = is_kind(from, part, "slideLayout") || is_kind(from, part, "slideMaster")
-    if !is_xml(name, from.change.content_type(name)) || !has_any && slide.is_none() && !is_pattern && !part_says(from, b, part, b"ppaction://")? {
+    // PowerPoint shows SmartArt from a drawing with places of its own, until somebody changes it.
+    let is_drawing = t.fit.is_some() && (from.change.content_type(name) ?? "").ends_with("drawingml.diagramDrawing+xml")
+    if !is_xml(name, from.change.content_type(name)) || !has_any && slide.is_none() && !is_pattern && !is_drawing && !part_says(from, b, part, b"ppaction://")? {
         settle(from, b)?
         return Edited { xml: [], left: [], is_same: true }
     }
@@ -389,7 +402,7 @@ priv fn edit_there(from: Deck, b: Budget, part: u32, slide: Option<u64>, mut t: 
     if slide.is_some() { check_slide(from, name, w.t)? }
     for i in 0..stays.len() { if stays[i].is_some() || is_comment[i] || is_notes && relations.all()[i].is("slide") { w.loose.push(relations.all()[i].id.clone()) } }
     let has_comments = is_comment.contains(true)
-    let scale = if t.fit is .Some(fit) && (slide.is_some() || is_pattern) { fit.factor() } else { 1.0 }
+    let scale = if t.fit is .Some(fit) && (slide.is_some() || is_pattern || is_drawing) { fit.factor() } else { 1.0 }
     let end: u64 = 0
     for e in w.t.inside(w.t.root()).listed() {
         let (start, to) = w.t.place(e)
@@ -397,6 +410,8 @@ priv fn edit_there(from: Deck, b: Budget, part: u32, slide: Option<u64>, mut t: 
         let goes = false
         if w.t.space(e) == k.a {
             if scale != 1.0 { fit_letters(mut w, e, scale) }
+            if scale != 1.0 && w.t.is(e, k.a, "tc") { fit_cell(mut w, k, e, scale) }
+            if is_drawing { for name in ["x", "y", "cx", "cy"] { if w.t.is(e, k.a, "off") || w.t.is(e, k.a, "ext") || w.t.is(e, k.a, "chOff") || w.t.is(e, k.a, "chExt") { scale_attribute(mut w, e, name, scale, 0.0, MOST_EMU) } } }
             match as_text(w.t.name(e)) {
                 "hlinkClick" | "hlinkHover" | "hlinkMouseOver" => {
                     if w.t.attribute(e, k.r, "id") is .Some(id) && relations.place(id) is .Some(r) && stays[r] is .Some(target) {
@@ -417,9 +432,12 @@ priv fn edit_there(from: Deck, b: Budget, part: u32, slide: Option<u64>, mut t: 
                 "sldZmObj" => {
                     let shown = number(plain(w.t, e, "sldId"))
                     let target: Option<u64> = .None
-                    for s in from.slides { if !b.walk(1) { break }; if shown == Option.Some(s.number.to_u64()) { target = t.first.get_cloned(s.part) } }
+                    let is_there = false
+                    for s in from.slides { if !b.walk(1) { break }; if shown == Option.Some(s.number.to_u64()) { is_there = true; target = t.first.get_cloned(s.part) } }
                     settle(from, b)?
-                    let .Some(there) = target else { fail refuse_change(.UsedElsewhere, .None, "", "Slide ${was ?? 0} of the other deck shows another slide in a zoom, and that one doesn't come along. Take both in one call, or remove the zoom in PowerPoint first.") }
+                    let .Some(there) = target else {
+                        fail refuse_change(.UsedElsewhere, .None, "", if is_there { "Slide ${was ?? 0} of the other deck shows another slide in a zoom, and that one doesn't come along. Take both in one call, or remove the zoom in PowerPoint first." } else { "Slide ${was ?? 0} of the other deck has a zoom on a slide that isn't in that deck. Here it could lead to any other one. Remove the zoom in PowerPoint first." })
+                    }
                     w.cuts.set_attribute(w.t, e, "sldId", "${t.slides[there].number}")
                     w.cuts.set_attribute(w.t, e, "cId", "${t.slides[there].mark}")
                     if slide is .Some(i) { t.zooms.push((t.slides[i].part, .Slide(t.slides[there].number))) }
@@ -437,6 +455,9 @@ priv fn edit_there(from: Deck, b: Budget, part: u32, slide: Option<u64>, mut t: 
         }
     }
     if t.fit is .Some(fit) && (slide.is_some() || is_pattern) { fit_shapes(mut w, k, fit, is_pattern) }
+    // Without these, PowerPoint gives titles and lists a size that no file says.
+    if scale != 1.0 && is_kind(from, part, "slideMaster") && w.t.child(w.t.root(), k.p, "txStyles").is_none() { leave(b, mut t, was, .LetterSize, "") }
+    if (slide.is_some() || is_pattern) && keep_letters(mut w, k, t, scale) { leave(b, mut t, was, .LetterLook, "") }
     let done = finish_work(from, b, w)?
     let left: Vec<str> = []
     let is_unused = Vec.filled<bool>(stays.len(), false)
@@ -493,7 +514,7 @@ priv fn fit_shape(mut w: Work, k: Known, e: opc.Element, fit: Scale, is_stretche
 /// The largest length that the standard has.
 priv const MOST_EMU: f64 = 27273042316900.0
 
-/// Letters, lines and the cells of a table grow with the slide. What the file doesn't say comes from PowerPoint, and that stays.
+/// Letters and the cells of a table grow with the slide. Lines stay as wide as they are, as in PowerPoint.
 priv fn fit_letters(mut w: Work, e: opc.Element, scale: f64) {
     match as_text(w.t.name(e)) {
         "rPr" | "defRPr" | "endParaRPr" => scale_attribute(mut w, e, "sz", scale, 0.0, 400000.0),
@@ -503,7 +524,6 @@ priv fn fit_letters(mut w: Work, e: opc.Element, scale: f64) {
             scale_attribute(mut w, e, "marR", scale, 0.0, 51206400.0)
             scale_attribute(mut w, e, "indent", scale, 0.0, 51206400.0)
         },
-        "ln" | "lnL" | "lnR" | "lnT" | "lnB" => scale_attribute(mut w, e, "w", scale, 0.0, 20116800.0),
         "gridCol" => scale_attribute(mut w, e, "w", scale, 0.0, MOST_EMU),
         "tr" => scale_attribute(mut w, e, "h", scale, 0.0, MOST_EMU),
         _ => {},
@@ -520,6 +540,177 @@ priv fn scale_attribute(mut w: Work, e: opc.Element, name: str, scale: f64, more
     if name == "sz" { new = std.num.max(new, 100.0) }
     let whole = (if new < 0.0 { new - 0.5 } else { new + 0.5 }).to_i64()
     if whole != n { w.cuts.set_attribute(w.t, e, name, "$whole") }
+}
+
+/// The distance from the words of a cell to its edges. Where a cell doesn't say it, PowerPoint takes 0.1 and 0.05 inches.
+priv fn fit_cell(mut w: Work, k: Known, cell: opc.Element, scale: f64) {
+    let look = w.t.child(cell, k.a, "tcPr")
+    let pen = w.t.pen(cell)
+    let x = new_draft()
+    for (name, usual) in [("marL", 91440u64), ("marR", 91440), ("marT", 45720), ("marB", 45720)] {
+        if look is .Some(look) && plain(w.t, look, name).is_some() { scale_attribute(mut w, look, name, scale, 0.0, 51206400.0); continue }
+        let long = (usual.to_f64() * scale + 0.5).to_u64()
+        if look is .Some(look) { w.cuts.set_attribute(w.t, look, name, "$long") } else { x.put(w.t.budget, " $name=\"$long\"") }
+    }
+    if look.is_some() { return }
+    let whole = new_draft()
+    whole.put(w.t.budget, "<${pen.a}tcPr${pen.names}")
+    whole.put(w.t.budget, x.into_text())
+    whole.put(w.t.budget, "/>")
+    if w.t.child(cell, k.a, "txBody") is .Some(words) { w.cuts.put_behind(w.t, words, whole) }
+}
+
+// ---- Letters that nothing on the slide describes
+
+priv fn letters_of(main: PartXml, k: Known) -> Vec<Letters> {
+    let out: Vec<Letters> = []
+    for _ in 0..9 { out.push(Letters { size: 1800, bold: false, italic: false, latin: "+mn-lt", asian: "+mn-ea", complex: "+mn-cs", color: ("schemeClr", "tx1") }) }
+    let .Some(style) = main.child(main.root(), k.p, "defaultTextStyle") else { return out }
+    for e in main.children(style).listed() {
+        let .Some(level) = level_named(main, e) else { continue }
+        let .Some(look) = main.child(e, k.a, "defRPr") else { continue }
+        if number(plain(main, look, "sz")) is .Some(size) { out[level].size = size }
+        out[level].bold = is_yes(plain(main, look, "b"))
+        out[level].italic = is_yes(plain(main, look, "i"))
+        for x in main.children(look).listed() {
+            if main.space(x) != k.a { continue }
+            match as_text(main.name(x)) {
+                "latin" => if plain(main, x, "typeface") is .Some(font) { out[level].latin = font },
+                "ea" => if plain(main, x, "typeface") is .Some(font) { out[level].asian = font },
+                "cs" => if plain(main, x, "typeface") is .Some(font) { out[level].complex = font },
+                "solidFill" => {
+                    let inside = main.children(x).listed()
+                    let is_plain = inside.len() == 1 && main.space(inside[0]) == k.a && main.children(inside[0]).listed().is_empty() && (main.is(inside[0], k.a, "schemeClr") || main.is(inside[0], k.a, "srgbClr"))
+                    out[level].color = if is_plain { (as_text(main.name(inside[0])), plain(main, inside[0], "val") ?? "") } else { ("?", "") }
+                },
+                "noFill" | "gradFill" | "blipFill" | "pattFill" | "grpFill" => out[level].color = ("?", ""),
+                _ => {},
+            }
+        }
+    }
+    out
+}
+
+priv fn is_yes(value: Option<str>) -> bool { if value is .Some(v) { v == "1" || v == "true" } else { false } }
+
+/// 0 for `lvl1pPr`, and so on to 8.
+priv fn level_named(t: PartXml, e: opc.Element) -> Option<u64> {
+    let name = t.name(e)
+    if name.len != 7 || !std.bytes.eq(name[0..3], "lvl") || !std.bytes.eq(name[4..7], "pPr") || name[3] < '1' || name[3] > '9' { return .None }
+    .Some((name[3] - '1').to_u64())
+}
+
+/// Letters in a shape without a place of the layout, for which PowerPoint can also write the number 4294967295, and in a table, take what `defaultTextStyle` of the presentation says. That belongs to
+/// this deck afterwards, so what would change is written on the slide. PowerPoint does so for the size. Says whether something else changes
+/// that isn't written.
+priv fn keep_letters(mut w: Work, k: Known, t: Taking, scale: f64) -> bool {
+    let sizes: Vec<Option<u64>> = []
+    let (is_usual, has_look) = (true, false)
+    for i in 0..9 {
+        let here = t.letters_here[i].size
+        let size = ((if t.look is .Source { t.letters_there[i].size } else { here }).to_f64() * scale + 0.5).to_u64()
+        sizes.push(if size == here { .None } else { .Some(std.num.clamp(size, 100, 400000)) })
+        if size != here { is_usual = false }
+        if t.look is .Source && differs(t.letters_there[i], t.letters_here[i]) { has_look = true }
+    }
+    if is_usual && !has_look { return false }
+    let is_lost = false
+    for body in w.t.inside(w.t.root()).listed() {
+        let is_cell = w.t.is(body, k.a, "txBody")
+        if !is_cell && !w.t.is(body, k.p, "txBody") { continue }
+        let .Some(shape) = w.t.parent(body) else { continue }
+        if !is_cell && place_mark(w.t, k, shape) is .Some(mark) && plain(w.t, mark, "idx") != Option.Some("4294967295") { continue }
+        // What the shape says itself about each level.
+        let (known, sized) = (Vec.filled<bool>(9, false), Vec.filled<bool>(9, false))
+        // For each level the first one behind it.
+        let behind = Vec.filled<Option<opc.Element>>(9, .None)
+        let list = w.t.child(body, k.a, "lstStyle")
+        if list is .Some(list) {
+            for e in w.t.children(list).listed() {
+                let level = level_named(w.t, e)
+                if level.is_some() || w.t.is(e, k.a, "extLst") { for i in 0..level ?? 9 { if behind[i].is_none() { behind[i] = .Some(e) } } }
+                let .Some(level) = level else { continue }
+                known[level] = true
+                if w.t.child(e, k.a, "defRPr") is .Some(look) && plain(w.t, look, "sz").is_some() { sized[level] = true }
+            }
+        }
+        let used = Vec.filled<bool>(9, false)
+        for paragraph in w.t.children(body).listed() {
+            if !w.t.is(paragraph, k.a, "p") { continue }
+            let level = if w.t.child(paragraph, k.a, "pPr") is .Some(look) { std.num.min(number(plain(w.t, look, "lvl")) ?? 0, 8) } else { 0 }
+            used[level] = true
+            if !sized[level] && sizes[level] is .Some(size) { write_size(mut w, k, paragraph, size) }
+        }
+        if !has_look { continue }
+        let (font_is_said, color_is_said) = style_says(w.t, k, shape)
+        let pen = w.t.pen(list ?? body)
+        let (end, has_end) = (new_draft(), false)
+        for i in 0..9 {
+            if !used[i] || !differs(t.letters_there[i], t.letters_here[i]) { continue }
+            // A table has a style with letters of its own, and a level that the shape describes can't have a second description.
+            if is_cell || known[i] { is_lost = true; continue }
+            if !color_is_said && t.letters_there[i].color.0 == "?" { is_lost = true }
+            let x = new_draft()
+            put_level(mut x, w.t.budget, pen.a, i + 1, t.letters_there[i], font_is_said, color_is_said)
+            // The standard wants the levels in their order.
+            if behind[i] is .Some(next) { w.cuts.put_before(w.t, next, x) } else { end.put(w.t.budget, x.into_text()); has_end = true }
+        }
+        if !has_end { continue }
+        if list is .Some(list) { w.cuts.append(w.t, list, end); continue }
+        let whole = new_draft()
+        whole.put(w.t.budget, "<${pen.a}lstStyle${pen.names}>")
+        whole.put(w.t.budget, end.into_text())
+        whole.put(w.t.budget, "</${pen.a}lstStyle>")
+        if w.t.child(body, k.a, "bodyPr") is .Some(first) { w.cuts.put_behind(w.t, first, whole) }
+    }
+    is_lost
+}
+
+priv fn differs(a: Letters, b: Letters) -> bool { a.bold != b.bold || a.italic != b.italic || a.latin != b.latin || a.asian != b.asian || a.complex != b.complex || a.color != b.color }
+
+/// Gives each piece of text in a paragraph a size that has none, and the empty line of a paragraph without text.
+priv fn write_size(mut w: Work, k: Known, paragraph: opc.Element, size: u64) {
+    for e in w.t.inside(paragraph).listed() {
+        if (w.t.is(e, k.a, "rPr") || w.t.is(e, k.a, "endParaRPr")) && plain(w.t, e, "sz").is_none() { w.cuts.set_attribute(w.t, e, "sz", "$size") }
+    }
+    let is_empty = true
+    for e in w.t.children(paragraph).listed() {
+        if w.t.is(e, k.a, "endParaRPr") { is_empty = false }
+        if !w.t.is(e, k.a, "r") && !w.t.is(e, k.a, "br") && !w.t.is(e, k.a, "fld") { continue }
+        is_empty = false
+        if w.t.child(e, k.a, "rPr").is_some() { continue }
+        let pen = w.t.pen(e)
+        let x = new_draft()
+        x.put(w.t.budget, "<${pen.a}rPr${pen.names} sz=\"$size\"/>")
+        if first_child(w.t, e) is .Some(first) { w.cuts.put_before(w.t, first, x) } else { w.cuts.append(w.t, e, x) }
+    }
+    if !is_empty { return }
+    let pen = w.t.pen(paragraph)
+    let x = new_draft()
+    x.put(w.t.budget, "<${pen.a}endParaRPr${pen.names} sz=\"$size\"/>")
+    w.cuts.append(w.t, paragraph, x)
+}
+
+priv fn put_level(mut x: Draft, b: Budget, a: str, level: u64, l: Letters, font_is_said: bool, color_is_said: bool) {
+    x.put(b, "<${a}lvl${level}pPr><${a}defRPr b=\"${l.bold}\" i=\"${l.italic}\">")
+    if !color_is_said && l.color.0 != "?" {
+        x.put(b, "<${a}solidFill><${a}${l.color.0} val=\"${opc.escape_attribute(l.color.1)}\"/></${a}solidFill>")
+    }
+    if !font_is_said {
+        put_font(mut x, b, a, "latin", l.latin)
+        put_font(mut x, b, a, "ea", l.asian)
+        put_font(mut x, b, a, "cs", l.complex)
+    }
+    x.put(b, "</${a}defRPr></${a}lvl${level}pPr>")
+}
+
+priv fn put_font(mut x: Draft, b: Budget, a: str, name: str, font: str) { x.put(b, "<$a$name typeface=\"${opc.escape_attribute(font)}\"/>") }
+
+/// Whether the style of a shape says the font of its letters, and their colour. Both count more than what the presentation says.
+priv fn style_says(t: PartXml, k: Known, shape: opc.Element) -> (bool, bool) {
+    let .Some(style) = t.child(shape, k.p, "style") else { return (false, false) }
+    let .Some(font) = t.child(style, k.a, "fontRef") else { return (false, false) }
+    ((plain(t, font, "idx") ?? "none") != "none", first_child(t, font).is_some())
 }
 
 // ---- Layouts and masters

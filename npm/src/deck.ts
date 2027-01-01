@@ -493,6 +493,18 @@ export const DeckChange = Union([
     name: Words,
     id: may(Words),
   }),
+  /**
+   * Brings slides of a deck in the `decks` of the call, behind the last one here. `slides` are their IDs or numbers in that deck, and
+   * without it all of them come. `source` keeps their look with its slide master, and `destination` gives them the look of this deck.
+   */
+  Struct({
+    type: type("takeSlides"),
+    deck: Words,
+    slides: may(List(Union([Words, Struct({ number: Finite })]))),
+    look: Literals(["source", "destination"]),
+    /** A name for each new slide, in their order. */
+    as: may(List(Words)),
+  }),
 ]);
 export type DeckChange = typeof DeckChange.Type;
 
@@ -540,11 +552,35 @@ export const DeckLook = Struct({
 });
 export type DeckLook = typeof DeckLook.Type;
 
+/** Something that didn't come along with the slides of a `takeSlides`, or had to change. */
+export const LeftOut = Struct({
+  /** The place of the change in the list of the call, counted from 0. */
+  change: Finite,
+  /** The number of the slide in the other deck. It isn't there for what belongs to several. */
+  slide: may(Finite),
+  kind: Literals([
+    "comments",
+    "link",
+    "customShow",
+    "macro",
+    "section",
+    "font",
+    "tableStyle",
+    "letterSize",
+    "letterLook",
+  ]),
+  /** Such as the name of a font, or the number of the slide that a link led to. */
+  name: Words,
+});
+export type LeftOut = typeof LeftOut.Type;
+
 export const ChangedDeck = Struct({
   file: Schema.instanceOf(Uint8Array<ArrayBuffer>),
   /** The parts that aren't as they were, such as `ppt/slides/slide1.xml`. */
   changedParts: List(Words),
   /** How many words each `fill` replaced, in their order. */
   filled: List(Finite),
+  /** What stayed behind when slides came from other decks. */
+  leftOut: List(LeftOut),
 });
 export type ChangedDeck = typeof ChangedDeck.Type;

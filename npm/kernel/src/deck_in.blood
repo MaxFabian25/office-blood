@@ -7,6 +7,8 @@ struct Desk {
     slides: std.BTreeMap<str, pptx_blood.SlideId>
     shapes: std.BTreeMap<str, pptx_blood.ShapeId>
     pictures: std.BTreeMap<str, pptx_blood.MediaId>
+    /// The other decks of the call, from which slides can come.
+    others: std.BTreeMap<str, pptx_blood.Deck>
 }
 
 // ---- Measures and colours
@@ -77,6 +79,20 @@ fn slide_in(d: Desk, r: OrText<SlideRef>) -> pptx_blood.SlideId fails { pptx_blo
             if named.is_some() { fail wrong("A slide has a \"named\" or a \"number\", and not both.") }
             let slides = d.deck.slides()
             if number == 0 || number.to_u64() > slides.len() { fail wrong("This deck has no slide $number now. It has ${slides.len()}, and the first is 1.") }
+            slides[number.to_u64() - 1]
+        },
+    }
+}
+
+/// A slide of another deck of the call. No change has made anything in that one.
+fn other_slide_in(d: pptx_blood.Deck, name: str, r: OrText<SlideRef>) -> pptx_blood.SlideId fails { pptx_blood.ChangeRefusal, Wrong } {
+    match r {
+        .Text(id) => d.slide_id(id)?,
+        .Full(SlideRef { named, number }) => {
+            let .Some(number) = number else { fail wrong("A slide of another deck is named by its ID or as {\"number\":1}.") }
+            if named.is_some() { fail wrong("A slide has a \"named\" or a \"number\", and not both.") }
+            let slides = d.slides()
+            if number == 0 || number.to_u64() > slides.len() { fail wrong("The deck \"${opc.short(name)}\" has no slide $number. It has ${slides.len()}, and the first is 1.") }
             slides[number.to_u64() - 1]
         },
     }

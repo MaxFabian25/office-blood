@@ -5,14 +5,15 @@ namespace office_kernel
 @derive(std.Json)
 pub struct Request { version: u32, limits: Limits = Limits {}, call: Call }
 
-/// The first file of a call is the one that it reads or changes. `pictures` names the others.
+/// The first file of a call is the one that it reads or changes. `decks` names those that follow it, from which slides can come, and `pictures`
+/// the ones behind them.
 @std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase", deny_unknown_fields)
 @derive(std.Json)
 pub enum Call {
     ReadDeck
     ReadPictures { ids: Vec<str> }
-    ChangeDeck { changes: Vec<DeckChange>, pictures: Vec<str> = [], keeps_template: bool = false }
-    MakeDeck { look: DeckLook, changes: Vec<DeckChange>, pictures: Vec<str> = [] }
+    ChangeDeck { changes: Vec<DeckChange>, decks: Vec<str> = [], pictures: Vec<str> = [], keeps_template: bool = false }
+    MakeDeck { look: DeckLook, changes: Vec<DeckChange>, decks: Vec<str> = [], pictures: Vec<str> = [] }
     ReadWorkbook
     ReadCells { sheet: str, area: Option<str> = .None }
     ChangeWorkbook { changes: Vec<BookChange>, recalculates: bool = true, even_if_protected: bool = false }
@@ -31,7 +32,7 @@ pub struct FileFault { code: str, part: str, at: u64, message: str }
 pub enum Answer {
     /// The pictures stand one behind the other.
     Pictures { sizes: Vec<u64> }
-    File { changed_parts: Vec<str>, filled: Vec<u64> }
+    File { changed_parts: Vec<str>, filled: Vec<u64>, left_out: Vec<LeftOut> }
 }
 
 /// Why nothing came of a call. TypeScript makes an error of the same name of each.
@@ -64,7 +65,9 @@ fn in_json_names(move message: str) -> str {
 
 fn refused(r: Refusal) -> Reply { Reply { text: std.json.encode<Refusal>(r), bytes: [] } }
 
-fn file_reply(move file: Vec<u8>, changed_parts: Vec<str>, filled: Vec<u64>) -> Reply { Reply { text: std.json.encode<Answer>(.File { changed_parts: changed_parts.clone(), filled: filled.clone() }), bytes: file } }
+fn file_reply(move file: Vec<u8>, changed_parts: Vec<str>, filled: Vec<u64> = [], left_out: Vec<LeftOut> = []) -> Reply {
+    Reply { text: std.json.encode<Answer>(.File { changed_parts: changed_parts.clone(), filled: filled.clone(), left_out: left_out.clone() }), bytes: file }
+}
 
 /// Does what the request says. The same request and files give the same reply in every program, the native one included.
 pub fn answer(request: [u8], move files: Vec<Vec<u8>>) -> Reply {
@@ -80,18 +83,23 @@ fn read_request(request: [u8]) -> Result<Request, Reply> {
     .Ok(r)
 }
 
-/// How many files of a call came so far, and the bytes of its pictures.
-struct Sizes { files: u64 = 0, pictures: u64 = 0 }
+/// How many files of a call came so far, and the bytes of its decks or its workbook and of its pictures.
+struct Sizes { files: u64 = 0, whole: u64 = 0, pictures: u64 = 0 }
 
 /// Refuses the next file of a call when it is larger than the limits allow. The host asks before it sends the file, so that a large one never
 /// takes memory. The packages say the same about a file of this size.
 fn refuse_size(r: Request, mut so_far: Sizes, size: u64) -> Option<Reply> {
-    let is_picture = r.call is .MakeDeck { .. } || so_far.files > 0
+    // How many files come before the pictures.
+    let whole = match r.call { .ChangeDeck { decks, .. } => decks.len() + 1, .MakeDeck { decks, .. } => decks.len(), _ => 1 }
+    let is_picture = so_far.files >= whole
     so_far.files += 1
     let limits = if is_deck(r.call) { deck_limits(r.limits).package } else { book_limits(r.limits).package }
     if !is_picture {
-        if size <= limits.file_bytes { return .None }
-        return .Some(too_large(r.call, "The file has ${opc.grouped(size)} bytes. The limit is ${opc.grouped(limits.file_bytes)}."))
+        if size > limits.file_bytes { return .Some(too_large(r.call, "The file has ${opc.grouped(size)} bytes. The limit is ${opc.grouped(limits.file_bytes)}.")) }
+        // All of them are in the memory at once.
+        so_far.whole = so_far.whole.saturating_add(size)
+        if so_far.whole <= limits.file_bytes { return .None }
+        return .Some(too_large(r.call, "The decks of this call have more than ${opc.grouped(limits.file_bytes)} bytes together, the limit for a file."))
     }
     if size > limits.whole_bytes { return .Some(too_large(r.call, "This picture has ${opc.grouped(size)} bytes. `limits.package.wholeBytes` allows ${opc.grouped(limits.whole_bytes)} for one part.")) }
     // A picture is packed already, so a file can't hold more of them than it may have bytes.
@@ -128,30 +136,25 @@ fn within_limit(move reply: Reply, r: Request) -> Reply fails { TooLong } {
 
 fn options_of(recalculates: bool, even_if_protected: bool) -> xlsx_blood.EditOptions { xlsx_blood.EditOptions { recalculate: if recalculates { .OnOpen } else { .Leave }, even_if_protected } }
 
-/// Takes the first file away, and leaves the pictures.
-fn take_file(mut files: Vec<Vec<u8>>, pictures: u64) -> Vec<u8> fails { Wrong } {
-    if files.len() != pictures + 1 { fail wrong("The call has ${files.len()} files, and it needs ${pictures + 1}.") }
+/// Takes the first file away, and leaves the others.
+fn take_file(mut files: Vec<Vec<u8>>, others: u64) -> Vec<u8> fails { Wrong } {
+    if files.len() != others + 1 { fail wrong("The call has ${files.len()} files, and it needs ${others + 1}.") }
     files.remove(0) ?? []
 }
 
 fn do_call(call: Call, move files: Vec<Vec<u8>>, limits: Limits, mut at: Option<u64>) -> Reply fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal, xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal, Wrong, TooLong } {
-    let filled: Vec<u64> = []
     match call {
         .ReadDeck => { let file = take_file(mut files, 0)?; Reply { text: read_deck(move file, limits)?, bytes: [] } },
         .ReadPictures { ids } => { let file = take_file(mut files, 0)?; let (sizes, bytes) = read_pictures(move file, ids, limits)?; Reply { text: std.json.encode<Answer>(.Pictures { sizes }), bytes } },
-        .ChangeDeck { changes, pictures, keeps_template } => {
-            let file = take_file(mut files, pictures.len())?
+        .ChangeDeck { changes, decks, pictures, keeps_template } => {
+            let file = take_file(mut files, decks.len() + pictures.len())?
             let deck = pptx_blood.Deck.open(move file, deck_limits(limits))?
-            let done = change_deck(move deck, pictures, files, changes, if keeps_template { .AsItWas } else { .Presentation }, mut at, mut filled)?
-            let pptx_blood.Saved { file, changed_parts } = move done
-            file_reply(move file, changed_parts, filled)
+            change_deck(move deck, decks, pictures, move files, changes, if keeps_template { .AsItWas } else { .Presentation }, limits, mut at)?
         },
-        .MakeDeck { look, changes, pictures } => {
-            if files.len() != pictures.len() { fail wrong("The call has ${files.len()} files for ${pictures.len()} pictures.") }
+        .MakeDeck { look, changes, decks, pictures } => {
+            if files.len() != decks.len() + pictures.len() { fail wrong("The call has ${files.len()} files for ${decks.len()} decks and ${pictures.len()} pictures.") }
             let deck = pptx_blood.Deck.blank(deck_look_in(look)?)?
-            let done = change_deck(move deck, pictures, files, changes, .Presentation, mut at, mut filled)?
-            let pptx_blood.Saved { file, changed_parts } = move done
-            file_reply(move file, changed_parts, filled)
+            change_deck(move deck, decks, pictures, move files, changes, .Presentation, limits, mut at)?
         },
         .ReadWorkbook => { let file = take_file(mut files, 0)?; Reply { text: read_book(move file, limits)?, bytes: [] } },
         .ReadCells { sheet, area } => { let file = take_file(mut files, 0)?; Reply { text: read_cells(move file, sheet, area, limits)?, bytes: [] } },
@@ -159,14 +162,14 @@ fn do_call(call: Call, move files: Vec<Vec<u8>>, limits: Limits, mut at: Option<
             let file = take_file(mut files, 0)?
             let done = change_book(move file, changes, options_of(recalculates, even_if_protected), limits, mut at)?
             let xlsx_blood.Edited { file, changed_parts } = move done
-            file_reply(move file, changed_parts, [])
+            file_reply(move file, changed_parts)
         },
         .RenameColumns { names, recalculates, even_if_protected } => {
             let file = take_file(mut files, 0)?
             let done = rename_columns(move file, names, options_of(recalculates, even_if_protected), limits)?
             let xlsx_blood.Edited { file, changed_parts } = move done
-            file_reply(move file, changed_parts, [])
+            file_reply(move file, changed_parts)
         },
-        .WriteWorkbook { styles, steps, packing } => { let file = write_book(styles, steps, packing, mut at)?; file_reply(move file, [], []) },
+        .WriteWorkbook { styles, steps, packing } => { let file = write_book(styles, steps, packing, mut at)?; file_reply(move file, []) },
     }
 }

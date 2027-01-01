@@ -1,6 +1,6 @@
 # pptx-blood
 
-Reads and changes PowerPoint decks (`.pptx`, `.potx`, `.ppsx`, also with macros). It fills in templates, changes words, pictures, charts and notes, adds and removes shapes, and deletes, copies, moves and adds slides. It also starts a new deck without a template. Whatever a change doesn't touch stays byte for byte.
+Reads and changes PowerPoint decks (`.pptx`, `.potx`, `.ppsx`, also with macros). It fills in templates, changes words, pictures, charts and notes, adds and removes shapes, deletes, copies, moves and adds slides, and takes slides from another deck. It also starts a new deck without a template. Whatever a change doesn't touch stays byte for byte.
 
 ```blood
 /// An offer for one customer, from a template that has the word `{{customer}}` in it.
@@ -45,6 +45,7 @@ fn offer(move template: Vec<u8>, customer: str) -> Vec<u8> fails { pptx_blood.Fi
 | Write the notes, or choose how a slide follows the last   | `Deck.set_notes`, `Deck.set_transition`                                   |
 | Delete, copy or move a slide                              | `Deck.delete_slide`, `Deck.copy_slide`, `Deck.move_slide`                 |
 | Add a slide from a layout, with shapes, notes and tags    | `Deck.add_slide` with a `NewSlide`                                        |
+| Take slides from another deck                             | `Deck.take_slides`                                                        |
 | Start a section at a slide                                | `Deck.start_section`                                                      |
 | Start a deck without a template                           | `Deck.blank` with a `DeckLook`, which says its colours, fonts and layouts |
 | Get the new file                                          | `Deck.finish`, which also says which parts changed                        |
@@ -63,11 +64,48 @@ fn offer(move template: Vec<u8>, customer: str) -> Vec<u8> fails { pptx_blood.Fi
 - **A section goes as far as the next one.** The first section of a deck puts the slides before it into one named "Default Section", as PowerPoint does.
 - **The counts in `docProps/app.xml`,** such as the number of slides, stay as the last program left them. PowerPoint writes them again when it saves the deck.
 
+## Take slides from another deck
+
+`Deck.take_slides` puts slides of one deck behind the last one of another, in the order that you give. The other deck stays as it is.
+
+```blood
+/// The first slide of a library behind those of a report, in the look of the report. Gives what didn't come along.
+fn take_first(mut report: pptx_blood.Deck, library: pptx_blood.Deck) -> Vec<pptx_blood.LeftOut> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    report.take_slides(library, [library.slides()[0]], .Destination)?.left_out.clone()
+}
+```
+
+| `TakenLook`    | In PowerPoint            | What happens                                                                                                                                |
+| -------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.Source`      | "Keep Source Formatting" | The slide master comes along with its theme and all its layouts, unless this deck has the same one already                                  |
+| `.Destination` | "Use Destination Theme"  | The slide gets a layout of this deck with the same name or purpose. Where none has a place for all that it fills, its own layout joins them |
+
+| Of the slide                                                        | What happens                                                                               |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Texts, tables, charts with their workbooks, SmartArt, notes, tags   | Come along                                                                                 |
+| Pictures, sounds and videos                                         | Come along once, and one that is here already is used again                                |
+| Animations and transitions                                          | Come along as they are                                                                     |
+| Styles of its tables                                                | Come along, unless this deck has one with the same ID                                      |
+| Links and zooms to other slides of the same call                    | Lead to the new slides, so take all of them in one call                                    |
+| Links to slides that stay behind, to custom shows and to macros     | Go, and `Taken.left_out` names them. The words or the shape stay.                          |
+| Comments, custom shows, embedded fonts, and the name of its section | Stay behind, and `Taken.left_out` names them. The slide joins the last section here.       |
+| Another size                                                        | Everything on the slide grows or shrinks evenly and stands in the middle, as in PowerPoint |
+| A zoom to a slide that stays behind, or to a section                | The call is refused with `USED_ELSEWHERE`                                                  |
+
+- **Read `Taken.left_out`.** It is the whole list of what stayed behind or changed. It also names a style for tables that leads to a picture (`TableStyle`), letters that keep their size on a slide that grew or shrank, such as those in a chart (`LetterSize`), and letters in a table that lose the font or colour of the other deck (`LetterLook`).
+- **Letters keep their look with `.Source`, also where the slide doesn't say it.** The other deck has a font, a size and a colour for the letters of a plain text box, and those of this deck can be different. So they are written on the slide.
+- **Comments stay behind,** although PowerPoint brings them, because the people who read the new deck may not be those who the comments were for.
+- **A deck in the strict form of the standard takes slides only from another one.** The two forms have other names for everything, so a mix is refused with `OTHER_FORM`. PowerPoint saves the usual form unless somebody chooses "Strict Open XML Presentation".
+
+## What is refused
+
 A change that would lose or break something is refused with a code and a sentence.
 
 | The change                                                             | What happens      |
 | ---------------------------------------------------------------------- | ----------------- |
 | Deletes a slide that a zoom shows, or that something unknown uses      | `USED_ELSEWHERE`  |
+| Takes a slide whose zoom shows a slide that stays, or a section        | `USED_ELSEWHERE`  |
+| Takes slides between a strict deck and a usual one                     | `OTHER_FORM`      |
 | Takes the last slide out of a section that a zoom shows                | `USED_ELSEWHERE`  |
 | Writes notes that two slides share, also with `Deck.fill` on one slide | `USED_ELSEWHERE`  |
 | Changes a slide that the presentation lists twice                      | `USED_ELSEWHERE`  |
@@ -84,7 +122,7 @@ A change that would lose or break something is refused with a code and a sentenc
 | Goes to a slide that was deleted before                                | `GONE`            |
 | Goes to a deck with a digital signature                                | `SIGNED`          |
 
-A call that is refused leaves the deck as it was, so you can go on with it. A `ChangeRefusal` says that the deck can't take this change, and a `FileRefusal` that a part is damaged or a limit is reached. A change is also refused when nobody could open the finished deck or read one of its slides within the same limits. What was over a limit before may stay so, and may get smaller.
+A call that is refused leaves the deck as it was, so you can go on with it. `Deck.take_slides` leaves both as they were. A `ChangeRefusal` says that the deck can't take this change, and a `FileRefusal` that a part is damaged or a limit is reached. A change is also refused when nobody could open the finished deck or read one of its slides within the same limits. What was over a limit before may stay so, and may get smaller.
 
 ## Limits
 

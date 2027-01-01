@@ -30,12 +30,13 @@ await writeFile("offer for Blåbær.pptx", file);
 
 ## PowerPoint
 
-| Task                                                           | Call           |
-| -------------------------------------------------------------- | -------------- |
-| See the slides with their texts, tables, charts and notes      | `readDeck`     |
-| Get the pictures                                               | `readPictures` |
-| Change words, pictures, charts, notes, shapes and whole slides | `changeDeck`   |
-| Start a deck without a template                                | `makeDeck`     |
+| Task                                                           | Call                           |
+| -------------------------------------------------------------- | ------------------------------ |
+| See the slides with their texts, tables, charts and notes      | `readDeck`                     |
+| Get the pictures                                               | `readPictures`                 |
+| Change words, pictures, charts, notes, shapes and whole slides | `changeDeck`                   |
+| Start a deck without a template                                | `makeDeck`                     |
+| Take slides from another deck                                  | `changeDeck` with `takeSlides` |
 
 `readDeck` gives every slide and shape an ID, and a change names what it is about by that ID. The IDs hold for this file, so read the new file again before the next call. A change can also name a slide by its number, a shape by its name, or something that an earlier change of the same call made:
 
@@ -112,6 +113,41 @@ await writeFile(
 - **A string is a text without a look of its own.** `setText` keeps the look of the old words, and `setParagraphs` takes bold words, bullets and links.
 - **A picture comes as its bytes,** under the name that the changes use. It can be a PNG, JPEG, GIF or SVG.
 - **A chart and the workbook inside it get the same numbers,** so somebody can go on with it in PowerPoint.
+
+`takeSlides` is a change for `changeDeck` and `makeDeck`. This program puts the first two slides of one deck behind those of another:
+
+```ts
+import { readFile, writeFile } from "node:fs/promises";
+import { Effect } from "effect";
+import { Office } from "office-blood";
+import { layer } from "office-blood/node";
+
+const report = await readFile("report.pptx");
+const library = await readFile("library.pptx");
+const program = Office.use((office) =>
+  office.changeDeck(
+    report,
+    [
+      {
+        type: "takeSlides",
+        deck: "library",
+        slides: [{ number: 1 }, { number: 2 }],
+        look: "destination",
+      },
+    ],
+    { decks: { library } },
+  ),
+);
+
+const { file, leftOut } = await Effect.runPromise(
+  Effect.provide(program, layer()),
+);
+for (const { kind, slide, name } of leftOut) console.log(kind, slide, name);
+await writeFile("report with slides.pptx", file);
+```
+
+- **`destination` gives the slides the look of the deck that they go to,** and `source` keeps their own with their slide master. PowerPoint calls these "Use Destination Theme" and "Keep Source Formatting".
+- **`leftOut` names what stayed behind,** such as comments, sections, embedded fonts and links to slides that didn't come. What would break without a word is refused.
 
 ## Excel
 

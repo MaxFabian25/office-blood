@@ -17,6 +17,11 @@ struct Budget {
     priv bytes: std.cell.Cell<u64>
     /// The part that the call is at, for the refusal.
     priv part: std.cell.Cell<u32>
+    /// The key of the first part of its deck. A call that takes slides out of another deck is at a part of either.
+    priv deck: std.cell.Cell<u64>
+    /// The limits of the call, which aren't those of the other deck.
+    priv elements: u64
+    priv repeated: u64
     priv ended: std.cell.Cell<Ended>
 }
 
@@ -32,7 +37,7 @@ priv const BYTES: u64 = 16
 /// As many elements as one thing counts that a call gives back.
 priv const ITEM: u64 = 10
 
-priv fn new_budget(l: Limits) -> Budget { Budget { steps: std.cell.Cell.new(l.elements.saturating_mul(STEPS)), bytes: std.cell.Cell.new(l.repeated), part: std.cell.Cell.new(0u32), ended: std.cell.Cell.new(Ended.No) } }
+priv fn new_budget(l: Limits) -> Budget { Budget { steps: std.cell.Cell.new(l.elements.saturating_mul(STEPS)), bytes: std.cell.Cell.new(l.repeated), part: std.cell.Cell.new(0u32), deck: std.cell.Cell.new(0u64), elements: l.elements, repeated: l.repeated, ended: std.cell.Cell.new(Ended.No) } }
 
 /// Steps and bytes of a budget.
 @derive(Copy) priv struct Spent { steps: u64, bytes: u64 }
@@ -77,9 +82,10 @@ priv fn Budget.end(b: Budget, why: Ended) { if b.ended.get() == .No { b.ended.se
 priv fn settle(d: Deck, b: Budget) fails { FileRefusal } {
     let why = b.ended.get()
     if why == .No { return }
-    let part = if d.parts.get_cloned(b.part.get().to_u64()) is .Some(part) { part.name.text().clone() } else { "" }
-    if why == .Elements { fail refuse_file(.TooLarge, part, 0, "This call has to look through more than ${opc.grouped(d.limits.elements)} elements and attributes, and it got as far as ${opc.short(part)}. `Limits.elements` allows more.") }
-    fail refuse_file(.TooLarge, part, 0, "This call would write or repeat more than ${opc.grouped(d.limits.repeated)} bytes, and it got as far as ${opc.short(part)}. `Limits.repeated` allows more.")
+    let part = if d.parts.get_cloned(b.part.get().to_u64()) is .Some(part) && d.parts[0].key == b.deck.get() { part.name.text().clone() } else { "" }
+    let far = if part.len() > 0 { ", and it got as far as ${opc.short(part)}" } else { "" }
+    if why == .Elements { fail refuse_file(.TooLarge, part, 0, "This call has to look through more than ${opc.grouped(b.elements)} elements and attributes$far. `Limits.elements` allows more.") }
+    fail refuse_file(.TooLarge, part, 0, "This call would write or repeat more than ${opc.grouped(b.repeated)} bytes$far. `Limits.repeated` allows more.")
 }
 
 // ---- A part
@@ -98,6 +104,7 @@ struct PartXml {
 priv fn xml_of(d: Deck, b: Budget, name: opc.PartName) -> PartXml from { b } fails { FileRefusal } {
     if find_part(d, name) is .Some(part) {
         b.part.set(part)
+        b.deck.set(d.parts[0].key)
         if d.trial.lookup(part) is .Some(xml) { return read_xml(d, b, name, xml.clone())? }
         if d.open.lookup(part) is .Some(xml) { return read_xml(d, b, name, xml.clone())? }
     }
