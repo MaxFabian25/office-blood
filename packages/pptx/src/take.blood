@@ -717,7 +717,7 @@ priv fn take_styles(mut d: Deck, from: Deck, b: Budget, mut t: Taking) -> Option
     whole.put(b, "$DECLARATION<a:tblStyleLst xmlns:a=\"${if d.is_strict { A_STRICT } else { A }}\" def=\"{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}\">")
     whole.put(b, x.into_text())
     whole.put(b, "</a:tblStyleLst>")
-    let name = new_name(mut d, "ppt/tableStyles.xml")?
+    let name = checked(try d.change.free_name(part_name("ppt/tableStyles.xml")?))?
     let xml = new_xml(d, b, name, whole)?
     settle(d, b)?
     let part = add_named(mut d, name, "${TYPES}presentationml.tableStyles+xml", xml.take(), d.packing)?

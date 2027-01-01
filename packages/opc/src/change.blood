@@ -922,7 +922,7 @@ pub fn Change.take_relations(mut c: Change, other: Change, from: PartName, to: P
             .Part(name) => if !moved.contains(name) && !is_itself && !left.contains(r.id) { fail refuse(.MissingPart, from.text, 0, "${source_name(from.text)} leads to ${short(name.text)} in the other file, and nothing here stands for that part.") },
             .Missing(name) => if !is_itself {
                 let end = r.written.find("#") ?? r.written.len()
-                let free = c.free_name(missing_name(name))?
+                let free = c.free_name(missing_name(name, to))?
                 r.written = "${relative_address(to.text, free.text)}${r.written[end..r.written.len()]}"
                 r.target = .Missing(free)
             },
@@ -935,11 +935,18 @@ pub fn Change.take_relations(mut c: Change, other: Change, from: PartName, to: P
     give_relations(mut c, from, to, here, is_asked, moved, left_out)?
 }
 
-/// The name for a part that the other file lacks. It is no usual one, so a part that comes later doesn't take it.
-priv fn missing_name(name: PartName) -> PartName {
+/// The name for a part that the other file lacks. It is no usual one, so a part that comes later doesn't take it. Office calls a picture that it
+/// lost `NULL` and knows that word again, so it stays.
+priv fn missing_name(name: PartName, to: PartName) -> PartName {
+    let last = after_slash(name.text)
+    let new = if last == "NULL" { "${to.text[0..to.text.len() - after_slash(to.text).len()]}NULL" } else { "${name.text[0..name.text.len() - last.len()]}missing-$last" }
+    PartName.parse(new) ?? name.clone()
+}
+
+priv fn after_slash(text: str) -> str {
     let from: u64 = 0
-    for i in 0..name.text.len() { if name.text.byte(i) == '/' { from = i + 1 } }
-    PartName.parse("${name.text[0..from]}missing-${name.text[from..name.text.len()]}") ?? name.clone()
+    for i in 0..text.len() { if text.byte(i) == '/' { from = i + 1 } }
+    text[from..text.len()].clone()
 }
 
 /// The second half of both: `list` are relations of `from`, and `is_asked` says which of their parts have to be there at the end.
