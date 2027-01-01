@@ -5,6 +5,7 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { deflateSync } from "node:zlib";
 import { isAboutContent } from "./powerpoint/check.ts";
 import { DECKS } from "./powerpoint/decks.ts";
 import { madeDeck } from "./powerpoint/made.ts";
@@ -69,22 +70,25 @@ const running = ({ processes, clock }: Result) =>
     .map(({ name, id }) => `${name} ${String(id)}`);
 const quits = ({ log }: Result) => log.filter((x) => x.startsWith("asked"));
 const copyOf = (number: string) => madeDeck(number).file;
-/** A PNG of one point with every sum right, and nothing that can be unpacked where the point is. */
-const UNPACKABLE = (() => {
+/** A PNG of one point, with this size in its head, these packed points and a sum that is right or not. */
+const png = (size: number, packed: Uint8Array, isSummed = true) => {
   const chunk = (kind: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(kind), data]);
     const [length, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
     length.writeUInt32BE(data.length);
-    sum.writeUInt32BE(Bun.hash.crc32(body));
+    sum.writeUInt32BE(isSummed ? Bun.hash.crc32(body) : 1);
     return Buffer.concat([length, body, sum]);
   };
   return Buffer.concat([
     Buffer.from("89504e470d0a1a0a", "hex"),
-    chunk("IHDR", Buffer.from("00000001000000010800000000", "hex")),
-    chunk("IDAT", Buffer.alloc(10)),
+    chunk(
+      "IHDR",
+      Buffer.from(`0000000${String(size)}000000010800000000`, "hex"),
+    ),
+    chunk("IDAT", Buffer.from(packed)),
     chunk("IEND", Buffer.alloc(0)),
   ]).toString("base64");
-})();
+};
 
 // ---- Good decks
 
@@ -296,8 +300,10 @@ say(
     expect(result.code).toBe(1);
     expect(running(result).join()).toContain("EXCEL");
     expect(result.report).toContain("isn't shown to belong to this check");
-    // Only PowerPoint, and nothing that isn't the check's.
-    expect(quits(result).join()).not.toContain("Excel");
+    // The one of the second chart is the check's, and the person's isn't.
+    const [theirs] = result.processes.filter((x) => x.command.endsWith("/x"));
+    expect(theirs?.ends).toBe(-1);
+    expect(quits(result).join()).not.toContain(`Excel ${String(theirs?.id)}`);
     expect(result.log.join()).not.toContain("workbook of chart 1,");
   },
 );
@@ -679,7 +685,9 @@ for (const list of ["Presentations", "ProtectedViewWindows"])
   );
 for (const [what, picture] of [
   ["that ends early", "iVBORw0KGgo="],
-  ["whose points can't be unpacked", UNPACKABLE],
+  ["whose points can't be unpacked", png(1, Buffer.alloc(10))],
+  ["that has fewer points than it says", png(2, deflateSync(Buffer.alloc(2)))],
+  ["with a wrong sum", png(1, deflateSync(Buffer.alloc(2)), false)],
 ] as const)
   say(`a picture ${what} is a fault`, { world: { picture } }, (result) => {
     expect(result.code).toBe(1);
@@ -1175,6 +1183,22 @@ for (const [what, change, fault] of [
         "ppt/slides/_rels/slide1.xml.RELS",
         `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${VBA.replace("charts/", "../charts/")}`,
       ),
+    "isn't a plain list of relations",
+  ],
+  [
+    "a list of relations with another spelling and another type",
+    all(
+      (parts) =>
+        parts.set(
+          "ppt/slides/_rels/slide1.xml.RELS",
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>',
+        ),
+      edit(
+        TYPES,
+        "</Types>",
+        '<Override PartName="/ppt/slides/_rels/slide1.xml.RELS" ContentType="application/xml"/></Types>',
+      ),
+    ),
     "isn't a plain list of relations",
   ],
   [

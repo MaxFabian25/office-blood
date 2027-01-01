@@ -8,7 +8,7 @@ Each line of the answer has the name of this opening, and is written before the 
 answer still names everything that may be open:
   open / shut  a deck, a workbook or a program that may be open from now on, and that it is closed for certain
   own          a process that belongs to this check, by its ID and its exact start
-  picture      a picture of a slide is whole, with its SHA-256. Only such a file is deleted later
+  picture      PowerPoint saved a picture of a slide, with the SHA-256 of its file. No other picture is deleted later
   quit / gone  such a process was asked to quit, and has ended
   fault, note  a sentence for the report
   end          nothing more comes
