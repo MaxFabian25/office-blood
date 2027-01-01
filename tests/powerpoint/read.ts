@@ -2,6 +2,7 @@
  * What a deck says about its slides and charts, before PowerPoint opens it. `pptx-blood` wrote each of these decks, so a part, a relation or an
  * element that this reader doesn't know, or that somebody could read in two ways, is a fault of the deck. It shares no code with the package.
  */
+import * as fs from "node:fs";
 import { inflateRawSync } from "node:zlib";
 import { Schema } from "effect";
 import { plainName, readZip } from "../zip.ts";
@@ -688,6 +689,12 @@ function framesOf(root: Element, chartSpace: string) {
   walk(root, []);
   return found;
 }
+
+/**
+ * The one place of a folder, also behind a link. `path.join` takes `link/..` away before anybody follows the link, and so does the plain
+ * `realpathSync`.
+ */
+export const placeOf = (folder: string) => fs.realpathSync.native(folder);
 
 /** Throws when the deck can't be read in one way only. */
 export function readDeck(file: Buffer, ending: ".pptx" | ".pptm"): Deck {

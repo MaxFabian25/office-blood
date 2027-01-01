@@ -59,7 +59,7 @@ namespace OfficeBlood {
       EnumWindows((window, data) => {
         if (ProcessOf(window) != process || !IsWindowVisible(window)) { return true; }
         var name = ClassOf(window);
-        if (name == "PPTFrameClass" || name == "MDIFrameClass" || name == "screenClass" || name == "MsoSplash") { blocked |= !IsWindowEnabled(window); }
+        if (name == "PPTFrameClass" || name == "XLMAIN" || name == "MDIFrameClass" || name == "screenClass" || name == "MsoSplash") { blocked |= !IsWindowEnabled(window); }
         else { others.Add(window); }
         return true;
       }, IntPtr.Zero);

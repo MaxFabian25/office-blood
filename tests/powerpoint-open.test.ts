@@ -1,5 +1,6 @@
 /** The program that opens the release decks in PowerPoint, with stand-ins for Windows, PowerPoint and Excel. */
 import { expect, setDefaultTimeout, test } from "bun:test";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { deflateSync } from "node:zlib";
 import { isAboutContent, isPicture } from "./powerpoint/open.ts";
@@ -10,7 +11,7 @@ setDefaultTimeout(180_000);
 
 const clicked = (...numbers: ReadonlyArray<string>) => [
   ...numbers.map((number) => `double-clicked ${nameOf(number)}`),
-  "double-clicked one-slide-is-cut.pptx",
+  "double-clicked the damaged deck",
 ];
 
 test.concurrent(
@@ -22,7 +23,8 @@ test.concurrent(
         only: numbers,
       },
     );
-    expect(code, out).toBe(0);
+    // The numbers of deck 01 can't be compared.
+    expect(code, out).toBe(3);
     // The stand-in logs each Close, Quit and Save too.
     expect(log).toEqual(clicked(...numbers));
     expect(processes.map(({ name }) => name)).toEqual(["POWERPNT", "EXCEL"]);
@@ -30,8 +32,9 @@ test.concurrent(
     expect(processes[0]?.messages.length).toBe(1);
     // 5 charts of deck 06, 4 of deck 15 and 2 of deck 27.
     expect(processes[1]?.books).toBe(11);
+    expect(out).toContain(`## ${nameOf("01")}: not fully checked`);
     for (const number of numbers) {
-      expect(out).toContain(`## ${nameOf(number)}: good`);
+      if (number !== "01") expect(out).toContain(`## ${nameOf(number)}: good`);
       expect(isSame(number)).toBe(true);
       expect(isCopySame(number)).toBe(true);
       for (const name of ["slide-01.png", "slide-02.png"])
@@ -89,7 +92,7 @@ test.concurrent.each(["clicked-on", "exported", "ask-powerpoint"])(
     const { code, out, files } = await open({
       on:
         moment === "clicked-on"
-          ? `if ($event -eq 'click' -and $deck -eq '24') { $script:saved = $path }; if ($event -eq 'click' -and $deck -eq 'on') { ${save} }`
+          ? `if ($event -eq 'click' -and $deck -eq '24') { $script:saved = $path }; if ($event -eq 'click' -and $deck -eq 'cu') { ${save} }`
           : `if ($event -eq '${moment}' -and $deck -eq '24') { $script:saved = $path; ${save} }`,
     });
     expect(code).toBe(1);
@@ -129,7 +132,7 @@ test.concurrent(
   async () => {
     const { code, out } = await open({
       world: { damage: [] },
-      on: `if ($event -eq 'click' -and $deck -eq 'on') { $p = New-Process 'POWERPNT'; $p.dialogs += [pscustomobject]@{ window = 5; title = 'x'; words = @('${DAMAGE}') }; Save-World }`,
+      on: `if ($event -eq 'click' -and $deck -eq 'cu') { $p = New-Process 'POWERPNT'; $p.dialogs += [pscustomobject]@{ window = 5; title = 'x'; words = @('${DAMAGE}' -replace 'DECK', (Split-Path -Leaf $path)) }; Save-World }`,
     });
     expect(code).toBe(3);
     expect(out).toContain("one that has none of these decks");
@@ -151,7 +154,7 @@ test.concurrent(
   async () => {
     const { code, out } = await open({
       world: { damage: [] },
-      on: "if ($event -eq 'click' -and $deck -eq 'on') { $World.processes[0].decks += [pscustomobject]@{ path = $path } }",
+      on: "if ($event -eq 'click' -and $deck -eq 'cu') { $World.processes[0].decks += [pscustomobject]@{ path = $path } }",
     });
     expect(code).toBe(1);
     expect(out).toContain("wouldn't notice a damaged deck");
@@ -159,12 +162,15 @@ test.concurrent(
 );
 
 test("the offer has to name this deck, and no folder", () => {
-  const deck = String.raw`C:\Temp\damaged\one-slide-is-cut.pptx`;
-  expect(isAboutContent([DAMAGE], deck)).toBe(true);
-  expect(isAboutContent([DAMAGE.replace("one-", "two-")], deck)).toBe(false);
+  const deck = String.raw`C:\Temp\damaged\cut-house-tiger.pptx`;
+  const offer = (name: string) => [DAMAGE.replace("DECK", name)];
+  expect(isAboutContent(offer("cut-house-tiger.pptx"), deck)).toBe(true);
+  // The name goes over two lines.
+  expect(isAboutContent(offer("cut-house- tiger.pptx"), deck)).toBe(true);
+  expect(isAboutContent(offer("cut-horse-tiger.pptx"), deck)).toBe(false);
   expect(
     isAboutContent(
-      [`Locked: C:\\a\\${DAMAGE.replace("one-", "x\\one-")}`],
+      [`Locked: C:\\a\\${DAMAGE.replace("DECK", "x\\cut-house-tiger.pptx")}`],
       deck,
     ),
   ).toBe(false);
@@ -349,6 +355,164 @@ test.concurrent.each([
   expect(out).toContain("Not opened, because its macros could run");
   expect(log).toEqual(clicked("24"));
 });
+
+test.concurrent(
+  "deck 18 isn't opened when its macros could run since the first deck",
+  async () => {
+    for (const on of [
+      // Somebody allows macros while deck 01 is open.
+      "if ($event -eq 'export' -and $deck -eq '01') { $World.settings = @([pscustomobject]@{ key = 'k'; name = 'VBAWarnings'; value = 1 }) }",
+      // PowerPoint started while they were allowed.
+      "if ($event -eq 'export' -and $deck -eq '01') { $World.settings = @() }",
+    ]) {
+      const { code, out, log } = await open({
+        only: ["01", "18"],
+        on,
+        world: {
+          settings: on.endsWith("@() }")
+            ? [{ key: "k", name: "VBAWarnings", value: 1 }]
+            : [],
+        },
+      });
+      expect(code).toBe(3);
+      expect(out).toContain("its macros could run: k has VBAWarnings 1");
+      expect(log).toEqual(clicked("01"));
+    }
+  },
+);
+
+test.concurrent(
+  "a path through a link leads to the folder that check.ts reads",
+  async () => {
+    const { code, out, log } = await open({
+      place: (folder) => {
+        fs.mkdirSync(path.join(folder, "../other/nested"), { recursive: true });
+        fs.symlinkSync("../other/nested", path.join(folder, "link"));
+        return `${folder}/link/..`;
+      },
+    });
+    expect(code).toBe(1);
+    expect(out).toContain("It isn't in the folder");
+    expect(log).toEqual([]);
+  },
+);
+
+test.concurrent(
+  "an offer to repair the damaged deck of another run doesn't count",
+  async () => {
+    const setting = {
+      world: {
+        damage: [DAMAGE.replace("DECK", "cut-one-two-three-four.pptx")],
+      },
+    };
+    const [{ code, out, files }, other] = await Promise.all([
+      open(setting),
+      open(setting),
+    ]);
+    // Each run has another name for it.
+    const [name = ""] = [...files.keys()].filter((x) => x.includes("cut-"));
+    expect(name).not.toBe("");
+    expect(other.files.has(name)).toBe(false);
+    expect(code).toBe(3);
+    expect(out).toContain("PowerPoint doesn't offer to repair this deck");
+  },
+);
+
+test.concurrent(
+  "a PowerPoint that got the ID of an ended one doesn't count for it",
+  async () => {
+    const { code, out } = await open({
+      on: "if ($event -eq 'click' -and $deck -eq 'cu') { $World.processes[0].start = 'later'; $World.processes[0].decks = @(); Save-World }",
+    });
+    expect(code).toBe(3);
+    expect(out).toContain("one that has none of these decks");
+  },
+);
+
+test.concurrent.each([
+  ["PowerPoint", "exported", "24", 0],
+  ["Excel", "activated", "27", 1],
+] as const)(
+  "a dialog of %s while a deck is read is a fault and ends the run",
+  async (name, moment, number, process) => {
+    const { code, out, log } = await open({
+      only: [number, "30"],
+      on: `if ($event -eq '${moment}' -and $deck -eq '${number}') { $World.processes[${String(process)}].dialogs = @([pscustomobject]@{ window = 5; title = 'x'; words = @('Cannot update links') }); Save-World }`,
+    });
+    expect(code).toBe(1);
+    expect(out).toContain(`${name} says, in "x": Cannot update links`);
+    expect(log).toEqual([`double-clicked ${nameOf(number)}`]);
+  },
+);
+
+test.concurrent(
+  "a dialog ends the run also when the deck couldn't be read",
+  async () => {
+    const { code, out, log } = await open({
+      only: ["24", "27"],
+      world: { fail: ["Slides"] },
+      on: "if ($event -eq 'failed') { $World.processes[0].dialogs = @([pscustomobject]@{ window = 5; title = 'x'; words = @('Out of memory') }); Save-World }",
+    });
+    expect(code).toBe(1);
+    expect(out).toContain("Out of memory");
+    expect(log).toEqual([`double-clicked ${nameOf("24")}`]);
+  },
+);
+
+test.concurrent(
+  "an Excel that hangs stops the run, and the words of its dialog are in the report",
+  async () => {
+    const { code, out } = await open({
+      only: ["27"],
+      limit: 15,
+      on: "if ($event -eq 'activated') { $World.processes[1].dialogs = @([pscustomobject]@{ window = 5; title = 'x'; words = @('Cannot update links') }); Save-World; Start-Sleep 600 }",
+    });
+    expect(code).toBe(1);
+    expect(out).toContain(
+      'While PowerPoint gave no answer, Excel said, in "x": Cannot update links',
+    );
+  },
+);
+
+test.concurrent(
+  "a copy that somebody moves is a fault, and the report has the other decks and what is open",
+  async () => {
+    const { code, out } = await open({
+      only: ["24", "27"],
+      on: "if ($event -eq 'click' -and $deck -eq '24') { $script:first = $path }; if ($event -eq 'click' -and $deck -eq 'cu') { [IO.File]::Move($script:first, \"$($script:first).moved\") }",
+    });
+    expect(code).toBe(1);
+    expect(out).toContain("Its copy or its pictures can't be read any more");
+    expect(out).toContain(`## ${nameOf("27")}: good`);
+    expect(out).toContain("This is open now: POWERPNT");
+  },
+);
+
+test.concurrent(
+  "somebody's file with the name of the report stays, and the report is still shown",
+  async () => {
+    const { code, out, files } = await open({
+      on: "if ($event -eq 'click' -and $deck -eq 'cu') { [IO.File]::WriteAllText((Join-Path (Split-Path -Parent (Split-Path -Parent $path)) 'report.md'), 'mine') }",
+    });
+    expect(code).toBe(1);
+    expect(files.get("report.md")?.toString()).toBe("mine");
+    expect(out).toContain("This report couldn't be saved");
+    expect(out).toContain(`## ${nameOf("24")}: good`);
+    expect(out).toContain("This is open now: POWERPNT");
+  },
+);
+
+test.concurrent(
+  "the report is still shown when the answer of the script is gone",
+  async () => {
+    const { code, out } = await open({
+      on: "if ($event -eq 'click' -and $deck -eq 'cu') { $script:gone = Join-Path (Split-Path -Parent (Split-Path -Parent $path)) 'open-answer.jsonl' }; if ($event -eq 'wait' -and $script:gone) { [IO.File]::Delete($script:gone); New-Item -ItemType Directory $script:gone | Out-Null; $script:gone = $null }",
+    });
+    expect(code).toBe(1);
+    expect(out).toContain("The answer is gone");
+    expect(out).toContain("Look for PowerPoint and Excel");
+  },
+);
 
 test.concurrent("a missing deck is a fault", async () => {
   const { code, out } = await open({ only: ["24", "27"], decks: ["24"] });

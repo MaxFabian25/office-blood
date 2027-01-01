@@ -101,6 +101,9 @@ function Get-Programs([string[]] $names) {
   @($all | Where-Object { $_.name -in $names })
 }
 
+# When a process started. Windows gives the ID of an ended one to another, so only both say that it is the same.
+function Get-Start([long] $process) { @(Get-ProcessList | Where-Object { $_.id -eq $process })[0].start }
+
 # ---- A deck
 # The open deck with exactly this path and the ID of its PowerPoint, or nothing. PowerPoint doesn't say its ID, so the title of the window does.
 function Find-Deck([string] $path) {
@@ -114,16 +117,16 @@ function Find-Deck([string] $path) {
       $window = (Ask-List $deck 'Windows' 'A deck').Item(1)
       $processes = @(Get-Showing (Read-Text (Ask $window 'Caption') 'A window'))
       if ($processes.Count -ne 1) { throw "$($processes.Count) programs show a window with the title of this deck" }
-      return @{ deck = $deck; process = $processes[0]; version = "$(Ask $app 'Version').$(Ask $app 'Build')" }
+      return @{ deck = $deck; process = $processes[0]; start = (Get-Start $processes[0]); version = "$(Ask $app 'Version').$(Ask $app 'Build')" }
     }
   }
 }
 
-# The words of every dialog over any PowerPoint. Each window is said again when it has other words, and $true says that one is there.
+# The words of every dialog over any PowerPoint or Excel. Each window is said again when it has other words, and $true says that one is there.
 $Dialogs = @{}
 function Read-Dialogs {
   $isThere = $false
-  foreach ($process in Get-Programs 'POWERPNT') {
+  foreach ($process in Get-Programs 'POWERPNT', 'EXCEL') {
     foreach ($dialog in @(Get-Dialogs $process.id)) {
       if (-not $dialog) { continue }
       $isThere = $true
@@ -132,7 +135,7 @@ function Read-Dialogs {
       $text = @($dialog.title) + $words -join "`n"
       if ($Dialogs[$key] -ceq $text) { continue }
       $Dialogs[$key] = $text
-      Say @{ kind = 'dialog'; process = $process.id; title = [string] $dialog.title; words = $words }
+      Say @{ kind = 'dialog'; name = $process.name; process = $process.id; start = $process.start; title = [string] $dialog.title; words = $words }
     }
   }
   $isThere
@@ -151,7 +154,7 @@ function Read-Messages {
       if (-not $Messages[$key] -or $Messages[$key].text -cne $text) { $Messages[$key] = @{ text = $text; since = (Get-Moment) } }
       if ((Get-Moment) - $Messages[$key].since -lt 20000) { continue }
       $isThere = $true
-      Say @{ kind = 'dialog'; process = $process.id; title = [string] $message.title; words = @($message.words) }
+      Say @{ kind = 'dialog'; name = $process.name; process = $process.id; start = $process.start; title = [string] $message.title; words = @($message.words) }
     }
   }
   $isThere
@@ -257,35 +260,52 @@ function Read-Deck($deck, $wanted) {
   }
 }
 
-# ---- The three jobs: to look at the settings, to open the decks, and to read the dialogs of a PowerPoint that gave no answer
-# The settings that decide whether macros can run after a double-click.
-function Invoke-Look {
-  Say @{ kind = 'folder'; text = (Get-RealFolder $spec.folder) }
-  foreach ($one in @(Get-OfficeSettings)) {
-    if ($one.name -eq 'VBAWarnings') { Say @{ kind = 'warnings'; key = $one.key; text = $(if ($one.value -is [int]) { "$($one.value)" } else { 'unknown' }) } }
-    elseif ($one.name -eq 'Path') {
+# ---- The three jobs: to look at what runs, to open the decks, and to read the dialogs of a PowerPoint that gave no answer
+# Why macros could run when PowerPoint opens a deck in this folder, or nothing when Office keeps them off until somebody clicks.
+function Get-MacroRisk([string] $folder) {
+  Doing 'whether macros stay off'
+  try {
+    $own = (Get-RealFolder $folder).TrimEnd('\', '/')
+    $settings = @(Get-OfficeSettings)
+    foreach ($one in $settings | Where-Object { $_.name -eq 'VBAWarnings' }) {
+      if ($one.value -isnot [int] -or $one.value -notin 2, 4) { return "$($one.key) has VBAWarnings $($one.value)" }
+    }
+    foreach ($place in $settings | Where-Object { -not $_.name }) {
       $real = $null
-      try { $real = Get-RealFolder ([Environment]::ExpandEnvironmentVariables([string] $one.value)) } catch { }
-      Say @{ kind = 'trusted'; key = $one.key; text = $real }
-    } else { Say @{ kind = 'location'; key = $one.key } }
-  }
+      $path = @($settings | Where-Object { $_.name -eq 'Path' -and $_.key -eq $place.key })[0].value
+      try { $real = (Get-RealFolder ([Environment]::ExpandEnvironmentVariables([string] $path))).TrimEnd('\', '/') } catch { }
+      if (-not $real) { return "the trusted location $($place.key) can't be found" }
+      if ($own -eq $real -or $own.StartsWith("$real\", 'OrdinalIgnoreCase') -or $own.StartsWith("$real/", 'OrdinalIgnoreCase')) { return "the deck is in the trusted location $real" }
+    }
+  } catch { return "Office's settings can't be read: $(Get-Why $_)" }
 }
 function Invoke-Open {
+  # PowerPoint may keep the settings that it started with, so a deck with macros needs good ones before the first deck and right before itself.
+  $early = $null
+  foreach ($wanted in $spec.decks) { if ($wanted.hasMacros -and -not $early) { $early = Get-MacroRisk (Split-Path -Parent $wanted.path) } }
   foreach ($wanted in $spec.decks) {
     $script:Now = $wanted.path
+    $state = $null
+    $isBlocked = $false
     try {
+      if ($wanted.hasMacros) {
+        $risk = if ($early) { $early } else { Get-MacroRisk (Split-Path -Parent $wanted.path) }
+        if ($risk) { Say @{ kind = 'macros'; text = $risk }; continue }
+      }
       $state = Open-Deck $wanted.path
+      $isBlocked = $state.isBlocked
       if ($state.found) {
-        Say @{ kind = 'open'; process = $state.found.process; version = $state.found.version }
+        Say @{ kind = 'open'; process = $state.found.process; start = $state.found.start; version = $state.found.version }
         # An open dialog would hold up every question, so the rest waits for the person too.
-        if (-not $state.isBlocked) { Read-Deck $state.found.deck $wanted; Doing 'what dialogs are open'; [void](Read-Dialogs) }
+        if (-not $isBlocked) { Read-Deck $state.found.deck $wanted }
       }
       Say @{ kind = 'done' }
-      if (-not $state.found -or $state.isBlocked) { break }
     } catch { Fault (Get-Why $_) }
-    $state = $null
+    Doing 'what dialogs are open'
+    $isBlocked = (Read-Dialogs) -or $isBlocked
+    if ($isBlocked -or ($state -and -not $state.found)) { break }
     Doing 'how much memory is free'
-    Say @{ kind = 'memory'; free = (Get-FreeMemory); excels = @(Get-Programs 'EXCEL').Count }
+    try { Say @{ kind = 'memory'; free = (Get-FreeMemory); excels = @(Get-Programs 'EXCEL').Count } } catch { }
   }
   $script:Now = $null
 }
@@ -295,11 +315,13 @@ try {
   if ($spec.job -eq 'words') { [void](Read-Dialogs); Say @{ kind = 'end' }; [Environment]::Exit(0) }
   $running = @(Get-Programs 'POWERPNT', 'EXCEL')
   foreach ($one in $running) { Say @{ kind = 'running'; name = $one.name; process = $one.id } }
-  if ($running.Count -eq 0) { if ($spec.job -eq 'look') { Invoke-Look } else { Invoke-Open } }
+  if ($running.Count -eq 0 -and $spec.job -eq 'open') { Invoke-Open }
+} catch { Fault (Get-Why $_) }
+$Now = $null
+try {
   Doing 'what runs at the end'
   if ($spec.job -eq 'open') { foreach ($one in @(Get-Programs 'POWERPNT', 'EXCEL')) { Say @{ kind = 'left'; name = $one.name; process = $one.id } } }
 } catch { Fault (Get-Why $_) }
-$Now = $null
 Say @{ kind = 'end' }
 # Objects of Office may hold up a normal end, and there is nothing left to do.
 [Environment]::Exit(0)

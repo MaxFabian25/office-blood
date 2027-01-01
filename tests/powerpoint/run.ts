@@ -14,6 +14,7 @@ const World = Schema.decodeUnknownSync(
         Schema.Struct({
           id: Schema.Finite,
           name: Schema.String,
+          start: Schema.Unknown,
           books: Schema.Finite,
           decks: Schema.Array(Schema.Struct({ path: Schema.String })),
           dialogs: Schema.Array(Schema.Unknown),
@@ -37,9 +38,9 @@ const World = Schema.decodeUnknownSync(
   { onExcessProperty: "error" },
 );
 
-/** What PowerPoint asks about a damaged deck. */
+/** What PowerPoint asks about a damaged deck. The stand-in puts the name of the deck in. */
 export const DAMAGE =
-  "PowerPoint found a problem with content in one-slide-is-cut.pptx. PowerPoint can attempt to repair the presentation.";
+  "PowerPoint found a problem with content in DECK. PowerPoint can attempt to repair the presentation.";
 /** One point, as a PNG. */
 export const PICTURE =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==";
@@ -47,6 +48,7 @@ export const PICTURE =
 export const program = (id: number, name: "POWERPNT" | "EXCEL") => ({
   id,
   name,
+  start: "1",
   decks: [],
   books: 0,
   dialogs: [],
@@ -64,6 +66,8 @@ export interface Setting {
   /** What the stand-in shows, when it isn't what the decks have. */
   readonly shown?: (text: string) => string;
   readonly limit?: number;
+  /** The path that the program gets for the folder with the decks, when it isn't the plain one. */
+  readonly place?: (folder: string) => string;
 }
 
 /** Each run starts PowerShell twice, so only as many go side by side as the computer has room for. */
@@ -81,6 +85,7 @@ async function runOnce({
   world = {},
   shown = (text) => text,
   limit = 60,
+  place = (folder) => folder,
 }: Setting) {
   const folder = fs.mkdtempSync(path.join(tmpdir(), "office-blood-open-"));
   const at = (name: string) => path.join(folder, name);
@@ -128,7 +133,7 @@ async function runOnce({
         process.execPath,
         "--no-env-file",
         path.join(HERE, "open.ts"),
-        at("decks"),
+        place(at("decks")),
         ...only,
         "--limit",
         String(limit),
@@ -177,7 +182,8 @@ async function runOnce({
       code,
       out: out + err,
       processes,
-      log,
+      // Each run gives the damaged deck another name.
+      log: log.map((x) => x.replace(/cut-.*/, "the damaged deck")),
       /** Everything in the folder that the program made on Windows. */
       files,
       /** Whether the deck that was given is as before. */

@@ -5,7 +5,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DECKS } from "./decks.ts";
-import { readDeck } from "./read.ts";
+import { placeOf, readDeck } from "./read.ts";
 
 const USAGE = `usage: bun tests/powerpoint/check.ts DECKS [NUMBER ...]
   DECKS    the folder that decks.ts made
@@ -17,8 +17,7 @@ const messageOf = (cause: unknown) =>
 /** The one place of a folder, also behind a link, and the names in it. Everything is read from there. */
 function open(given: string) {
   try {
-    // `path.join` takes `link/..` away before anybody follows the link, and so does the plain `realpathSync`.
-    const folder = fs.realpathSync.native(given);
+    const folder = placeOf(given);
     return { folder, names: fs.readdirSync(folder) };
   } catch (cause) {
     return `${given} can't be read as a folder: ${messageOf(cause)}`;

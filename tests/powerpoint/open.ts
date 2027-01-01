@@ -5,6 +5,7 @@
  * It copies the decks into a new folder on Windows and writes its pictures and its report there. It closes no program and no file, and
  * deletes nothing. At the end it names what is open, and the person who started it closes that and deletes the folder.
  */
+import { randomInt } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -12,14 +13,21 @@ import { inflateSync } from "node:zlib";
 import { Schema } from "effect";
 import { readZip, writeZip } from "../zip.ts";
 import { DECKS } from "./decks.ts";
-import { isSame, readDeck, shown } from "./read.ts";
+import { isSame, placeOf, readDeck, shown } from "./read.ts";
 import type { Chart, Deck, Value } from "./read.ts";
 
 const POWERSHELL =
   "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
 /** What "Edit Data" gives for the charts of the old template. */
 const OLD = "0xB0D7019E";
-const DAMAGED = "one-slide-is-cut.pptx";
+/** Short words that can be read in a picture without a doubt. */
+const WORDS =
+  "apple beach bread chair cloud dance eagle earth field flame fruit glass grape green horse house juice knife lemon lunch maple metal month mouse music night ocean olive paint paper peach piano plant radio river robot round sheep smoke snake sugar table tiger toast tower train truck water wheat zebra".split(
+    " ",
+  );
+/** A new name for the damaged deck of each run, so that an offer to repair an older one never counts for it. */
+const newDamaged = () =>
+  `cut-${Array.from({ length: 4 }, () => WORDS[randomInt(WORDS.length)]).join("-")}.pptx`;
 const USAGE = `usage: bun tests/powerpoint/open.ts DECKS [NUMBER ...] [--limit SECONDS] [--stand-ins FOLDER]
   DECKS        the folder that decks.ts made
   NUMBER       only these decks, such as 06 25
@@ -46,11 +54,18 @@ function readArguments(given: ReadonlyArray<string>) {
     else if (word.startsWith("-")) throw cannotStart(USAGE);
     else plain.push(word);
   }
-  const [from, ...numbers] = plain;
-  if (from === undefined || !Number.isInteger(limit) || limit < 1)
+  const [folder = "", ...numbers] = plain;
+  if (folder === "" || !Number.isInteger(limit) || limit < 1)
     throw cannotStart(USAGE);
-  if (fs.statSync(from, { throwIfNoEntry: false })?.isDirectory() !== true)
-    throw cannotStart(`${from} isn't a folder.`);
+  let from = "";
+  try {
+    from = placeOf(folder);
+    fs.readdirSync(from);
+  } catch (cause) {
+    throw cannotStart(
+      `${folder} can't be read as a folder: ${messageOf(cause)}`,
+    );
+  }
   const chosen = DECKS.filter(
     ({ file }) => numbers.length === 0 || numbers.includes(file.slice(0, 2)),
   );
@@ -76,15 +91,15 @@ const line = <K extends string, A extends Schema.Struct.Fields>(
 const Text = { text: Schema.String };
 const Texts = Schema.Array(Schema.String);
 const Program = { name: Schema.String, process: Schema.Finite };
+/** When a program started, or nothing when Windows keeps that to itself. */
+const start = Schema.NullOr(Schema.String);
 const Line = Schema.Union([
   /** A program that ran before anything was opened, or one that runs at the end. */
   line("running", Program),
   line("left", Program),
-  line("folder", Text),
-  line("warnings", { key: Schema.String, ...Text }),
-  line("location", { key: Schema.String }),
-  line("trusted", { key: Schema.String, text: Schema.NullOr(Schema.String) }),
-  line("open", { process: Schema.Finite, version: Schema.String }),
+  /** Why a deck wasn't opened: its macros could run. */
+  line("macros", Text),
+  line("open", { process: Schema.Finite, start, version: Schema.String }),
   line("slides", { count: Schema.Finite }),
   line("picture", { number: Schema.Finite, name: Schema.String }),
   line("chart", {
@@ -106,7 +121,8 @@ const Line = Schema.Union([
     again: Schema.optionalKey(Schema.Boolean),
   }),
   line("dialog", {
-    process: Schema.Finite,
+    ...Program,
+    start,
     title: Schema.String,
     words: Texts,
   }),
@@ -189,12 +205,13 @@ function findMachine(standIns: string | undefined): Machine {
 }
 
 type Job =
-  | { readonly job: "look"; readonly folder: string }
+  | { readonly job: "look" }
   | { readonly job: "words" }
   | {
       readonly job: "open";
       readonly decks: ReadonlyArray<{
         readonly path: string;
+        readonly hasMacros: boolean;
         readonly charts: ReadonlyArray<{
           readonly number: number;
           readonly slide: number;
@@ -205,7 +222,10 @@ type Job =
       }>;
     };
 
-/** Runs open.ps1 once. Its job and its answer go into `folder`. */
+/**
+ * Runs open.ps1 once. Its job and its answer go into `folder`. It throws only before the script has started, and later each failure is in
+ * `broken`, because decks may be open by then.
+ */
 async function ask(machine: Machine, folder: string, limit: number, job: Job) {
   const at = (name: string) => path.join(folder, name);
   const written = at(`${job.job}-answer.jsonl`);
@@ -233,9 +253,14 @@ async function ask(machine: Machine, folder: string, limit: number, job: Job) {
     new Response(child.stderr).text(),
     child.exited,
   ]);
-  const text = fs.readFileSync(written, "utf8");
   const lines: Array<Line> = [];
   let unread: string | undefined;
+  let text = "";
+  try {
+    text = fs.readFileSync(written, "utf8");
+  } catch (cause) {
+    unread = `The answer is gone: ${messageOf(cause)}`;
+  }
   // A script that was cut off can leave half a line, which the last piece has.
   for (const one of text.split("\n").slice(0, -1))
     try {
@@ -253,27 +278,6 @@ async function ask(machine: Machine, folder: string, limit: number, job: Job) {
         ? `The script broke off. ${error.trim()}`
         : undefined),
   };
-}
-
-/** Why macros could run after a double-click, or nothing when Office keeps them off until somebody clicks. */
-function whyMacros(look: Answer): string | undefined {
-  for (const { key, text } of look.of("warnings"))
-    if (text !== "2" && text !== "4") return `${key} has VBAWarnings ${text}`;
-  const folder = look.of("folder")[0]?.text.toLowerCase();
-  if (folder === undefined) return "the folder of the decks can't be found";
-  const trusted = look.of("trusted");
-  for (const { key } of look.of("location")) {
-    const place = trusted.find((one) => one.key === key)?.text;
-    if (place === undefined || place === null)
-      return `the trusted location ${key} can't be found`;
-    const start = place.toLowerCase().replace(/[\\/]+$/, "");
-    if (
-      folder === start ||
-      ["\\", "/"].some((slash) => folder.startsWith(start + slash))
-    )
-      return `the decks would be in the trusted location ${place}`;
-  }
-  return undefined;
 }
 
 // ---- What is good and what isn't
@@ -436,11 +440,20 @@ export function isPicture(bytes: Buffer): boolean {
   }
 }
 
+/** How somebody calls the program of a process. */
+const programName = (name: string) =>
+  name === "EXCEL" ? "Excel" : "PowerPoint";
+
 function judge({ row, deck, isOld }: Good, answer: Answer, folder: string) {
   const slides = answer.of("slides")[0]?.count;
-  for (const { title, words } of answer.of("dialog"))
+  const risk = answer.of("macros")[0]?.text;
+  if (risk !== undefined) {
+    row.unchecked.push(`Not opened, because its macros could run: ${risk}`);
+    return;
+  }
+  for (const { name, title, words } of answer.of("dialog"))
     row.faults.push(
-      `PowerPoint says, in "${title}": ${words.join(" / ") || "(no words)"}`,
+      `${programName(name)} says, in "${title}": ${words.join(" / ") || "(no words)"}`,
     );
   row.faults.push(...answer.faults);
   if (answer.lines.length === 0) {
@@ -473,8 +486,8 @@ function judge({ row, deck, isOld }: Good, answer: Answer, folder: string) {
       row.faults.push(`${title}: "Edit Data" wasn't compared`);
     else if (seen.failed !== undefined) {
       if (isOld && seen.failed === OLD)
-        row.notes.push(
-          `${title}: "Edit Data" fails with ${OLD}, as it does for Microsoft's own template. What PowerPoint shows wasn't compared.`,
+        row.unchecked.push(
+          `${title}: "Edit Data" fails with ${OLD}, as it does for Microsoft's own template, so its numbers weren't compared.`,
         );
       else row.faults.push(`${title}: "Edit Data" fails: ${seen.text ?? ""}`);
     } else {
@@ -508,33 +521,40 @@ export function isAboutContent(
   deck: string,
 ): boolean {
   const text = words.join(" ").replaceAll(/\s+/g, " ");
+  // A name that goes over two lines gets a space in the picture.
+  const plain = (name: string) =>
+    name.toLowerCase().replaceAll(/["'“”„\s]/g, "");
+  const own = plain(path.win32.basename(deck));
   return OFFERS.some((offer) => {
-    const named = offer
-      .exec(text)?.[1]
-      ?.replaceAll(/^["'“”„]|["'“”„]$/g, "")
-      .toLowerCase();
-    return (
-      named !== undefined &&
-      [deck, path.win32.basename(deck)].some((x) => x.toLowerCase() === named)
-    );
+    const named = offer.exec(text)?.[1];
+    return named !== undefined && [plain(deck), own].includes(plain(named));
   });
 }
+
+/** One process, also when Windows gives its ID to another one later. Nothing when nobody knows when it started. */
+const identity = (x: {
+  readonly process: number;
+  readonly start: string | null;
+}) => (x.start === null ? undefined : `${String(x.process)} ${x.start}`);
 
 /** PowerPoint has to notice a damaged deck, or its silence about the others means nothing. */
 function judgeDamaged(
   row: Row,
   answer: Answer,
   deck: string,
-  own: ReadonlySet<number>,
+  own: ReadonlySet<string | undefined>,
 ) {
   if (answer.lines.length === 0) {
     row.unchecked.push("It wasn't opened, because the program stopped before");
     return;
   }
+  // Only the PowerPoint that has the other decks can say something about this one.
+  const isOwn = (x: Of<"dialog">) =>
+    x.name === "POWERPNT" && identity(x) !== undefined && own.has(identity(x));
   const dialogs = answer.of("dialog");
-  for (const { process, words } of dialogs)
+  for (const x of dialogs)
     row.notes.push(
-      `PowerPoint${own.has(process) ? "" : ", one that has none of these decks,"} says: ${words.join(" / ") || "(no words)"}`,
+      `${programName(x.name)}${isOwn(x) || x.name === "EXCEL" ? "" : ", one that has none of these decks,"} says: ${x.words.join(" / ") || "(no words)"}`,
     );
   if (answer.of("open").length > 0)
     row.faults.push(
@@ -542,10 +562,10 @@ function judgeDamaged(
     );
   else if (
     !dialogs.some(
-      ({ process, title, words }) =>
-        own.has(process) &&
+      (x) =>
+        isOwn(x) &&
         isAboutContent(
-          words.filter((word) => word !== title),
+          x.words.filter((word) => word !== x.title),
           deck,
         ),
     )
@@ -612,12 +632,8 @@ async function main(given: ReadonlyArray<string>): Promise<number> {
   const notes: Array<string> = [];
 
   // This comes before anything is written on Windows.
-  const look = await ask(
-    machine,
-    fs.mkdtempSync(path.join(tmpdir(), "office-blood-look-")),
-    limit,
-    { job: "look", folder: machine.theirs(machine.temp) },
-  );
+  const first = fs.mkdtempSync(path.join(tmpdir(), "office-blood-look-"));
+  const look = await ask(machine, first, limit, { job: "look" });
   const before = look.answer.of("running");
   const wrong = [...look.answer.faults, look.broken].filter(
     (x) => x !== undefined,
@@ -628,42 +644,46 @@ async function main(given: ReadonlyArray<string>): Promise<number> {
         before.length > 0
           ? `This is open: ${before.map(({ name, process }) => `${name} with the ID ${String(process)}`).join(", ")}. Close PowerPoint and Excel first.`
           : `The computer can't be asked: ${wrong.join(" ")}`
-      } Nothing was opened or changed.`,
+      } Nothing was opened or changed on Windows. The folder ${first} on Linux can go.`,
     );
   const root = fs.mkdtempSync(path.join(machine.temp, "office-blood-decks-"));
   const there = machine.theirs(root);
   console.log(`The copies of the decks are in ${there}.`);
 
-  const why = whyMacros(look.answer);
-  const opened = good.filter(({ deck, row }) => {
-    if (!deck.hasMacros || why === undefined) return true;
-    row.unchecked.push(`Not opened, because its macros could run: ${why}`);
-    return false;
-  });
-  const [source] = opened
+  const [source] = good
     .filter(({ deck }) => !deck.hasMacros)
     .toSorted((a, b) => a.bytes.length - b.bytes.length);
+  const damagedName = newDamaged();
   const last = newRow("a deck with a damaged slide");
   const copies = [
-    ...opened.map(({ row, bytes, deck }) => ({
+    ...good.map(({ row, bytes, deck }) => ({
       name: row.title,
       bytes,
+      hasMacros: deck.hasMacros,
       charts: deck.charts,
     })),
     // It comes last, because its dialog holds up PowerPoint.
     ...(source === undefined
       ? []
-      : [{ name: DAMAGED, bytes: damaged(source.bytes), charts: [] }]),
-  ].map(({ name, bytes, charts }) => {
+      : [
+          {
+            name: damagedName,
+            bytes: damaged(source.bytes),
+            hasMacros: false,
+            charts: [],
+          },
+        ]),
+  ].map(({ name, bytes, hasMacros, charts }) => {
     const folder = path.join(
       root,
-      name === DAMAGED ? "damaged" : name.slice(0, 2),
+      name === damagedName ? "damaged" : name.slice(0, 2),
     );
     fs.mkdirSync(folder);
     fs.writeFileSync(path.join(folder, name), bytes, { flag: "wx" });
     return {
       name,
       bytes,
+      hasMacros,
       charts,
       folder,
       path: [there, path.basename(folder), name].join(machine.slash),
@@ -674,8 +694,9 @@ async function main(given: ReadonlyArray<string>): Promise<number> {
 
   const asked = await ask(machine, root, limit, {
     job: "open",
-    decks: copies.map(({ path: place, charts }) => ({
+    decks: copies.map(({ path: place, hasMacros, charts }) => ({
       path: place,
+      hasMacros,
       charts: charts.map((chart, i) => ({
         number: i + 1,
         slide: chart.slide,
@@ -694,17 +715,24 @@ async function main(given: ReadonlyArray<string>): Promise<number> {
     })),
   });
   const { answer, broken } = asked;
-  const own = new Set(answer.of("open").map(({ process }) => process));
+  const own = new Set(answer.of("open").map((x) => identity(x)));
   for (const [i, { name, bytes, folder, path: place }] of copies.entries()) {
     const about = answer.about(place);
-    const one = opened[i];
+    const one = good[i];
     const row = one?.row ?? last;
-    if (one === undefined) judgeDamaged(last, about, place, own);
-    else judge(one, about, folder);
-    if (!fs.readFileSync(path.join(folder, name)).equals(bytes))
+    // Somebody can move or lock a file at any moment, and the other decks still count.
+    try {
+      if (one === undefined) judgeDamaged(last, about, place, own);
+      else judge(one, about, folder);
+      if (!fs.readFileSync(path.join(folder, name)).equals(bytes))
+        row.faults.push(
+          "Its copy was changed and saved while the program ran. The change is in the copy",
+        );
+    } catch (cause) {
       row.faults.push(
-        "Its copy was changed and saved while the program ran. The change is in the copy",
+        `Its copy or its pictures can't be read any more: ${messageOf(cause)}`,
       );
+    }
   }
 
   const computer = answer.about(null);
@@ -714,11 +742,16 @@ async function main(given: ReadonlyArray<string>): Promise<number> {
       `${name} with the ID ${String(process)} came before the first deck, so nothing was opened`,
     );
   if (answer.of("late").length > 0) {
-    const words = await ask(machine, root, limit, { job: "words" });
-    for (const { title, words: said } of words.answer.of("dialog"))
-      notes.push(
-        `While PowerPoint gave no answer, this was open, "${title}": ${said.join(" / ") || "(no words)"}`,
-      );
+    try {
+      const words = await ask(machine, root, limit, { job: "words" });
+      for (const { name, title, words: said } of words.answer.of("dialog"))
+        notes.push(
+          `While PowerPoint gave no answer, ${programName(name)} said, in "${title}": ${said.join(" / ") || "(no words)"}`,
+        );
+      if (words.broken !== undefined) faults.push(words.broken);
+    } catch (cause) {
+      faults.push(`Nobody could ask for the open dialogs: ${messageOf(cause)}`);
+    }
   }
   const version = answer.of("open")[0]?.version;
   if (version !== undefined) notes.push(`PowerPoint is ${version}.`);
@@ -733,13 +766,18 @@ async function main(given: ReadonlyArray<string>): Promise<number> {
     left.length === 0
       ? "Nobody asked what is open now. Look for PowerPoint and Excel."
       : `This is open now: ${left.map(({ name, process }) => `${name} with the ID ${String(process)}`).join(", ")}.`,
-    `Look at each window and close it. The copies, pictures and this report are in ${there}. Save what you changed there somewhere else, and then delete that folder.`,
+    `Look at each window and close it. The copies, pictures and this report are in ${there}. Save what you changed there somewhere else, and then delete that folder, and ${first} on Linux.`,
   );
 
   const all = [...rows, last];
-  const report = write(all, faults, notes);
-  fs.writeFileSync(path.join(root, "report.md"), report, { flag: "wx" });
-  console.log(`\n${report}`);
+  try {
+    fs.writeFileSync(path.join(root, "report.md"), write(all, faults, notes), {
+      flag: "wx",
+    });
+  } catch (cause) {
+    faults.push(`This report couldn't be saved: ${messageOf(cause)}`);
+  }
+  console.log(`\n${write(all, faults, notes)}`);
   if (faults.length > 0 || all.some((row) => row.faults.length > 0)) return 1;
   return all.some((row) => row.unchecked.length > 0) ? 3 : 0;
 }

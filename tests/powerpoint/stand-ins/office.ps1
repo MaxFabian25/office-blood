@@ -6,7 +6,7 @@ $World = [IO.File]::ReadAllText((Join-Path $Here 'world.json')) | ConvertFrom-Js
 $Decks = [IO.File]::ReadAllText((Join-Path $Here 'decks.json')) | ConvertFrom-Json
 function Save-World { [IO.File]::WriteAllText((Join-Path $Here 'world.json'), (ConvertTo-Json $World -Depth 9)) }
 function Write-Log([string] $text) { $World.log += $text; Save-World }
-# $deck is the number of a deck, or "on" for the damaged one.
+# $deck is the number of a deck, or "cu" for the damaged one.
 function On([string] $event, [string] $path, [string] $deck, [int] $chart) { }
 . (Join-Path $Here 'scenario.ps1')
 function Send-Event([string] $event, [string] $path = '', [int] $chart = 0) {
@@ -14,7 +14,7 @@ function Send-Event([string] $event, [string] $path = '', [int] $chart = 0) {
 }
 function New-Process([string] $name) {
   $World.next += 4
-  $process = [pscustomobject]@{ id = [int] $World.next; name = $name; decks = @(); books = 0; dialogs = @(); messages = @() }
+  $process = [pscustomobject]@{ id = [int] $World.next; name = $name; start = "$($World.clock)"; decks = @(); books = 0; dialogs = @(); messages = @() }
   $World.processes += $process
   Save-World
   $process
@@ -22,7 +22,7 @@ function New-Process([string] $name) {
 function Get-Alive([string] $name) { @($World.processes | Where-Object { $_.name -eq $name }) }
 # $World.fail names the properties that fail, as they do in an Office that is busy.
 function Add-Getter($object, [string] $name, [scriptblock] $get) {
-  Add-Member -InputObject $object -MemberType ScriptProperty -Name $name -Value ([scriptblock]::Create("if (@(`$World.fail) -contains '$name') { throw '$name failed' }`n$get"))
+  Add-Member -InputObject $object -MemberType ScriptProperty -Name $name -Value ([scriptblock]::Create("if (@(`$World.fail) -contains '$name') { Send-Event 'failed'; throw '$name failed' }`n$get"))
 }
 function Add-Call($object, [string] $name, [scriptblock] $call) { Add-Member -InputObject $object -MemberType ScriptMethod -Name $name -Value $call }
 function Add-Ends($object, [string] $what) {
@@ -39,7 +39,7 @@ function Get-ProcessList {
   Send-Event 'list'
   if ($World.noList) { return }
   @{ id = $PID; name = 'POWERSHELL' }
-  foreach ($one in $World.processes) { @{ id = $one.id; name = $one.name } }
+  foreach ($one in $World.processes) { @{ id = $one.id; name = $one.name; start = $one.start } }
 }
 function Get-Showing([string] $caption) { @(Get-Alive 'POWERPNT' | Where-Object { @($_.decks | Where-Object { (Split-Path -Leaf $_.path) -ceq $caption }).Count -gt 0 } | ForEach-Object { $_.id }) }
 function Get-FreeMemory { 4.5 }
@@ -137,7 +137,7 @@ function Open-LikeDoubleClick([string] $file) {
   if ($World.skip) { return }
   $process = @(Get-Alive 'POWERPNT')[0]
   if (-not $process) { $process = New-Process 'POWERPNT' }
-  if ((Split-Path -Leaf $file) -eq 'one-slide-is-cut.pptx') { if ($World.damage) { $process.messages += [pscustomobject]@{ window = 77; title = 'PowerPoint'; words = @($World.damage) } } }
+  if ((Split-Path -Leaf $file) -like 'cut-*') { if ($World.damage) { $process.messages += [pscustomobject]@{ window = 77; title = 'PowerPoint'; words = @($World.damage -replace 'DECK', (Split-Path -Leaf $file)) } } }
   else { $process.decks += [pscustomobject]@{ path = $file } }
   Save-World
 }
