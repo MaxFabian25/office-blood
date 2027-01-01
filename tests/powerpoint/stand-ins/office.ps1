@@ -74,7 +74,7 @@ function New-Deck($row) {
 function New-App([int]$id) {
   New-Object2 @{ id = $id; AutomationSecurity = 1; DisplayAlerts = 2 } @{
     HWND = { $this.id * 10 }
-    ProtectedViewWindows = { New-Object PSObject -Property @{ Count = 0 } }
+    ProtectedViewWindows = { Invoke-Event 'count protected' $this.id; New-Object PSObject -Property @{ Count = 0 } }
     Presentations = {
       New-Object2 @{ id = $this.id; app = $this } @{
         Count = { Invoke-Event 'count decks' $this.id; if (-not (Test-Mute 'Presentations.Count')) { @($script:world.decks | Where-Object { $_.process -eq $this.id }).Count } }

@@ -364,16 +364,16 @@ if ($event -eq 'list' -and $script:world.then -and -not $script:world.processes.
 
 // --- What is open when it ends ----------------------------------------------------------------------------------
 
-for (const [which, number] of [
-  ["first", 1],
-  ["last", 2],
+for (const [which, event] of [
+  ["during the first", "count decks"],
+  ["right before the last", "count protected"],
 ] as const)
   check(
-    `a deck that opens during the ${which} question keeps PowerPoint open`,
+    `a deck that opens ${which} question keeps PowerPoint open`,
     async () => {
       const { code, said, world } = await open({
-        scenario: `if ($event -eq 'closed deck' -and $count -eq 1) { $script:world.soon = ${String(number)} }
-if ($event -eq 'count decks' -and $script:world.soon -gt 0) { $script:world.soon--; if ($script:world.soon -eq 0) { Add-Deck $what 'C:\\mine.pptx' 0 } }`,
+        scenario: `if ($event -eq 'closed deck' -and $count -eq 1) { $script:world.soon = $true }
+if ($event -eq '${event}' -and $script:world.soon) { $script:world.soon = $false; Add-Deck $what 'C:\\mine.pptx' 0 }`,
       });
       expect(code).toBe(1);
       expect(mine(said).join("\n")).toContain("mine.pptx");
