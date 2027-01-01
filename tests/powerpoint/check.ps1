@@ -463,9 +463,7 @@ function Invoke-DoubleClick {
   while (-not $seen -and (Get-Moment) -lt $until) {
     Wait-Moment 500
     $now = @(Get-Programs 'POWERPNT')
-    if ($before.Count -eq 0 -and $started -and -not (Test-In $started $Mine)) {
-      foreach ($one in $now) { if (Test-Same $one $started) { [void]$Mine.Add($one); Say-Own $one } }
-    }
+    foreach ($one in $now) { if ((Test-Same $one $started) -and -not (Test-In $one $Mine)) { [void]$Mine.Add($one); Say-Own $one } }
     if (@(Read-Dialogs $now).Count -gt 0) { $seen = 'dialog'; break }
     try {
       $app = Get-RunningPowerPoint $spec.deck

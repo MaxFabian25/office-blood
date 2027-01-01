@@ -5,6 +5,7 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { isAboutContent } from "./powerpoint/check.ts";
 import { DECKS } from "./powerpoint/decks.ts";
 import { madeDeck } from "./powerpoint/made.ts";
 import type { Change } from "./powerpoint/made.ts";
@@ -582,6 +583,17 @@ for (const [what, on] of [
     },
   );
 say(
+  "a PowerPoint that comes beside the one of the double-click is left alone",
+  {
+    on: `if ($event -eq 'clicked' -and $deck -eq '24') { $p = New-Process 'POWERPNT'; $p.decks += [pscustomobject]@{ path = 'C:\\mine.pptx'; saved = 0 } }`,
+  },
+  (result) => {
+    expect(running(result).length).toBe(1);
+    // The one that a program opened, and the one of the double-click.
+    expect(quits(result).length).toBe(2);
+  },
+);
+say(
   "a PowerPoint that is new and has something open already is somebody else's",
   {
     on: `if ($event -eq 'new-powerpoint') { $p = New-Process 'POWERPNT' '/AUTOMATION'; $p.decks += [pscustomobject]@{ path = 'C:\\mine.pptx'; saved = -1 } }`,
@@ -775,6 +787,18 @@ for (const words of [
       expect(result.report).toContain("nobody knows whether it noticed");
     },
   );
+test("the words after the path of a damaged deck count too", () => {
+  for (const where of [
+    "C:\\a folder\\one-slide-is-cut.pptx",
+    "'\\\\server\\a folder\\one-slide-is-cut.pptx'",
+    "one-slide-is-cut.pptx",
+  ])
+    expect(
+      isAboutContent([
+        `PowerPoint found a problem with content in ${where}. PowerPoint can attempt to repair the presentation.`,
+      ]),
+    ).toBe(true);
+});
 say(
   "a dialog without words decides nothing, and stays open",
   { world: { damage: [] } },
