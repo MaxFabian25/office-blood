@@ -13,7 +13,7 @@ Only PowerPoint itself can say whether it opens a deck of `pptx-blood` without a
 `open.ts` closes nothing and deletes nothing, because Windows can't show for certain what belongs to it. It says at the end what is open and which folder it used.
 
 1. When somebody changed one of the open decks or workbooks, save that somewhere else first.
-2. Then close only the test files. Answer the offer to repair the damaged deck with "Cancel". Close the decks in PowerPoint before you touch Excel, because Excel gives no answer while PowerPoint holds its workbooks.
+2. Then close only the test files. Answer the offer to repair the damaged deck with "Cancel". Close the decks in PowerPoint before you touch Excel, because Excel gives no answer while PowerPoint holds its workbooks. A script that closes all 30 needs several minutes, so let it finish. One was stopped halfway on 1 January 2027, and then three chart workbooks stayed open, Excel was "waiting for another application to complete an OLE action", and neither program closed any more. When that happens, see that PowerPoint has no deck and Excel has only workbooks called "Chart … in Microsoft PowerPoint", and end both in Task Manager.
 3. Delete the folder once nothing in it is needed any more.
 
 ## What open.ts does
