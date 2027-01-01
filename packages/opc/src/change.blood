@@ -919,12 +919,9 @@ pub fn Change.take_relations(mut c: Change, other: Change, from: PartName, to: P
     for r in move list {
         let is_itself = r.written[0..r.written.find("#") ?? r.written.len()].trim().len() == 0
         match r.target {
-            .Part(name) => if !moved.contains(name) && !is_itself && !left.contains(r.id) { fail refuse(.MissingPart, from.text, 0, "${source_name(from.text)} leads to ${short(name.text)} in the other file, and nothing here stands for that part.") },
+            .Part(name) => if moved.get_cloned(name) is .Some(new) { r.target = .Part(new) } else if !is_itself && !left.contains(r.id) { fail refuse(.MissingPart, from.text, 0, "${source_name(from.text)} leads to ${short(name.text)} in the other file, and nothing here stands for that part.") },
             .Missing(name) => if !is_itself {
-                let end = r.written.find("#") ?? r.written.len()
-                let free = c.free_name(missing_name(name, to))?
-                r.written = "${relative_address(to.text, free.text)}${r.written[end..r.written.len()]}"
-                r.target = .Missing(free)
+                r.target = .Missing(c.free_name(missing_name(name, to))?)
             },
             .Outside(_) | .Bad(_) => {},
         }
@@ -932,7 +929,8 @@ pub fn Change.take_relations(mut c: Change, other: Change, from: PartName, to: P
     }
     // One that led to a missing part may go on doing so, and the others have to lead somewhere at the end.
     let is_asked = [r.target is .Part(_) for r in here]
-    give_relations(mut c, from, to, here, is_asked, moved, left_out)?
+    // All of them have their names of this file by now. `moved` knows those of the other one, so a name doesn't go through it twice.
+    give_relations(mut c, from, to, here, is_asked, std.BTreeMap.new<PartName, PartName>(), left_out)?
 }
 
 /// The name for a part that the other file lacks. It is no usual one, so a part that comes later doesn't take it. Office calls a picture that it

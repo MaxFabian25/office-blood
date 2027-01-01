@@ -114,7 +114,8 @@ fn change_one(mut d: Desk, change: DeckChange, at: u64, mut said: Said) fails { 
         .StartSection { slide, name, id } => { let at = slide_in(d, slide)?; let own = uuid_in(id)?; d.deck.start_section(at, name, own)? },
         .TakeSlides { deck, slides, look, as_names } => {
             let .Some(other) = d.others.get_view(deck) else { fail wrong("The call has no other deck \"${opc.short(deck)}\".") }
-            let ids: Vec<pptx_blood.SlideId> = if slides is .Some(list) { [other_slide_in(other, deck, r)? for r in list] } else { other.slides() }
+            let all = other.slides()
+            let ids: Vec<pptx_blood.SlideId> = if slides is .Some(list) { [other_slide_in(other, all, deck, r)? for r in list] } else { all.clone() }
             if as_names.len() > 0 && as_names.len() != ids.len() { fail wrong("\"as\" has ${as_names.len()} names for ${ids.len()} slides.") }
             let taken = d.deck.take_slides(other, ids, match look { .Source => .Source, .Destination => .Destination })?
             for i in 0..as_names.len() { name_slide(mut d, .Some(as_names[i].clone()), taken.slides[i])? }

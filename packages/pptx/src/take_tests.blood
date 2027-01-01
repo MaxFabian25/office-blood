@@ -22,6 +22,14 @@ fn taken_from(here: Vec<u8>, there: Vec<u8>, places: Vec<u64>, look: TakenLook) 
     (saved(move d), said)
 }
 
+/// The same with other limits for the deck here.
+fn taken_within(limits: Limits, there: Vec<u8>, places: Vec<u64>, look: TakenLook) -> str fails { FileRefusal, ChangeRefusal } {
+    let (d, from, said) = (Deck.open(here(), limits)?, open_file(there), "")
+    let why = take(mut d, from, places, look, mut said)
+    if why != "" { assert saved(move d).file == here() && saved(move from).file == there } else { let _ = d.read(d.slides()[1])? }
+    why
+}
+
 /// What a refused call says. Both decks have to be the same afterwards.
 fn not_taken(here: Vec<u8>, there: Vec<u8>, places: Vec<u64>, look: TakenLook) -> str {
     let (d, from, said) = (open_file(here), open_file(there), "")
@@ -105,6 +113,85 @@ test "a layout fits by its name or its purpose, and when it has each place that 
     assert a.deck.layouts().len() == 2 && slide_of(a.deck, 1).layout == .Some(a.deck.layouts()[1].id) && slide_of(a.deck, 2).layout == .Some(a.deck.layouts()[1].id)
     assert part_between(a.file, "ppt/slideMasters/slideMaster1.xml", "<p:sldLayoutIdLst>", "</p:sldLayoutIdLst>") == "<p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/><p:sldLayoutId id=\"2147483650\" r:id=\"rId2\"/>"
     assert part_text(a.file, "ppt/slideLayouts/_rels/slideLayout2.xml.rels").contains("slideMaster1.xml")
+}
+
+test "the layout of a slide doesn't depend on the slides before it" {
+    // The layout here with the same name has no place for the body, which only the second slide fills.
+    let pages: Vec<Page> = [Page { shapes: filling("<p:ph type=\"title\"/>") }, Page { shapes: filling("<p:ph type=\"body\" idx=\"1\"/>") }]
+    let there = deck_file(Made { pages, layouts: [("Title and text", TITLE_AND_TEXT)] })
+    let home = made_for("tx", "Title and text", filling("<p:ph type=\"title\"/>"), "")
+    for title_at in [1u64, 2] {
+        let (a, _) = taken_from(home, there, if title_at == 1 { [0, 1, 1] } else { [1, 0, 1] }, .Destination)
+        assert a.deck.layouts().len() == 2
+        for i in 1u64..4 { assert slide_of(a.deck, i).layout == .Some(a.deck.layouts()[if i == title_at { 0 } else { 1 }].id) }
+    }
+}
+
+test "types with something behind a semicolon, in capitals or of a general kind are read all the same" {
+    for (old, new) in [("slideLayout+xml", "slideLayout+xml; charset=utf-8"), ("slideMaster+xml", "slideMaster+xml; charset=utf-8"), ("slideMaster+xml", "SLIDEMASTER+XML"), ("notesSlide+xml", "notesSlide+xml ;x=y")] {
+        for look in [TakenLook.Source, .Destination] {
+            let (a, _) = taken_from(here(), swapped_relations(three_file(), TYPE_LIST, old, new), [1], look)
+            assert titles(a.deck) == "ZB" && slide_of(a.deck, 1).notes is .Some(words) && words.words() == "say B"
+            assert count_of(part_text(a.file, "ppt/notesSlides/_rels/notesSlide1.xml.rels"), "/slide\"") == 1
+        }
+    }
+    // Two slides can share their notes, and then those lead to the other one.
+    let shared = swapped_relations(three_file(), "ppt/notesSlides/_rels/notesSlide1.xml.rels", "slide2.xml", "slide3.xml")
+    for file in [shared.clone(), swapped_relations(shared, TYPE_LIST, "notesSlide+xml", "notesSlide+xml;x=y")] {
+        let (a, _) = taken_from(here(), file, [1], .Source)
+        assert count_of(part_text(a.file, "ppt/notesSlides/_rels/notesSlide1.xml.rels"), "Target=\"../slides/slide2.xml\"") == 1
+    }
+    let layout = "ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml\""
+    let (a, _) = taken_from(here(), swapped_relations(three_file(), TYPE_LIST, layout, "ContentType=\"application/xml\""), [0], .Source)
+    assert titles(a.deck) == "ZA" && parts_with(a.file, "slideLayouts/").split(" ").len() == 4
+}
+
+test "a slide that the limits of this deck don't let anybody read is refused" {
+    for look in [TakenLook.Source, .Destination] {
+        assert taken_within(Limits { chart_cells: 3 }, three_file(), [1], look)?.starts_with("TOO_LARGE: With the limits of this deck, nobody could read slide 2 of the other one here.")
+        assert taken_within(Limits { chart_cells: 4 }, three_file(), [1], look)? == ""
+        let long = deck_file(one(sp("L", p("a").repeat(50))))
+        let few = opc.Limits { elements: 150, ..package_limits() }
+        assert taken_within(Limits { package: few }, long, [0], look)?.starts_with("TOO_LARGE: ") && taken_within(Limits { package: few }, deck_file(one(sp("L", p("a")))), [0], look)? == ""
+    }
+}
+
+/// The slides of a deck with a picture each. `rId2` is the relation that the slide shows, and `rId3` another one. Both can lead to a part that
+/// isn't there.
+fn pictured(pages: Vec<(str, str)>, parts: Vec<str>) -> Vec<u8> {
+    let all: Vec<str> = ["ppt/media/any.png", "ppt/media/other.png"]
+    for name in parts { all.push(name.clone()) }
+    let any: Vec<(str, str)> = [("image", "ppt/media/any.png"), ("image", "ppt/media/other.png")]
+    let file = deck_file(Made { pages: [Page { shapes: pic("P", "<a:blip r:embed=\"rId2\"/>"), links: any.clone() } for _ in 0..pages.len()], parts: [image(name, name) for name in all] })
+    for i in 0..pages.len() {
+        let list = "ppt/slides/_rels/slide${i + 1}.xml.rels"
+        file = swapped_relations(swapped_relations(file, list, "../media/any.png", pages[i].0.replace("ppt", "..")), list, "../media/other.png", pages[i].1.replace("ppt", ".."))
+    }
+    file
+}
+
+/// What a relation of a slide leads to: the bytes, or nothing where the part is missing.
+fn led_to(file: Vec<u8>, slide: str, id: str) -> str {
+    try {
+        let package = opc.Package.open(file.clone(), opc.Limits {})?
+        for r in package.relations(part_of("ppt/slides/$slide"))?.all() { if r.id == id { return match r.target { .Part(name) => as_text(package.bytes(name)?), .Missing(_) => "missing", _ => "other" } } }
+        "no relation"
+    } catch { refused => refused.message() }
+}
+
+/// A name that a missing picture `gone9.png` gets here, or `gone1.png` once the numbers start again.
+const REAL: str = "ppt/media/missing-gone9.png"
+
+test "a picture that is missing stays missing" {
+    let (a, _) = taken_from(here(), pictured([("ppt/media/gone9.png", REAL.clone())], [REAL.clone()]), [0], .Source)
+    assert led_to(a.file, "slide2.xml", "rId2") == "missing" && led_to(a.file, "slide2.xml", "rId3") == REAL
+    let (b, _) = taken_from(here(), pictured([("ppt/media/gone1.png", "ppt/media/gone1.png"), (REAL.clone(), REAL.clone())], [REAL.clone()]), [0, 1], .Source)
+    assert led_to(b.file, "slide2.xml", "rId2") == "missing" && led_to(b.file, "slide3.xml", "rId2") == REAL
+    // A picture that this deck lost doesn't come back as one of the other deck.
+    let here = pictured([("ppt/media/image1.png", "ppt/media/image2.png")], [])
+    let (c, _) = taken_from(here, pictured([("ppt/media/image7.png", "ppt/media/image8.png")], ["ppt/media/image7.png", "ppt/media/image8.png"]), [0], .Source)
+    assert led_to(c.file, "slide1.xml", "rId2") == "missing" && led_to(c.file, "slide1.xml", "rId3") == "missing"
+    assert led_to(c.file, "slide2.xml", "rId2") == "ppt/media/image7.png" && led_to(c.file, "slide2.xml", "rId3") == "ppt/media/image8.png" && parts_with(c.file, "media/image") == "ppt/media/image3.png ppt/media/image4.png"
 }
 
 test "a link to a slide that stays behind goes, and the answer names it" {
@@ -221,6 +308,52 @@ test "letters that only the presentation describes keep their size and, with the
     assert count_of(large, "sz=\"3600\"") == 4 && count_of(large, "sz=\"1800\"") == 1 && large.contains("<a:tr h=\"20\">")
     assert large.contains("marR=\"182880\"") && large.contains("marL=\"200\"") && large.contains("<a:tcPr marL=\"182880\" marR=\"182880\" marT=\"91440\" marB=\"91440\"/>")
 }
+
+test "a paragraph that says the size of its text keeps it" {
+    let own = "<a:p><a:pPr><a:defRPr sz=\"3200\"/></a:pPr><a:r><a:t>a</a:t></a:r><a:fld id=\"{1}\" type=\"x\"><a:t>b</a:t></a:fld><a:br/><a:r><a:rPr b=\"1\"/><a:t>c</a:t></a:r><a:endParaRPr/></a:p>"
+    let there = lettered(deck_file(one(sp("A", "$own${p("z")}"))), "sz=\"1400\"", "")
+    let (a, said) = taken_from(here(), there, [0], .Source)
+    let new = part_text(a.file, "ppt/slides/slide2.xml")
+    assert said == "" && new.contains(own) && count_of(new, "sz=\"1400\"") == 1
+    let (b, _) = taken_from(sized(here(), 8000, 6000), sized(there, 4000, 3000), [0], .Source)
+    let large = part_text(b.file, "ppt/slides/slide2.xml")
+    assert large.contains(own.replace("3200", "6400")) && count_of(large, "sz=\"2800\"") == 1
+}
+
+/// A deck whose master gives letters in a table a size.
+fn with_cells(file: Vec<u8>, size: str) -> Vec<u8> { swapped(file, "ppt/slideMasters/slideMaster1.xml", "</p:sldMaster>", "<p:txStyles><p:otherStyle><a:lvl1pPr><a:defRPr sz=\"$size\"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>") }
+
+test "letters in a table take their size from the master, and not from the presentation" {
+    let cells = table("<a:tr h=\"10\"><a:tc><a:txBody><a:bodyPr/>${p("a")}<a:p><a:pPr lvl=\"1\"/><a:r><a:t>b</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr>")
+    let there = with_cells(lettered(deck_file(one(cells)), "sz=\"1400\"", "<a:latin typeface=\"X\"/>"), "2400")
+    let (a, said) = taken_from(here(), there, [0], .Source)
+    assert said == "" && !part_text(a.file, "ppt/slides/slide2.xml").contains("sz=") && !part_text(a.file, "ppt/slides/slide2.xml").contains("lstStyle")
+    // The master comes along with a larger size, and a level that it doesn't describe has 18 points.
+    let (b, _) = taken_from(sized(here(), 8000, 6000), sized(there, 4000, 3000), [0], .Source)
+    let large = part_text(b.file, "ppt/slides/slide2.xml")
+    assert count_of(large, "sz=") == 1 && large.contains("<a:rPr sz=\"3600\"/><a:t>b") && part_text(b.file, "ppt/slideMasters/slideMaster2.xml").contains("sz=\"4800\"")
+    let (c, _) = taken_from(sized(with_cells(here(), "1000"), 8000, 6000), sized(there, 4000, 3000), [0], .Destination)
+    let adapted = part_text(c.file, "ppt/slides/slide2.xml")
+    assert adapted.contains("<a:rPr sz=\"2000\"/><a:t>a") && adapted.contains("<a:rPr sz=\"3600\"/><a:t>b")
+}
+
+test "what a list of styles gets is in the right namespace, whatever its prefixes are" {
+    let look = "<p:txBody xmlns=\"http://schemas.openxmlformats.org/drawingml/2006/main\" OTHER><bodyPr/>LIST<p><pPr lvl=\"LEVEL\"/><r><t>a</t></r></p></p:txBody>"
+    for (other, list, level) in [("", "<lstStyle/>", "0"), ("xmlns:a=\"urn:x\"", "<lstStyle/>", "0"), ("xmlns:a=\"urn:x\"", "<lstStyle><lvl3pPr/></lstStyle>", "1"), ("xmlns:a=\"urn:x\"", "", "0")] {
+        let shape = sp("A", "").replace("<p:txBody><a:bodyPr/></p:txBody>", look.replace("OTHER", other).replace("LIST", list).replace("LEVEL", level))
+        let (a, said) = taken_from(here(), levelled(deck_file(one(shape)), std.num.parse_u64(level)? + 1), [0], .Source)
+        assert said == ""
+        let (d, b) = (a.deck, new_budget(Limits {}))
+        let t = xml_of(d, b, name_of(d, d.slides()[1].part))?
+        let all = t.inside(t.root())
+        let found: u64 = 0
+        while all.next() is .Some(e) { if t.is(e, d.known.a, "latin") { found += 1; assert t.parent(e) is .Some(x) && t.is(x, d.known.a, "defRPr") && t.parent(x) is .Some(y) && t.is(y, d.known.a, "lvl${std.num.parse_u64(level)? + 1}pPr") } }
+        assert found == 1
+    }
+}
+
+/// A deck whose presentation gives letters of one level the font X.
+fn levelled(file: Vec<u8>, level: u64) -> Vec<u8> { swapped(file, MAIN, "</p:sldIdLst>", "</p:sldIdLst><p:defaultTextStyle><a:lvl${level}pPr><a:defRPr><a:latin typeface=\"X\"/></a:defRPr></a:lvl${level}pPr></p:defaultTextStyle>") }
 
 fn in_x(shapes: str) -> Vec<u8> { lettered(deck_file(Made { pages: [Page { shapes: shapes.clone() }] }), "", "<a:latin typeface=\"X\"/>") }
 

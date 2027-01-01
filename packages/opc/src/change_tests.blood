@@ -481,6 +481,8 @@ test "relations come from another file with the parts that stand for theirs" {
     let refusal = "xl/worksheets/sheet1.xml leads to xl/media/image1.png in the other file, and nothing here stands for that part."
     assert refusal_of(try change.take_relations(other, sheet, new, moved, ["rId20"])) == refusal && change.relations(new)?.all().len == 0
     moved.insert(image.clone(), named("xl/styles.xml"))
+    // Another part of that file has the name that the missing one gets here.
+    moved.insert(named("xl/missing-gone.xml"), named("xl/workbook.xml"))
     change.take_relations(other, sheet, new, moved, ["rId20"])?
     assert other.finish()? == before
     let all = open(change.finish()?)?.relations(new)?

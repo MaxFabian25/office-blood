@@ -413,6 +413,11 @@ priv fn new_name(mut d: Deck, like: str) -> opc.PartName fails { FileRefusal } {
     let first = "${like[0..start]}1${like[end..like.len()]}"
     let from = d.last_names.get_cloned(first) ?? part_name(first)?
     let name = checked(try d.change.free_name(from))?
+    while d.lost.contains(name) {
+        let text = name.text()
+        let n = std.num.parse_u64(text[start..text.len() - (like.len() - end)]) ?? 0
+        name = checked(try d.change.free_name(part_name("${like[0..start]}${n.saturating_add(1)}${like[end..like.len()]}")?))?
+    }
     check_part_name(name)?
     d.last_names.insert(first, name.clone())
     name
@@ -445,9 +450,14 @@ priv fn relate_outside(mut d: Deck, from: u32, address: str) -> str fails { File
 priv fn read_ways(mut d: Deck) fails { FileRefusal } {
     for i in 0..d.parts.len() {
         if d.ways[i].is_some() || !d.change.contains(d.parts[i].name) { continue }
-        d.ways[i] = .Some(targets_of(d, relations_of(d, d.parts[i].name)?))
+        let relations = relations_of(d, d.parts[i].name)?
+        note_lost(mut d, relations)
+        d.ways[i] = .Some(targets_of(d, relations))
     }
 }
+
+/// Remembers the names of parts that are missing. A new part with one of them would show up where something was lost.
+priv fn note_lost(mut d: Deck, relations: opc.Relations) { for r in relations.all() { if r.target is .Missing(name) { d.lost.insert(name.clone(), true) } } }
 
 /// A relation can lead to a list of relations, which no program writes. That list goes and stays with its part, so it doesn't count.
 priv fn targets_of(d: Deck, relations: opc.Relations) -> Vec<u32> {

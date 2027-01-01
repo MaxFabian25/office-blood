@@ -240,7 +240,7 @@ export const DECK: Readonly<Record<string, string>> = {
     ["rId1", "slideMaster", "../slideMasters/slideMaster1.xml"],
     ["rId{n}x", "extra", "extra.xml"],
   ),
-  "ppt/slideMasters/slideMaster1.xml": `<p:sldMaster ${NAMES}>${page("")}<p:clrMap bg1="lt1" tx1="dk1"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:titleStyle></p:txStyles></p:sldMaster>`,
+  "ppt/slideMasters/slideMaster1.xml": `<p:sldMaster ${NAMES}>${page("")}<p:clrMap bg1="lt1" tx1="dk1"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:titleStyle><p:otherStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>`,
   "ppt/slideMasters/_rels/slideMaster1.xml.rels": relations(
     ["rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"],
     ["rId2", "theme", "../theme/theme1.xml"],

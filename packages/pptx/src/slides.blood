@@ -221,7 +221,8 @@ priv fn copy_whole(mut d: Deck, slide: SlideId) -> SlideId fails { FileRefusal, 
 
 /// What many slides can show without a copy, because nothing here changes it. That goes for a part without a type too.
 priv fn is_media(content_type: str) -> bool {
-    content_type.len() == 0 || content_type.starts_with("image/") || content_type.starts_with("video/") || content_type.starts_with("audio/") || content_type.starts_with("model/")
+    let kind = bare_type(content_type)
+    kind.len() == 0 || kind.starts_with("image/") || kind.starts_with("video/") || kind.starts_with("audio/") || kind.starts_with("model/")
 }
 
 // ---- The list of slides

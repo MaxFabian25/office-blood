@@ -92,9 +92,10 @@ fn take_first(mut report: pptx_blood.Deck, library: pptx_blood.Deck) -> Vec<pptx
 | Another size                                                        | Everything on the slide grows or shrinks evenly and stands in the middle, as in PowerPoint |
 | A zoom to a slide that stays behind, or to a section                | The call is refused with `USED_ELSEWHERE`                                                  |
 
-- **Read `Taken.left_out`.** It is the whole list of what stayed behind or changed. It also names a style for tables that leads to a picture (`TableStyle`), letters that keep their size on a slide that grew or shrank, such as those in a chart (`LetterSize`), and letters in a table that lose the font or colour of the other deck (`LetterLook`).
+- **Read `Taken.left_out`.** It is the whole list of what stayed behind or changed. It also names a style for tables that leads to a picture (`TableStyle`), letters that keep their size on a slide that grew or shrank, such as those in a chart (`LetterSize`), and letters that lose the font or colour that the other deck gives all of them (`LetterLook`), because their shape describes them in another way. The same thing on the same slide is in the list once.
 - **Letters keep their look with `.Source`, also where the slide doesn't say it.** The other deck has a font, a size and a colour for the letters of a plain text box, and those of this deck can be different. So they are written on the slide.
 - **Comments stay behind,** although PowerPoint brings them, because the people who read the new deck may not be those who the comments were for.
+- **The limits of this deck hold for the slides that come.** When they are lower than those of the other deck, a slide that nobody could read here is refused with `TOO_LARGE`.
 - **A deck in the strict form of the standard takes slides only from another one.** The two forms have other names for everything, so a mix is refused with `OTHER_FORM`. PowerPoint saves the usual form unless somebody chooses "Strict Open XML Presentation".
 
 ## What is refused
