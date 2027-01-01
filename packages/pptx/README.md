@@ -95,7 +95,7 @@ fn joined(move first: Vec<u8>, move second: Vec<u8>) -> (Vec<u8>, Vec<pptx_blood
 - **A slide of another size gets larger or smaller evenly** and stands in the middle, as in PowerPoint. The pictures and shapes of a master that comes along are stretched to the new size. Movements in an animation keep their old length.
 - **Sizes stop at the limits of PowerPoint,** which are 1 and 4,000 points for letters and 1,584 points for the room between paragraphs.
 - **Letters keep their look where the two decks differ.** A text box takes what it doesn't say from the presentation, which stays behind, so the slide says it itself from then on. For footers, dates and slide numbers, the slide master that comes along says it.
-- **A master without text styles of its own** gets those that PowerPoint has built in, which don't grow with the slide. The same goes for a footer, a date or a slide number whose placeholder on the layout or master has no text at all.
+- **A master without text styles of its own** gets those that PowerPoint has built in, which don't grow with the slide. The same goes for a footer, a date or a slide number whose placeholder on the layout or master has no text body (`p:txBody`).
 - **A master comes again when the two files began with the same template** and you chose `.KeepSource`, because the call doesn't compare masters. It also comes again in each call when one of its layouts has a link or a zoom to a slide.
 - **The limits count for the whole call.** A list of many large slides can need more than `Limits.elements` allows, and then the call is refused. Take them in several calls, or allow more.
 

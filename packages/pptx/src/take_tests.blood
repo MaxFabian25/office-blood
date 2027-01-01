@@ -471,9 +471,11 @@ test "nothing comes that nobody can read with the limits of the deck that takes 
 
 test "what the layout costs beside its slide counts before the slide comes" {
     let places = std.text.join([free_place(i + 1, "P$i", "type=\"body\" idx=\"$i\"") for i in 1..11], "")
-    let sparse = "<c:barChart>${ser(0, "s", "", "<c:val><c:numRef><c:numCache><c:ptCount val=\"4000\"/><c:pt idx=\"0\"><c:v>1</c:v></c:pt></c:numCache></c:numRef></c:val>")}</c:barChart>"
+    let sparse = "<c:barChart>${ser(0, "s", "", "1${",".repeat(3999)}")}</c:barChart>"
     let there = deck_file(Made { pages: [Page { shapes: "$places${chart_frame("rId2")}", links: [("chart", "ppt/charts/chart1.xml")] }], parts: [chart_part("ppt/charts/chart1.xml", sparse)], layouts: [("L", places.clone())] })
     let here = deck_file(Made { pages: [Page {}], layouts: [("L", places.clone())] })
+    // One point in the file, and 4,000 values to read.
+    assert slide_of(open_file(there), 0).shapes[10].holds is .Chart(.Some(data)) && data.series()[0].values.len() == 4000
     let d = open_file(here)
     assert take(mut d, open_file(there), [0], .KeepSource) == ""
     // From the fewest elements with which the slide can be read, which the call needs several times, in steps.
@@ -509,9 +511,19 @@ test "the limits of a call count for all of its slides together" {
             assert if takes_all { said == "" } else { said.starts_with("TOO_LARGE") }
             // Each of the two decks counts by its own limits.
             let (d, other) = (Deck.open(one_file(), limits)?, open_file(one_file()))
-            assert take(mut d, open_file(noted), [i for i in 0..30u64], look).starts_with("TOO_LARGE") == !takes_all
+            let said = take(mut d, open_file(noted), [i for i in 0..30u64], look)
+            // Each slide can be read alone, so the refusal doesn't blame one of them.
+            assert said.starts_with("TOO_LARGE") == !takes_all && !said.contains("Nobody could read slide")
             assert take(mut other, Deck.open(noted.clone(), limits)?, [i for i in 0..30u64], look).starts_with("TOO_LARGE") == !takes_all
         }
+    }
+    // Nothing is read once the limit is reached, so what is wrong with a later slide doesn't take the place of the refusal.
+    let damaged = with_part(noted, "ppt/slides/slide30.xml", "<p:wrong xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>")
+    for look in LOOKS {
+        let limits = Limits { elements: 3000, ..Limits {} }
+        let d = Deck.open(one_file(), limits)?
+        for count in [29u64, 30] { assert take(mut d, Deck.open(damaged.clone(), limits)?, [i for i in 0..count], look).starts_with("TOO_LARGE") }
+        assert take(mut d, Deck.open(damaged.clone(), limits)?, [29], look).starts_with("DAMAGED_XML ppt/slides/slide30.xml ")
     }
     // The name of a section is given back once for each slide, so it counts each time.
     let named = Made { pages: [Page {}], after: "<p:extLst><p:ext uri=\"{521415D9-36F7-43E2-AB2F-B90AF26B5E84}\"><p14:sectionLst xmlns:p14=\"http://schemas.microsoft.com/office/powerpoint/2010/main\"><p14:section name=\"${"n".repeat(3000)}\" id=\"{1}\"><p14:sldIdLst><p14:sldId id=\"256\"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst>" }
@@ -666,7 +678,7 @@ test "a place at the foot that nothing stands behind says itself how it looks" {
         let new = part_text(joined(here, there, [0], .UseDestination).after.file, SLIDE_2)
         assert new.contains("sz=\"1400\"") == says && !new.contains("Mine")
     }
-    // Where a place on the way has no text at all, PowerPoint never comes to the presentation, so the letters have nothing to lose.
+    // Where a place on the way has no text body, PowerPoint never comes to the presentation, so the letters have nothing to lose.
     let bare = "<p:sp><p:nvSpPr><p:cNvPr id=\"5\" name=\"ftr\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"ftr\" idx=\"11\"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>"
     for (number, on_layout, on_master) in [("11", bare.clone(), ""), ("11", bare.clone(), place_for("ftr", "3")), ("11", place_for("ftr", "11"), bare.clone()), (big.clone(), "", bare.clone())] {
         let file = joined(sized(one(""), 1000, 1000, ""), with_foot(place_for("ftr", number), on_layout, on_master, ""), [0], .KeepSource).after.file
