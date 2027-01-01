@@ -669,6 +669,8 @@ export const LINKED: ReadonlyArray<Many> = [
     name: "letters in four slides",
     make: spread(`<a:p><a:r><a:t>${"abcdefg ".repeat(1250)}</a:t></a:r></a:p>`),
     most: 120_000_000 / 10_035,
+    // A deck that took them has them twice, and all its XML has a limit.
+    mostChanged: 6_000,
   },
   {
     name: "relations of five slides",
@@ -679,8 +681,8 @@ export const LINKED: ReadonlyArray<Many> = [
     name,
     make: grown(add),
     most: PARTS / (name.includes(" each") ? 2 : 1),
-    // A deck that took them twice has three times as many lists of relations, and those have a limit together.
-    ...(name.includes("for all") ? { mostChanged: 3_500 } : {}),
+    // A deck that took them twice has three times as many parts and lists of relations, and both have a limit.
+    ...(/for all|notes each/.test(name) ? { mostChanged: 3_500 } : {}),
   })),
   ...Object.entries(RELATIONS).map(([name, add]) => ({
     name,

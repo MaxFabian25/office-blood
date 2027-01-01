@@ -76,6 +76,9 @@ priv struct Taking {
     fit: Option<Scale>
     /// For each slide of the call: its part there, its number there, and its part, its number and its `creationId` here.
     slides: Vec<Coming>
+    /// The slides there by their numbers in the file, and the place of each.
+    numbered: Map<u64, u32>
+    place_there: Map<u32, u64>
     /// The first place in `slides` of each slide there.
     first: Map<u32, u64>
     /// The parts here for what many slides share: layouts, masters, pictures and the like.
@@ -157,22 +160,25 @@ priv fn begin_taking(d: Deck, b: Budget, there: PartXml, look: TakenLook) -> Tak
     let (old, new) = (slide_size(there, there.known), slide_size(main, k))
     let t = Taking {
         look, fit: if old == new { .None } else { .Some(Scale { width: old.0, height: old.1, new_width: new.0, new_height: new.1 }) },
-        slides: [], first: Map.new<u32, u64>(), shared: Map.new<u32, u32>(), names: std.BTreeMap.new<opc.PartName, opc.PartName>(), left: [], said: std.BTreeMap.new<str, bool>(), styles: std.BTreeMap.new<str, bool>(),
+        slides: [], numbered: Map.new<u64, u32>(), place_there: Map.new<u32, u64>(), first: Map.new<u32, u64>(), shared: Map.new<u32, u32>(), names: std.BTreeMap.new<opc.PartName, opc.PartName>(), left: [], said: std.BTreeMap.new<str, bool>(), styles: std.BTreeMap.new<str, bool>(),
         media: MediaHere { by_size: std.BTreeMap.new<u64, Vec<u32>>(), known: std.BTreeMap.new<(u64, u64), u32>(), is_listed: false }, ids: std.BTreeMap.new<u64, bool>(), next_id: 2147483648, masters: [],
         home: .None, offers: [], joined: [], layouts: [], notes: .None, notes_id: .None, zooms: [], letters_there: letters_of(there, there.known), letters_here: letters_of(main, k),
     }
     let relations = relations_of(d, d.main)?
     let all = main.inside(main.root())
-    while all.next() is .Some(e) { if main.is(e, k.p, "sldMasterId") && number(plain(main, e, "id")) is .Some(n) { t.ids.insert(n, true) } }
+    // PowerPoint gives the next numbers to those that have none, and says that the deck is damaged when somebody else has one of them.
+    let nameless: u64 = 0
+    while all.next() is .Some(e) { if main.is(e, k.p, "sldMasterId") { if number(plain(main, e, "id")) is .Some(n) { t.ids.insert(n, true) } else { nameless += 1 } } }
     let parts: Vec<u32> = []
     for id in masters_in(main, k) { if relations.by_id(id) is .Some(r) && r.target is .Part(name) && find_part(d, name) is .Some(part) && !parts.contains(part) { if !b.walk(1 + parts.len()) { break }; parts.push(part) } }
     for part in parts {
         let master = xml_of(d, b, name_of(d, part))?
         let inside = master.inside(master.root())
-        while inside.next() is .Some(e) { if master.is(e, k.p, "sldLayoutId") && number(plain(master, e, "id")) is .Some(n) { t.ids.insert(n, true) } }
+        while inside.next() is .Some(e) { if master.is(e, k.p, "sldLayoutId") { if number(plain(master, e, "id")) is .Some(n) { t.ids.insert(n, true) } else { nameless += 1 } } }
     }
     settle(d, b)?
     for id in t.ids.keys_cloned() { if id >= t.next_id && id < 0xffffffff { t.next_id = id + 1 } }
+    t.next_id += nameless
     if look is .Destination {
         // The slides come behind the last one, so they get the master of that one.
         let last: Option<u32> = if d.slides.is_empty() { .None } else { part_for(d, relations_of(d, name_of(d, d.slides[d.slides.len() - 1].part))?, "slideLayout") }
@@ -211,6 +217,11 @@ priv fn add_empty_slides(mut d: Deck, from: Deck, b: Budget, places: Vec<u64>, m
     for m in members_in(main, d.known) { numbers.push(m.1) }
     settle(d, b)?
     let free = free_numbers(numbers, places.len())
+    for i in 0..from.slides.len() {
+        let s = from.slides[i]
+        t.numbered.insert(s.number.to_u64(), s.part)
+        if !t.place_there.contains(s.part) { t.place_there.insert(s.part, i) }
+    }
     for i in 0..places.len() {
         let at = places[i]
         let source = from.slides[at].part
@@ -265,9 +276,10 @@ priv fn bring(mut d: Deck, from: Deck, b: Budget, roots: Vec<Root>, slide: Optio
         let source = all[at].source
         let name = name_of(from, source)
         let more: Vec<str> = []
+        let left = in_table(all[at].left)
         for r in theirs(try relations_of(from, name))?.all() {
-            if !b.walk(1 + all[at].left.len()) { settle(d, b)? }
-            if all[at].left.contains(r.id) { continue }
+            if !b.walk(1) { settle(d, b)? }
+            if left.contains(r.id) { continue }
             let .Part(to) = r.target else { continue }
             if t.names.contains(to) { continue }
             let found = find_part(from, to)
@@ -301,6 +313,13 @@ priv fn bring(mut d: Deck, from: Deck, b: Budget, roots: Vec<Root>, slide: Optio
         if x.is_notes && own_slide is .Some(new) { let _ = relate(mut d, x.part, "slide", new)? }
     }
     for name in own { let _ = t.names.remove(name) }
+}
+
+/// IDs for a search that doesn't go through all of them each time.
+priv fn in_table(ids: Vec<str>) -> std.BTreeMap<str, bool> {
+    let out = std.BTreeMap.new<str, bool>()
+    for id in ids { out.insert(id.clone(), true) }
+    out
 }
 
 priv fn share(mut d: Deck, from: Deck, mut t: Taking, source: u32, part: u32) { t.shared.insert(source, part); t.names.insert(name_of(from, source), name_of(d, part)) }
@@ -415,7 +434,7 @@ priv fn edit_there(from: Deck, b: Budget, part: u32, slide: Option<u64>, mut t: 
             match as_text(w.t.name(e)) {
                 "hlinkClick" | "hlinkHover" | "hlinkMouseOver" => {
                     if w.t.attribute(e, k.r, "id") is .Some(id) && relations.place(id) is .Some(r) && stays[r] is .Some(target) {
-                        leave(b, mut t, was, .Link, number_of(from, target))
+                        leave(b, mut t, was, .Link, number_of(from, t, target))
                         goes = true
                     }
                     let action = plain(w.t, e, "action") ?? ""
@@ -431,10 +450,9 @@ priv fn edit_there(from: Deck, b: Budget, part: u32, slide: Option<u64>, mut t: 
             match as_text(w.t.name(e)) {
                 "sldZmObj" => {
                     let shown = number(plain(w.t, e, "sldId"))
-                    let target: Option<u64> = .None
-                    let is_there = false
-                    for s in from.slides { if !b.walk(1) { break }; if shown == Option.Some(s.number.to_u64()) { is_there = true; target = t.first.get_cloned(s.part) } }
-                    settle(from, b)?
+                    let part: Option<u32> = if shown is .Some(n) { t.numbered.get_cloned(n) } else { .None }
+                    let is_there = part.is_some()
+                    let target: Option<u64> = if part is .Some(part) { t.first.get_cloned(part) } else { .None }
                     let .Some(there) = target else {
                         fail refuse_change(.UsedElsewhere, .None, "", if is_there { "Slide ${was ?? 0} of the other deck shows another slide in a zoom, and that one doesn't come along. Take both in one call, or remove the zoom in PowerPoint first." } else { "Slide ${was ?? 0} of the other deck has a zoom on a slide that isn't in that deck. Here it could lead to any other one. Remove the zoom in PowerPoint first." })
                     }
@@ -466,7 +484,7 @@ priv fn edit_there(from: Deck, b: Budget, part: u32, slide: Option<u64>, mut t: 
         left.push(id.clone())
     }
     for i in 0..stays.len() {
-        if (stays[i].is_some() || is_comment[i]) && !is_unused[i] { fail refuse_change(.UsedElsewhere, .None, "", "${opc.short(name.text())} of the other deck uses ${if is_comment[i] { "a comment" } else { "slide ${number_of(from, stays[i] ?? 0)}" }} in a way that this version doesn't know, so it can't come along without it.") }
+        if (stays[i].is_some() || is_comment[i]) && !is_unused[i] { fail refuse_change(.UsedElsewhere, .None, "", "${opc.short(name.text())} of the other deck uses ${if is_comment[i] { "a comment" } else { "slide ${number_of(from, t, stays[i] ?? 0)}" }} in a way that this version doesn't know, so it can't come along without it.") }
     }
     Edited { xml: plain_form(done), left, is_same: false }
 }
@@ -478,10 +496,7 @@ priv fn is_mark_of_slide(t: PartXml, k: Known, e: opc.Element) -> bool {
     if t.parent(list) is .Some(slide) { t.is(slide, k.p, "cSld") } else { false }
 }
 
-priv fn number_of(d: Deck, part: u32) -> str {
-    for i in 0..d.slides.len() { if d.slides[i].part == part { return "${i + 1}" } }
-    opc.short(name_of(d, part).text())
-}
+priv fn number_of(from: Deck, t: Taking, part: u32) -> str { if t.place_there.get_cloned(part) is .Some(i) { "${i + 1}" } else { opc.short(name_of(from, part).text()) } }
 
 /// What stands behind a word in an address, or all of it.
 priv fn behind(text: str, word: str) -> str { let at = text.find(word) ?? return text.clone(); text[at + word.len()..text.len()].clone() }
@@ -615,11 +630,14 @@ priv fn keep_letters(mut w: Work, k: Known, t: Taking, scale: f64) -> bool {
     }
     if is_usual && !has_look { return false }
     let is_lost = false
+    // A damaged shape can have thousands of texts, so its style is looked for once.
+    let (styled, font_is_said, color_is_said): (Option<opc.Element>, bool, bool) = (.None, false, false)
     for body in w.t.inside(w.t.root()).listed() {
         let is_cell = w.t.is(body, k.a, "txBody")
         if !is_cell && !w.t.is(body, k.p, "txBody") { continue }
         let .Some(shape) = w.t.parent(body) else { continue }
-        if !is_cell && place_mark(w.t, k, shape) is .Some(mark) && plain(w.t, mark, "idx") != Option.Some("4294967295") { continue }
+        let mark: Option<opc.Element> = if is_cell { .None } else { place_mark(w.t, k, shape) }
+        if mark is .Some(mark) && plain(w.t, mark, "idx") != Option.Some("4294967295") { continue }
         // What the shape says itself about each level.
         let (known, sized) = (Vec.filled<bool>(9, false), Vec.filled<bool>(9, false))
         // For each level the first one behind it.
@@ -641,8 +659,14 @@ priv fn keep_letters(mut w: Work, k: Known, t: Taking, scale: f64) -> bool {
             used[level] = true
             if !sized[level] && sizes[level] is .Some(size) { write_size(mut w, k, paragraph, size) }
         }
-        if !has_look { continue }
-        let (font_is_said, color_is_said) = style_says(w.t, k, shape)
+        // A place without a partner gets its font and colour from the slide master all the same.
+        if !has_look || mark.is_some() { continue }
+        if !is_cell && styled != Option.Some(shape) {
+            styled = .Some(shape)
+            let said = style_says(w.t, k, shape)
+            font_is_said = said.0
+            color_is_said = said.1
+        }
         let pen = w.t.pen(list ?? body)
         let (end, has_end) = (new_draft(), false)
         for i in 0..9 {
@@ -804,8 +828,7 @@ priv fn same_from(d: Deck, from: Deck, b: Budget, parts: Vec<Pattern>, prepared:
         at += 1
         let (old, new) = (name_of(from, a), name_of(d, x))
         if from.change.content_type(old) != d.change.content_type(new) || is_slide(from, a) { return .None }
-        let left: Vec<str> = []
-        if prepared.get_cloned(a) is .Some(i) { for id in parts[i].edited.left { left.push(id.clone()) } }
+        let left = if prepared.get_cloned(a) is .Some(i) { in_table(parts[i].edited.left) } else { in_table([]) }
         if a != parts[0].source {
             let mine = if prepared.get_cloned(a) is .Some(i) { parts[i].edited.xml.len() } else { theirs(checked_size(from, a))? }
             if mine != size_now(d, x, Map.new<u32, u64>())? || mine > d.limits.package.whole_bytes || mine > from.limits.package.whole_bytes { return .None }
@@ -815,7 +838,7 @@ priv fn same_from(d: Deck, from: Deck, b: Budget, parts: Vec<Pattern>, prepared:
         let (mine, ours) = (theirs(try relations_of(from, old))?, relations_of(d, new)?)
         if mine.all().len != ours.all().len + left.len() { return .None }
         for r in mine.all() {
-            if !b.walk(1 + left.len()) { settle(d, b)? }
+            if !b.walk(1) { settle(d, b)? }
             if left.contains(r.id) { continue }
             let .Some(same) = ours.by_id(r.id) else { return .None }
             if same.kind != r.kind { return .None }

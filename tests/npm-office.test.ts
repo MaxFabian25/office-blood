@@ -359,24 +359,17 @@ test("slides of other decks come by their number or ID, and a later change can n
     expect(
       await refusal((office) => office.changeDeck(deck, [wrong], { decks })),
     ).toMatchObject({ tag: "RequestRefusal", change: 0, message: says });
-  expect(
-    await refusal((office) =>
-      office.changeDeck(deck, [change], { decks: { other: book } }),
-    ),
-  ).toMatchObject({
-    tag: "DeckFileRefusal",
-    code: "NOT_A_DECK",
-    message: expect.stringContaining('The deck "other" can\'t be read: '),
-  });
-  expect(
-    await refusal((office) => office.changeDeck(deck, [change], { decks }), {
-      package: { fileBytes: deck.length * 2 - 1 },
-    }),
-  ).toMatchObject({
-    tag: "DeckFileRefusal",
-    code: "TOO_LARGE",
-    message: expect.stringContaining("The decks of this call have more than"),
-  });
+  const unread = await refusal((office) =>
+    office.changeDeck(deck, [change], { decks: { other: book } }),
+  );
+  expect(unread).toMatchObject({ tag: "DeckFileRefusal", code: "NOT_A_DECK" });
+  expect(unread.message).toStartWith('The deck "other" can\'t be read: ');
+  const large = await refusal(
+    (office) => office.changeDeck(deck, [change], { decks }),
+    { package: { fileBytes: deck.length * 2 - 1 } },
+  );
+  expect(large).toMatchObject({ tag: "DeckFileRefusal", code: "TOO_LARGE" });
+  expect(large.message).toStartWith("The decks of this call have more than");
 });
 
 test("a text that was read can be written again, and gives its words", async () => {

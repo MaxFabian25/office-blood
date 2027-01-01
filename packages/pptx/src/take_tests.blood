@@ -70,6 +70,8 @@ test "a master that is here already stays the only one" {
     let other = swapped(three_file(), "ppt/slideLayouts/slideLayout2.xml", "name=\"Empty\"", "name=\"Other\"")
     let (c, _) = taken_from(a.file, other, [0], .Source)
     assert parts_with(c.file, "slideMasters/").split(" ").len() == 3 && c.deck.layouts().len() == 6
+    let (e, _) = taken_from(a.file, swapped(three_file(), "ppt/slideMasters/slideMaster1.xml", "</p:sldMaster>", "<p:hf/></p:sldMaster>"), [0], .Source)
+    assert parts_with(e.file, "slideMasters/").split(" ").len() == 3
 }
 
 test "slides take the look of this deck with a layout that fits" {
@@ -160,6 +162,14 @@ test "slides get free numbers, also when the highest one is taken" {
     assert titles(a.deck) == "ZABC" && numbers_in(a.file) == "2147483646 2147483647 256 257"
 }
 
+test "a new master gets none of the numbers that PowerPoint gives to those without one" {
+    let (main, master) = (part_text(here(), MAIN), part_text(here(), "ppt/slideMasters/slideMaster1.xml"))
+    let bare = with_part(with_part(here(), MAIN, main.replace("<p:sldMasterId id=\"2147483648\"", "<p:sldMasterId")), "ppt/slideMasters/slideMaster1.xml", master.replace("<p:sldLayoutId id=\"2147483649\"", "<p:sldLayoutId").replace("<p:sldLayoutId id=\"2147483650\"", "<p:sldLayoutId"))
+    let (a, _) = taken_from(bare, three_file(), [0], .Source)
+    let new = part_text(a.file, "ppt/slideMasters/slideMaster2.xml")
+    assert new.contains("<p:sldLayoutId id=\"2147483651\"") && new.contains("<p:sldLayoutId id=\"2147483652\"") && part_text(a.file, MAIN).contains("<p:sldMasterId id=\"2147483653\"")
+}
+
 test "a slide of another size is made to fit and stands in the middle, and a layout is stretched" {
     let placed = sp("A", "<a:p><a:pPr marL=\"1000\" indent=\"-500\"/><a:r><a:rPr sz=\"1800\"/><a:t>a</a:t></a:r></a:p>").replace("<p:spPr/>", "<p:spPr><a:xfrm><a:off x=\"100\" y=\"200\"/><a:ext cx=\"300\" cy=\"400\"/></a:xfrm></p:spPr>")
     let group = "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"5\" name=\"G\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"10\" cy=\"10\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"10\" cy=\"10\"/></a:xfrm></p:grpSpPr>$placed</p:grpSp>"
@@ -222,6 +232,8 @@ test "a level that a shape describes stays in its order, and the answer says wha
     assert said == "" && count_of(new, "<a:latin typeface=\"X\"/>") == 1 && new.contains("</a:lvl1pPr><a:lvl3pPr/></a:lstStyle>")
     let (b, said) = taken_from(here(), in_x(listed.replace("lvl3pPr", "lvl1pPr")), [0], .Source)
     assert said == "1 LetterLook \n" && !part_text(b.file, "ppt/slides/slide2.xml").contains("\"X\"")
+    let (e, _) = taken_from(here(), in_x(listed.replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"body\" idx=\"4294967295\"/></p:nvPr>")), [0], .Source)
+    assert !part_text(e.file, "ppt/slides/slide2.xml").contains("\"X\"")
     let (c, said) = taken_from(here(), in_x(listed.replace("<p:txBody>", "$style<p:txBody>")), [0], .Source)
     assert said == "" && !part_text(c.file, "ppt/slides/slide2.xml").contains("\"X\"")
 }
@@ -231,6 +243,8 @@ test "a zoom leads to the new slide, and is refused when that one or a section s
     let there = deck_file(zoomed(to_slide, [], 3))
     let (a, _) = taken_from(here(), there, [1, 0], .Source)
     assert part_text(a.file, "ppt/slides/slide3.xml").contains("<z:sldZmObj sldId=\"257\" cId=\"") && !part_text(a.file, "ppt/slides/slide3.xml").contains("cId=\"1\"") && numbers_in(a.file) == "256 257 258"
+    let (other, _) = taken_from(swapped(here(), MAIN, "<p:sldId id=\"256\"", "<p:sldId id=\"300\""), there, [1, 0], .Source)
+    assert part_text(other.file, "ppt/slides/slide3.xml").contains("<z:sldZmObj sldId=\"301\" cId=\"")
     let d = a.deck
     assert whole_slide(mut d, "delete", d.slides()[1]).starts_with("USED_ELSEWHERE: Slide 3 shows")
     assert not_taken(here(), there, [0, 2], .Source) == "USED_ELSEWHERE: Slide 1 of the other deck shows another slide in a zoom, and that one doesn't come along. Take both in one call, or remove the zoom in PowerPoint first."

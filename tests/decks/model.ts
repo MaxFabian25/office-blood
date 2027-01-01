@@ -33,6 +33,8 @@ const TYPES: Readonly<Record<string, string>> = {
   "ppt/charts/chart1.xml": `${OFFICE_TYPE}drawingml.chart+xml`,
   "ppt/charts/chart2.xml": `${OFFICE_TYPE}drawingml.chart+xml`,
   "ppt/diagrams/data1.xml": `${OFFICE_TYPE}drawingml.diagramData+xml`,
+  "ppt/diagrams/drawing1.xml":
+    "application/vnd.ms-office.drawingml.diagramDrawing+xml",
   "ppt/ink/ink1.xml": "application/inkml+xml",
 };
 
@@ -206,6 +208,11 @@ export const DECK: Readonly<Record<string, string>> = {
     ["more14", "audio", "../media/media1.mp4"],
     ["more15", "comments", "../comments/comment1.xml"],
     ["more16", "chart", "../charts/chart2.xml"],
+    [
+      "more17",
+      "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing",
+      "../diagrams/drawing1.xml",
+    ],
     ["rId{n}x", "hyperlink", "https://example.com/", ` TargetMode="External"`],
     ["rId{n}y", "slide", "slide2.xml"],
     ["rId{n}z", "extra", "extra{n}.xml"],
@@ -267,6 +274,7 @@ export const DECK: Readonly<Record<string, string>> = {
     "../embeddings/book2.xlsx",
   ]),
   "ppt/diagrams/data1.xml": `<d:dataModel xmlns:d="d"><d:ptLst><d:pt modelId="1"/></d:ptLst></d:dataModel>`,
+  "ppt/diagrams/drawing1.xml": `<d:drawing xmlns:d="${MICROSOFT}/drawing/2008/diagram" ${NAMES}><d:spTree><d:grpSpPr><a:xfrm><a:off x="{n}" y="0"/><a:ext cx="9" cy="9"/><a:chOff x="0" y="0"/><a:chExt cx="9" cy="9"/></a:xfrm></d:grpSpPr></d:spTree></d:drawing>`,
 };
 
 /** The smallest PNG, SVG and film that a deck can name. Nothing here looks into them. */
