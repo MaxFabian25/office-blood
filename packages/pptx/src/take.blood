@@ -738,11 +738,7 @@ priv fn order_layouts(mut d: Deck, masters: Vec<u32>) {
 /// Reads a slide as somebody who reads it alone would, and takes what that cost from the call. Notes and charts count here, which often come
 /// along without anybody looking into them again.
 priv fn read_alone(d: Deck, call: Budget, slide: SlideId) fails { FileRefusal } {
-    let alone = new_budget(d.limits)
-    let start = alone.left()
-    let _ = read_slide(d, alone, slide)?
-    let end = alone.left()
-    let _ = call.spend(Spent { steps: start.steps - end.steps, bytes: start.bytes - end.bytes })
+    let _ = read_slide(d, call, slide)?
 }
 
 /// Reads a new slide as whoever has the finished deck would, with the limits of this one.
@@ -750,6 +746,7 @@ priv fn try_taken(mut d: Deck, b: Budget, from: Deck, old: u32, new: u32, place:
     for r in relations_of(d, name_of(d, new))?.all() { if (r.is("notesSlide") || r.is("chart")) && r.target is .Part(name) && find_part(d, name) is .Some(part) { d.parts[part.to_u64()].role = .Used } }
     let done = try read_alone(d, b, SlideId { key: 0, part: new })
     if done is .Err(refused) {
+        settle(d, b)?
         if refused.code != .TooLarge { fail refused }
         fail refuse_file(.TooLarge, name_of(from, old).text(), 0, "Nobody could read slide ${place + 1} of the other deck in this one. ${refused.message}")
     }
