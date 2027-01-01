@@ -115,7 +115,7 @@ const ROWS: ReadonlyArray<
   ],
   // Someone starts these by hand.
   [
-    /^tests\/calamine\/|^tests\/powerpoint\/README\.md$|^tests\/(?:excel|decks)\/(?:sdk\/|\w+\.(?:py|ps1)$)/,
+    /^tests\/calamine\/|^tests\/powerpoint\/README\.md$|^tests\/(?:excel|decks|powerpoint)\/(?:sdk\/|\w+\.(?:py|ps1)$)/,
     () => [],
   ],
   // A new test or helper can need a rule here, and this test says so.

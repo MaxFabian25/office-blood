@@ -13,7 +13,7 @@ const CHART = `${OPEN}/drawingml/2006/chart`;
 const TYPE = "application/vnd.openxmlformats-officedocument.";
 
 /** The workbook behind each chart. Its second month has no number for North. */
-const ROWS: Rows = [
+export const ROWS: Rows = [
   ["Month", "North", "South"],
   ["Jan", 3.5, 1.25],
   ["Feb", "", 4],
