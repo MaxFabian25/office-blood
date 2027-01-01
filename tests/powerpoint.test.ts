@@ -147,16 +147,18 @@ function deckFile(
       },
       {
         name: `ppt/charts/_rels/chart${String(i + 1)}.xml.rels`,
-        data:
-          workbook === "outside"
-            ? relations(["oleObject", "file:///D:\\book.xlsx", "External"])
-            : workbook === "none"
-              ? relations()
-              : relations(["package", "../embeddings/book.xlsx"]),
+        data: BOOKS[workbook ?? "inside"],
       },
     ]),
   ]);
 }
+
+/** The relation of a chart to its workbook. */
+const BOOKS = {
+  inside: relations(["package", "../embeddings/book.xlsx"]),
+  outside: relations(["oleObject", "file:///D:\\book.xlsx", "External"]),
+  none: relations(),
+};
 
 /** One value alone, as Excel gives one cell, and a list otherwise. */
 const cellsOf = (
@@ -878,11 +880,11 @@ withShell.concurrent(
     });
     expect(ran.code).toBe(1);
     expect(faultsOf(ran, "07").join()).toContain("opened another file");
-    expect(
-      ran.world.processes.flatMap(({ decks }) =>
-        decks.map((deck) => deck.path),
-      ),
-    ).toEqual([expect.stringMatching(/07-smartart-copied\.pptx \(1\)\.pptx$/)]);
+    const open = ran.world.processes.flatMap(({ decks }) =>
+      decks.map((deck) => deck.path),
+    );
+    expect(open).toHaveLength(1);
+    expect(open.join()).toMatch(/07-smartart-copied\.pptx \(1\)\.pptx$/);
   },
   SECONDS,
 );
