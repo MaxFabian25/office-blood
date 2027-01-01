@@ -6,5 +6,12 @@
     "blood": "bun run test:blood",
     "full sizes": "bun run test:full"
   },
-  "daily": ["full sizes"]
+  "daily": ["full sizes"],
+  "parts": {
+    "decks": [
+      "tests/deck-growth.test.ts",
+      "tests/deck-products.test.ts",
+      "full sizes"
+    ]
+  }
 }
