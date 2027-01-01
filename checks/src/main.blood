@@ -145,7 +145,7 @@ fn calls(path: str, move opened: Result<checks.calls.Opened, str>) -> Cost needs
     Cost { file: path.clone(), refused, found, milliseconds: all / 1000000, megabytes: peak()? }
 }
 
-/// C's own clock, because Blood 0.0.30 gives a package no processor time on macOS.
+/// Use C's clock to measure process CPU time without collecting a full host telemetry sample.
 pub extern service Processor { fn clock() -> i64 = "clock" }
 
 /// The nanoseconds that the processor has worked for this process. `clock` counts microseconds on Linux and macOS.
