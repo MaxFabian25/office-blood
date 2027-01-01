@@ -1,6 +1,6 @@
 <#
 The only place where `powerpoint.ps1` touches Windows, PowerPoint and Excel. Nothing here decides anything. The tests put
-`stand-in.ps1` in its place, which has the same functions.
+`stand-in/windows.ps1` in its place, which has the same functions.
 #>
 Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes -TypeDefinition @"
 using System;
@@ -87,19 +87,29 @@ function Get-ProcessOf($handle) { [OfficeBlood.Win]::ProcessOf([long]$handle) }
 function New-PowerPoint { New-Object -ComObject PowerPoint.Application }
 # The PowerPoint that runs, or nothing.
 function Get-PowerPoint { try { [Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application') } catch { } }
+# The same for Excel.
+function Get-Excel { try { [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application') } catch { } }
 # What a double-click does.
 function Start-Deck([string] $path) { Start-Process -FilePath $path }
 
 # Only with the ID of a process whose start time was compared just before.
 function Stop-Program([int] $id) { Stop-Process -Id $id -Force }
 
-# Whether the settings of PowerPoint run every macro without a question.
-function Test-MacrosRun {
-  foreach ($key in 'HKCU:\Software\Policies\Microsoft\Office\16.0\PowerPoint\Security', 'HKLM:\Software\Policies\Microsoft\Office\16.0\PowerPoint\Security', 'HKCU:\Software\Microsoft\Office\16.0\PowerPoint\Security') {
-    $value = (Get-ItemProperty -LiteralPath $key -Name VBAWarnings -ErrorAction SilentlyContinue).VBAWarnings
-    if ($null -ne $value) { return $value -eq 1 }
+# What the settings and policies say about macros, and the folders in which all of them run.
+function Get-MacroSettings {
+  $warnings = @(); $trusted = @()
+  foreach ($root in 'HKCU:\Software\Policies\Microsoft\Office\16.0', 'HKLM:\Software\Policies\Microsoft\Office\16.0', 'HKCU:\Software\Microsoft\Office\16.0', 'HKLM:\Software\Microsoft\Office\16.0') {
+    $key = "$root\PowerPoint\Security"
+    if (Test-Path -LiteralPath $key) { $value = (Get-ItemProperty -LiteralPath $key).VBAWarnings; if ($null -ne $value) { $warnings += [int]$value } }
+    foreach ($list in "$key\Trusted Locations", "$root\Common\Security\Trusted Locations") {
+      if (-not (Test-Path -LiteralPath $list)) { continue }
+      foreach ($one in @(Get-ChildItem -LiteralPath $list)) {
+        $values = Get-ItemProperty -LiteralPath $one.PSPath
+        $trusted += [pscustomobject]@{ path = [Environment]::ExpandEnvironmentVariables([string]$values.Path); below = $values.AllowSubFolders -eq 1 }
+      }
+    }
   }
-  $false
+  [pscustomobject]@{ warnings = $warnings; trusted = $trusted }
 }
 
 $clock = [Diagnostics.Stopwatch]::StartNew()

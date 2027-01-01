@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Schema } from "effect";
-import { NAMES } from "./list.ts";
+import { expectedIn, NAMES } from "./list.ts";
 import { contentOf, damaged, isSame } from "./numbers.ts";
 import type { Block, Chart, Content, Value } from "./numbers.ts";
 
@@ -104,6 +104,8 @@ interface Given {
   readonly file: Buffer;
   readonly sha256: string;
   readonly content: Content;
+  /** Why this program can't read the file. PowerPoint is asked about it all the same. */
+  readonly unreadable?: string;
 }
 
 // --- What is asked for
@@ -140,20 +142,36 @@ const given = (name: string, file: Buffer, content: Content): Given => ({
   sha256: hash(file),
   content,
 });
-const decks = asked.map((name) => {
+const decks = asked.map((name): Given => {
   const file = fs.readFileSync(path.join(folder, name));
   try {
     return given(name, file, contentOf(file));
   } catch (error) {
-    return stop(`${name} can't be read: ${String(error)}`);
+    return {
+      // Nothing shows that it has no macros.
+      ...given(name, file, { slides: 0, macros: true, charts: [] }),
+      unreadable: String(error),
+    };
   }
 });
-const model = decks.find(({ content }) => !content.macros) ?? decks[0];
-if (model === undefined) stop("No deck was named.");
+const readable = decks.filter(({ unreadable }) => unreadable === undefined);
+const model = readable.find(({ content }) => !content.macros) ?? readable[0];
+if (model === undefined)
+  stop(
+    `None of the decks can be read:\n${decks.map(({ name, unreadable }) => `${name}: ${unreadable ?? ""}`).join("\n")}`,
+  );
+if (
+  STAND_IN !== undefined &&
+  !fs.existsSync(path.join(STAND_IN, "windows.ps1"))
+)
+  stop(`The stand-in has no windows.ps1: ${STAND_IN}`);
 const control = given(
   `${DAMAGED}${path.extname(model.name)}`,
   damaged(model.file),
-  { ...model.content, charts: [] },
+  {
+    ...model.content,
+    charts: [],
+  },
 );
 
 // --- The jobs
@@ -250,8 +268,21 @@ async function job(
     .split("\n")
     .slice(0, -1)
     .map((line) => decodeLine(line));
-  if (isOver && lines.some((line) => "done" in line))
-    return { lines, late: false };
+  const cleanUp = () =>
+    job("end", {
+      paths: [control, ...decks].map(({ name: deck }) => at(mode, deck)),
+    });
+  if (isOver && lines.some((line) => "done" in line)) {
+    // A job that broke off can have left something, once it has started to keep a list of what is its own.
+    const isBroken =
+      mode !== "end" &&
+      lines.some((line) => "stopped" in line) &&
+      fs.existsSync(path.join(work, "own.json"));
+    return {
+      lines: isBroken ? [...lines, ...(await cleanUp()).lines] : lines,
+      late: false,
+    };
+  }
   const why = isOver
     ? await over.then(({ out, err }) => `PowerShell stopped. ${out} ${err}`)
     : isInterrupted
@@ -270,10 +301,7 @@ async function job(
       ],
       late: true,
     };
-  const after = await job("end", {
-    stopped: mode,
-    paths: [control, ...decks].map(({ name: deck }) => at(mode, deck)),
-  });
+  const after = await cleanUp();
   return {
     lines: [...lines, { stopped: why }, ...after.lines],
     late: true,
@@ -379,7 +407,10 @@ function judgeChart(
   chart: Chart,
   read: ReadChart | undefined,
 ): Counted {
-  if (chart.workbook !== "inside") return { kind: chart.workbook, faults: [] };
+  if (chart.workbook === "none")
+    return { kind: "none", faults: ["the file names no workbook for it"] };
+  // How many a deck may have is in the list.
+  if (chart.workbook === "outside") return { kind: "outside", faults: [] };
   if (read === undefined)
     return { kind: "wrong", faults: ["it wasn't checked"] };
   if (numberOf(deck) === KNOWN.deck && read.code === KNOWN.code)
@@ -412,7 +443,8 @@ function judgeChart(
                   there?.categories ?? [],
                   cell?.categories,
                 ),
-                ...(series.values === null
+                ...(series.values?.shown.some((value) => value !== null) !==
+                true
                   ? [`${head}: the file has no values`]
                   : blockFaults(
                       `${head}, value`,
@@ -444,7 +476,9 @@ function openFaults(
           `${answer.error}${answer.code === undefined ? "" : ` (${answer.code})`}`,
         ]),
     ...(answer.ended === true ? ["PowerPoint ended while it was open"] : []),
-    ...(answer.opened && answer.slides !== deck.content.slides
+    ...(answer.opened &&
+    deck.unreadable === undefined &&
+    answer.slides !== deck.content.slides
       ? [
           `it has ${String(deck.content.slides)} slides, and PowerPoint shows ${String(answer.slides ?? 0)}`,
         ]
@@ -495,7 +529,19 @@ function judge(
     (_, i) => content.charts.filter(({ slide }) => slide === i + 1).length,
   );
   const byProgram = openFaults(deck, opened);
+  const expected = expectedIn(name);
+  const outside = content.charts.filter(
+    ({ workbook }) => workbook === "outside",
+  ).length;
   const faults = [
+    ...(deck.unreadable !== undefined
+      ? [`its file can't be read: ${deck.unreadable}`]
+      : content.charts.length !== expected.charts ||
+          outside !== expected.outside
+        ? [
+            `its file has ${String(content.charts.length)} charts, ${String(outside)} of them with a workbook outside of the deck, and it should have ${String(expected.charts)} and ${String(expected.outside)}`,
+          ]
+        : []),
     ...byProgram,
     ...(opened?.opened === true
       ? [
@@ -528,12 +574,17 @@ function judge(
 
 // --- The run
 
-for (const script of ["powerpoint.ps1", "windows.ps1"])
+fs.copyFileSync(
+  path.join(import.meta.dirname, "powerpoint.ps1"),
+  path.join(work, "powerpoint.ps1"),
+);
+// Only one of the two is ever there, so a stand-in with a missing file can't reach Office.
+if (STAND_IN === undefined)
   fs.copyFileSync(
-    path.join(import.meta.dirname, script),
-    path.join(work, script),
+    path.join(import.meta.dirname, "windows.ps1"),
+    path.join(work, "windows.ps1"),
   );
-if (STAND_IN !== undefined) fs.cpSync(STAND_IN, work, { recursive: true });
+else fs.cpSync(STAND_IN, work, { recursive: true });
 for (const mode of ["open", "click"]) {
   fs.mkdirSync(path.join(work, mode));
   for (const { name, file } of [control, ...decks])
@@ -562,6 +613,11 @@ if (
 )
   general.push(
     `The double-click on the deck that was damaged for this check showed no dialog, so the answers of the others say nothing. ${byClick?.notChecked ?? byClick?.error ?? ""}`.trim(),
+  );
+// Somebody has to see that PowerPoint refused it because of the damage, and not for a reason that has nothing to do with it.
+if (byProgram !== undefined && byClick !== undefined)
+  notes.add(
+    `The deck that was damaged for this check: a program got ${JSON.stringify(byProgram.error ?? "no error")}${byProgram.code === undefined ? "" : ` (${byProgram.code})`}, and a double-click showed ${JSON.stringify(byClick.dialogs ?? [])}.`,
   );
 if (isInterrupted) general.push("Somebody stopped this program.");
 general.push(

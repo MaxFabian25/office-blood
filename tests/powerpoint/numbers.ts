@@ -92,6 +92,12 @@ function seriesOf(xml: string): ReadonlyArray<Series> {
     .map(({ name, categories, values }) => ({ name, categories, values }));
 }
 
+/** The relation that a tag names, whatever its prefix is and however its value is quoted. */
+const relationOf = (tag: string | undefined) => {
+  const found = /\s[\w.-]+:id\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(tag ?? "");
+  return unescaped(found?.[1] ?? found?.[2] ?? "");
+};
+
 export function contentOf(file: Buffer): Content {
   const deck = new Deck(file);
   const slides = deck.slides();
@@ -111,14 +117,14 @@ export function contentOf(file: Buffer): Content {
         .filter(({ kind }) => kind === "chart");
       return [...xml.matchAll(/<(?:[\w.-]+:)?chart\s[^>]*>/g)]
         .flatMap(
-          ([tag]) => charts.find(({ id }) => tag.includes(`"${id}"`)) ?? [],
+          ([tag]) => charts.find(({ id }) => id === relationOf(tag)) ?? [],
         )
         .map(({ to }, k) => {
           const chart = deck.text(to);
           const data = /<(?:[\w.-]+:)?externalData\s[^>]*>/.exec(chart)?.[0];
           const book = deck
             .relations(to)
-            .find(({ id }) => data?.includes(`"${id}"`) === true);
+            .find(({ id }) => id === relationOf(data));
           return {
             slide: i + 1,
             nth: k + 1,
@@ -156,6 +162,13 @@ const plain = (value: Value | undefined) =>
 export function isSame(a: Value | undefined, b: Value | undefined): boolean {
   const [x, y] = [plain(a), plain(b)];
   if (x === null || y === null) return x === y;
+  // TRUE in a cell isn't 1, and a chart shows it in another way.
+  if (typeof x === "boolean" || typeof y === "boolean")
+    return (
+      typeof x !== "number" &&
+      typeof y !== "number" &&
+      String(x).toUpperCase() === String(y).toUpperCase()
+    );
   const [m, n] = [Number(x), Number(y)];
   // A file can hold a number with fewer digits than Excel has.
   if (!Number.isNaN(m) && !Number.isNaN(n))

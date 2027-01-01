@@ -62,25 +62,36 @@ function Get-Dialogs($program) {
 function Read-Dialogs($dialogs) { @($dialogs | ForEach-Object { (@($_.title) + @(Get-Words $_) | Where-Object { $_ } | Select-Object -Unique) -join ' | ' }) }
 
 # --- Closing
+# How long a list of Office is. For PowerShell a list that Office didn't give has the length 0, and that would look like an empty PowerPoint.
+function Get-Length($list) {
+  if ($null -eq $list) { throw 'Office gave no list.' }
+  $count = $list.Count
+  if ($null -eq $count) { throw 'Office gave no number.' }
+  [int]$count
+}
 function Get-Decks($app) {
-  $count = $app.Presentations.Count
-  if ($null -eq $count) { throw 'PowerPoint gave no list of its decks.' }
+  $count = Get-Length $app.Presentations
   for ($i = 1; $i -le $count; $i++) { $app.Presentations.Item($i) }
 }
 
-# Closes the decks of the job in a PowerPoint of this program, by their whole path. Under `click` somebody can have typed into one, and "Saved"
-# says so, which nobody but PowerPoint ever sets. Under `open` PowerPoint itself changes a copy when a chart gets its data, and the copy goes anyway.
-function Close-Decks($app, $paths, [bool] $changedToo) {
-  foreach ($deck in @(Get-Decks $app)) {
-    $path = $deck.FullName
-    if ($path -notin $paths) { continue }
-    if (-not $changedToo -and $deck.Saved -ne -1) { Say @{ left = $path; why = 'somebody changed this deck, or PowerPoint did when it opened it' }; continue }
-    $deck.Close()
-  }
+# The PowerPoint that runs, when it is this one of the program.
+function Find-PowerPoint($program) { try { $app = Get-PowerPoint; if ($app -and (Get-ProcessOf $app.HWND) -eq $program.id -and (Test-In $program (Get-Programs))) { $app } } catch { } }
+
+# The only place that closes a deck: one of this program, in a PowerPoint of this program, by its whole path, and only while it is unchanged.
+# Nothing shows who changed a deck, so a changed one always stays, whether somebody typed into it or PowerPoint did it.
+function Close-Deck($deck, $paths) {
+  $path = $deck.FullName
+  if ($path -notin $paths) { Say @{ left = $path; why = "this program didn't ask for this file" }; return }
+  if ($deck.Saved -ne -1) { Say @{ left = $path; why = 'somebody changed this deck, or PowerPoint did' }; return }
+  $deck.Close()
+}
+function Close-Decks($program, $app, $paths) {
+  if (-not (Test-In $program (Get-Programs)) -or (Get-ProcessOf $app.HWND) -ne $program.id) { return }
+  foreach ($deck in @(Get-Decks $app)) { if ($deck.FullName -in $paths) { Close-Deck $deck $paths } }
 }
 
 # How many decks are open in a PowerPoint, or nothing when it doesn't say.
-function Measure-Decks($app) { try { @(Get-Decks $app).Count + [int]$app.ProtectedViewWindows.Count } catch { } }
+function Measure-Decks($app) { try { @(Get-Decks $app).Count + (Get-Length $app.ProtectedViewWindows) } catch { } }
 
 # Closes the window of a PowerPoint of this program when no deck is open in it, and says whether that worked.
 function Close-Empty($program, $app) {
@@ -102,15 +113,17 @@ function Stop-PowerPoint($program) {
   Clear-Objects
   if (Wait-Gone $program 15) { return }
   if (@(Get-Windows $program.id).Count -gt 0) { Say-Left $program 'it has a window'; return }
-  # Another program can have opened a deck in it meanwhile, without a window.
-  $app = Get-PowerPoint
-  if ($app -and (Get-ProcessOf $app.HWND) -eq $program.id -and (Measure-Decks $app) -ne 0) { Say-Left $program 'a deck is open in it'; return }
+  # Another program can have opened a deck in it meanwhile, without a window. So it has to say that it is empty.
+  $open = Measure-Decks (Find-PowerPoint $program)
+  Clear-Objects
+  if ($null -eq $open) { if (-not (Wait-Gone $program 1)) { Say-Left $program "it didn't end, and didn't say which decks are open" }; return }
+  if ($open -ne 0) { Say-Left $program 'a deck is open in it'; return }
   if (Test-In $program (Get-Programs)) { Stop-Program $program.id }
   if (-not (Wait-Gone $program 30)) { Say-Left $program "it didn't end" }
 }
 
 # Closes the dialogs without a yes to any of them, then the decks of this program, and the PowerPoint behind them when it is empty.
-function Close-All($program, $paths, [bool] $changedToo) {
+function Close-All($program, $paths) {
   for ($i = 0; $i -lt 10; $i++) {
     $dialogs = @(Get-Dialogs $program)
     if ($dialogs.Count -eq 0) { break }
@@ -119,33 +132,46 @@ function Close-All($program, $paths, [bool] $changedToo) {
   }
   if (-not (Test-In $program (Get-Programs))) { return }
   if (@(Get-Dialogs $program).Count -gt 0) { Say-Left $program 'a dialog in it stays open'; return }
-  $app = Get-PowerPoint
-  if (-not $app -or (Get-ProcessOf $app.HWND) -ne $program.id) { Say-Left $program "it can't be asked about its decks"; return }
-  try { Close-Decks $app $paths $changedToo } catch { }
+  $app = Find-PowerPoint $program
+  if (-not $app) { if (Test-In $program (Get-Programs)) { Say-Left $program "it can't be asked about its decks" }; return }
+  # What doesn't close is counted in the next step.
+  try { Close-Decks $program $app $paths } catch { }
   $is_empty = Close-Empty $program $app
   $app = $null
   if ($is_empty) { Stop-PowerPoint $program }
 }
 
-# The Excel objects behind the charts, by the ID of their process. `end` has none of them.
+# The Excel objects behind the charts, by the ID of their process. `end` has none of them, and asks Windows for the one that runs.
 $excels = @{}
-# The Excel behind the charts has no window once its workbooks are closed.
+function Find-Excel($program) { try { $excel = Get-Excel; if ($excel -and (Get-ProcessOf $excel.Hwnd) -eq $program.id -and (Test-In $program (Get-Programs))) { $excel } } catch { } }
+# How many workbooks are open in an Excel, or nothing when it doesn't say.
+function Measure-Books($excel) { try { (Get-Length $excel.Workbooks) + (Get-Length $excel.ProtectedViewWindows) } catch { } }
+# Whether an Excel has something that ends with it. Somebody else can use the Excel behind the charts too, also without a window, so one that
+# doesn't say that it is empty stays.
+function Test-InUse($program, $open) {
+  if ($null -eq $open) { Say-Left $program "it didn't say which workbooks are open" }
+  elseif ($open -ne 0) { Say-Left $program "$open workbooks are still open in it" }
+  elseif (@(Get-Windows $program.id).Count -gt 0) { Say-Left $program 'it has a window' }
+  else { return $false }
+  $true
+}
 function Stop-Excel($program) {
   # Nobody else may hold the object, because Excel stays as long as somebody does.
   $excel = $excels["$($program.id)"]
   $excels.Remove("$($program.id)")
   if (-not (Test-In $program (Get-Programs))) { return }
-  if ($excel) {
-    $until = (Get-Clock) + 5
-    do { $open = $null; try { $open = $excel.Workbooks.Count } catch { }; if ($open -eq 0) { break }; Wait-Seconds 0.5 } while ((Get-Clock) -lt $until)
-    if ($open) { Say-Left $program "$open workbooks are still open in it"; return }
-  }
-  if (@(Get-Windows $program.id).Count -gt 0) { Say-Left $program 'it has a window'; return }
-  if ($excel -and $open -eq 0) { try { $excel.Quit() } catch { } }
+  if (-not $excel) { $excel = Find-Excel $program }
+  $until = (Get-Clock) + 5
+  do { $open = Measure-Books $excel; if ($open -eq 0) { break }; Wait-Seconds 0.5 } while ((Get-Clock) -lt $until)
+  if (-not (Test-In $program (Get-Programs)) -or (Test-InUse $program $open)) { return }
+  try { $excel.Quit() } catch { }
   $excel = $null
   Clear-Objects
   if (Wait-Gone $program 10) { return }
-  if (@(Get-Windows $program.id).Count -gt 0) { Say-Left $program 'it has a window'; return }
+  # Time has passed, so it is asked again.
+  $open = Measure-Books (Find-Excel $program)
+  Clear-Objects
+  if ((Wait-Gone $program 1) -or (Test-InUse $program $open)) { return }
   if (Test-In $program (Get-Programs)) { Stop-Program $program.id }
   if (-not (Wait-Gone $program 30)) { Say-Left $program "it didn't end" }
 }
@@ -188,10 +214,20 @@ function Read-Cells($book, $at) {
   , (Get-List $values)
 }
 
+# Closes the workbook of a chart, and says what keeps it open. It follows the same rules as a deck.
+function Close-Book($book, $program) {
+  if (-not $program) { return "its workbook is in an Excel that this program can't show to be its own" }
+  if (-not (Test-In $program (Get-Programs))) { return 'its Excel ended' }
+  if ($book.Saved -ne $true) { return 'somebody changed its workbook, or Excel did' }
+  $book.Close($false)
+}
+
 # The order matters. Reading the series of a chart before "Edit Data" can end PowerPoint, so a chart whose data doesn't open is never read.
 function Read-Chart($deck, $want) {
   $out = @{ slide = $want.slide; nth = $want.nth }
-  $book = $null
+  $book = $null; $program = $null
+  $where = "slide $($want.slide), chart $($want.nth) of $($deck.FullName)"
+  $saved = $deck.Saved
   try {
     $chart = @(Get-Charts $deck.Slides.Item($want.slide))[$want.nth - 1]
     if ($null -eq $chart) { throw 'PowerPoint shows no such chart.' }
@@ -200,8 +236,7 @@ function Read-Chart($deck, $want) {
     $book = $chart.ChartData.Workbook
     $id = Get-ProcessOf $book.Application.Hwnd
     $excel = Get-Programs | Where-Object { $_.name -eq 'EXCEL' -and $_.id -eq $id }
-    if ($excel -and ((Test-In $excel $own) -or -not (Test-In $excel $before))) { Add-Own $excel; $excels["$id"] = $book.Application }
-    else { Say @{ note = "The workbook of a chart opened in an Excel that isn't this program's (ID $id), which stays." } }
+    if ($excel -and ((Test-In $excel $own) -or -not (Test-In $excel $before))) { Add-Own $excel; $excels["$id"] = $book.Application; $program = $excel }
     $out.cells = New-Object Collections.ArrayList
     foreach ($one in $want.series) { [void]$out.cells.Add(@{ name = Read-Cells $book $one.name; categories = Read-Cells $book $one.categories; values = Read-Cells $book $one.values }) }
     $out.shown = Read-Series $chart
@@ -212,7 +247,14 @@ function Read-Chart($deck, $want) {
       $out.shown = Read-Series $chart
     }
   } catch { $out.error = (Get-Cause $_).Message }
-  finally { if ($book) { try { $book.Close($false) } catch { if (-not $out.error) { $out.error = "Its workbook didn't close: $((Get-Cause $_).Message)" } } } }
+  finally {
+    if ($book) {
+      $why = try { Close-Book $book $program } catch { "it didn't close: $((Get-Cause $_).Message)" }
+      if ($why) { Say @{ left = "the workbook of $where"; why = $why } }
+    }
+    # Who changed a deck decides what its fault means, and this is the only moment that shows it.
+    try { if ($saved -eq -1 -and $deck.Saved -ne -1) { Say @{ note = "The deck was unchanged before `"Edit Data`" of $where, and changed after it." } } } catch { }
+  }
   $out
 }
 
@@ -243,7 +285,8 @@ function Open-Deck($app, $asked) {
       if (@(Get-Own 'POWERPNT').Count -eq 0) { throw 'PowerPoint ended.' }
     }
   } catch { $out.error = (Get-Cause $_).Message; $out.code = Get-Code $_ }
-  finally { if ($deck) { try { $deck.Close() } catch { } } }
+  # A deck that doesn't close here is still counted in the PowerPoint at the end.
+  finally { if ($deck) { try { Close-Deck $deck @($asked.path) } catch { } } }
   $out
 }
 
@@ -270,7 +313,7 @@ function Start-OpenJob {
     }
   } finally {
     Clear-Objects
-    if (Test-In $program (Get-Programs)) { try { Close-Decks $app @($spec.decks | ForEach-Object { $_.path }) $true } catch { } }
+    try { Close-Decks $program $app @($spec.decks | ForEach-Object { $_.path }) } catch { }
     foreach ($one in @(Get-Own 'EXCEL')) { Stop-Excel $one }
     $is_empty = Close-Empty $program $app
     $app = $null
@@ -288,15 +331,39 @@ function Test-Names([string] $command, [string] $path) {
   $false
 }
 
+# Whether the settings keep the macros of a file off until somebody clicks. 2 offers them in a bar, which is also what Office does without a
+# setting, and 4 doesn't. 1 runs all and 3 runs the signed ones. A policy beats a setting, so each that is there has to keep them off. In a
+# trusted folder they run whatever the settings say.
+function Test-MacrosOff([string] $path) {
+  try { $settings = Get-MacroSettings } catch { return $false }
+  if (-not $settings -or @($settings.warnings | Where-Object { $_ -notin 2, 4 }).Count -gt 0) { return $false }
+  $slash = [string][IO.Path]::DirectorySeparatorChar
+  $folder = (Split-Path -Parent $path) + $slash
+  foreach ($one in @($settings.trusted | Where-Object { $_.path })) {
+    $trusted = $one.path.TrimEnd('\', '/') + $slash
+    if ($folder -eq $trusted -or ($one.below -and $folder.StartsWith($trusted, [StringComparison]::OrdinalIgnoreCase))) { return $false }
+  }
+  $true
+}
+
 function Invoke-Click($asked) {
   $out = @{ deck = $asked.name; sha256 = (Get-FileHash -LiteralPath $asked.path -Algorithm SHA256).Hash.ToLowerInvariant(); opened = $false }
-  if ($asked.macros -and (Test-MacrosRun)) { $out.notChecked = 'The settings of PowerPoint run every macro without a question, and a double-click would run those of this deck.'; return $out }
+  if ($asked.macros -and -not (Test-MacrosOff $asked.path)) { $out.notChecked = "Nothing shows that the settings of PowerPoint keep the macros of this deck off, and a double-click would run them."; return $out }
   $before = @(Get-Programs)
   foreach ($one in $before) {
     if ($one.name -ne 'POWERPNT') { continue }
     if (-not (Test-In $one $own)) { $out.notChecked = "Somebody else's PowerPoint (ID $($one.id)) is open, and a double-click would open the deck there."; return $out }
     if (@(Get-Dialogs $one).Count -gt 0) { $out.notChecked = "A dialog of an earlier deck stays open in PowerPoint (ID $($one.id))."; return $out }
   }
+  try { Watch-Click $asked $before $out }
+  catch { $out.opened = $false; $out.error = (Get-Cause $_).Message; $out.code = Get-Code $_ }
+  # Whatever went wrong, what this program started goes.
+  finally { foreach ($one in @(Get-Own 'POWERPNT')) { try { Close-All $one @($asked.path) } catch { Say-Left $one "the clean-up failed: $((Get-Cause $_).Message)" } } }
+  $out
+}
+
+# Opens the deck, and writes into the answer what came up.
+function Watch-Click($asked, $before, $out) {
   Start-Deck $asked.path
   $until = (Get-Clock) + 90
   $calm = $null; $program = $null; $texts = @()
@@ -312,28 +379,29 @@ function Invoke-Click($asked) {
       if ($texts.Count -eq 0) { $texts = @('a dialog that closed again before anybody could read it') }
       break
     }
-    # A deck that came up counts after two seconds without a dialog.
-    if ($null -ne $calm) { if ((Get-Clock) -ge $calm + 2) { break }; continue }
+    # A deck that came up counts when it is still there after two seconds without a dialog.
+    if ($null -ne $calm -and (Get-Clock) -lt $calm + 2) { continue }
     try {
       $app = Get-PowerPoint
-      if (-not $app) { continue }
+      if (-not $app) { if ($null -ne $calm) { break }; continue }
       $id = Get-ProcessOf $app.HWND
       $deck = @(Get-Decks $app | Where-Object { $_.FullName -eq $asked.path })
       if ($deck.Count -eq 1) {
         $program = $mine | Where-Object { $_.id -eq $id }
         if (-not $program) { $out.notChecked = "The deck is open in a PowerPoint (ID $id) that this program can't show to be its own."; Say @{ left = $asked.path; why = "the PowerPoint with the ID $id isn't this program's" }; break }
-        $out.opened = $true
         $out.slides = [int]$deck[0].Slides.Count
+        if ($null -ne $calm) { $out.opened = $true; break }
         $calm = Get-Clock
       }
+      elseif ($null -ne $calm) { break }
       elseif (($mine | Where-Object { $_.id -eq $id }) -and $app.ProtectedViewWindows.Count -gt 0) { $texts = @('PowerPoint opened the deck in Protected View.'); break }
     } catch { }
     finally { $deck = $null; $app = $null }
   }
   $out.dialogs = New-Object Collections.ArrayList; foreach ($text in $texts) { [void]$out.dialogs.Add([string]$text) }
-  if (-not $out.opened -and -not $out.notChecked -and $texts.Count -eq 0) { $out.error = "The deck didn't come up within 90 seconds, and PowerPoint showed no dialog." }
-  foreach ($one in @(Get-Own 'POWERPNT')) { Close-All $one @($asked.path) $false }
-  $out
+  if (-not $out.opened -and -not $out.notChecked -and $texts.Count -eq 0) {
+    $out.error = if ($null -ne $calm) { 'The deck came up, and was gone again without a dialog.' } else { "The deck didn't come up within 90 seconds, and PowerPoint showed no dialog." }
+  }
 }
 
 # --- end
@@ -343,7 +411,7 @@ function Stop-Left {
     $process = Get-Process -Id $earlier.shell.id -ErrorAction SilentlyContinue
     if ($process -and [string]$process.StartTime.ToUniversalTime().Ticks -eq $earlier.shell.started) { Stop-Process -Id $process.Id -Force; [void]$process.WaitForExit(30000) }
   }
-  foreach ($one in @(Get-Own 'POWERPNT')) { Close-All $one $spec.paths ($spec.stopped -eq 'open') }
+  foreach ($one in @(Get-Own 'POWERPNT')) { Close-All $one $spec.paths }
   foreach ($one in @(Get-Own 'EXCEL')) { Stop-Excel $one }
 }
 

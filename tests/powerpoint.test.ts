@@ -7,7 +7,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Schema } from "effect";
-import { NAMES } from "./powerpoint/list.ts";
+import { expectedIn, NAMES } from "./powerpoint/list.ts";
 import { writeZip } from "./zip.ts";
 
 const IS_WINDOWS = fs.existsSync(
@@ -23,7 +23,7 @@ afterAll(() => {
 
 // --- Decks, as files and as what the stand-in shows
 
-type Value = string | number | null;
+type Value = string | number | boolean | null;
 interface Series {
   readonly name: string;
   readonly categories: ReadonlyArray<Value>;
@@ -31,13 +31,20 @@ interface Series {
 }
 interface Plan {
   readonly slide: number;
-  readonly workbook?: "outside";
+  readonly workbook?: "outside" | "none";
+  /** What stands around the value of an attribute, which XML leaves open. */
+  readonly quote?: "'";
   readonly file: ReadonlyArray<Series>;
   /** What PowerPoint shows, when that is something else. */
   readonly shown?: ReadonlyArray<Series>;
   readonly workbookHas?: ReadonlyArray<Series>;
   readonly refuses?: boolean;
   readonly emptyTimes?: number;
+  /** "Edit Data" marks the deck as changed. */
+  readonly marks?: boolean;
+  readonly bookChanged?: boolean;
+  /** The workbook opens in an Excel that somebody else started. */
+  readonly inTheirs?: boolean;
 }
 
 const SALES: ReadonlyArray<Series> = [
@@ -64,7 +71,7 @@ const areas = (i: number, count: number) => {
   };
 };
 
-function chartXml(series: ReadonlyArray<Series>) {
+function chartXml(series: ReadonlyArray<Series>, quote: string) {
   const cache = (
     kind: "str" | "num",
     area: string,
@@ -82,7 +89,7 @@ function chartXml(series: ReadonlyArray<Series>) {
     return `<c:ser><c:idx val="${String(i)}"/><c:order val="${String(i)}"/><c:tx>${cache("str", at.name, [name])}</c:tx><c:cat>${cache("str", at.categories, categories)}</c:cat><c:val>${cache("num", at.values, values)}</c:val></c:ser>`;
   });
   // PowerPoint goes by the order that each series names, and not by its place.
-  return `<c:chartSpace xmlns:c="c" xmlns:r="r"><c:chart><c:plotArea><c:barChart>${all.toReversed().join("")}</c:barChart></c:plotArea></c:chart><c:externalData r:id="rId1"/></c:chartSpace>`;
+  return `<c:chartSpace xmlns:c="c" xmlns:r="r"><c:chart><c:plotArea><c:barChart>${all.toReversed().join("")}</c:barChart></c:plotArea></c:chart><c:externalData r:id=${quote}rId1${quote}/></c:chartSpace>`;
 }
 
 const OFFICE =
@@ -133,17 +140,19 @@ function deckFile(
         },
       ];
     }),
-    ...charts.flatMap(({ file, workbook }, i) => [
+    ...charts.flatMap(({ file, workbook, quote = '"' }, i) => [
       {
         name: `ppt/charts/chart${String(i + 1)}.xml`,
-        data: chartXml(file),
+        data: chartXml(file, quote),
       },
       {
         name: `ppt/charts/_rels/chart${String(i + 1)}.xml.rels`,
         data:
           workbook === "outside"
             ? relations(["oleObject", "file:///D:\\book.xlsx", "External"])
-            : relations(["package", "../embeddings/book.xlsx"]),
+            : workbook === "none"
+              ? relations()
+              : relations(["package", "../embeddings/book.xlsx"]),
       },
     ]),
   ]);
@@ -166,17 +175,24 @@ const cellsOf = (
 
 const CHARTS: Readonly<Record<string, ReadonlyArray<Plan>>> = {
   "01": [1, 2, 2].map((slide) => ({ slide, file: SALES, refuses: true })),
-  "06": [
-    { slide: 1, file: SALES },
-    { slide: 2, file: SALES },
-  ],
+  "06": [{ slide: 1, file: SALES }],
   "15": [
     { slide: 2, file: SALES, workbook: "outside" },
     { slide: 2, file: SALES },
     { slide: 2, file: SALES, workbook: "outside" },
   ],
-  "26": [{ slide: 1, file: SALES }],
 };
+/** The charts of a deck, with good ones up to the number that it has to have. */
+const filled = (name: string, all: ReadonlyArray<Plan>) => [
+  ...all,
+  ...Array.from(
+    { length: Math.max(0, expectedIn(name).charts - all.length) },
+    (): Plan => ({
+      slide: 2,
+      file: SALES,
+    }),
+  ),
+];
 
 interface Process {
   readonly name: string;
@@ -264,6 +280,8 @@ interface Setup {
   /** What each deck does, by its number, beside what `CHARTS` says. */
   readonly decks?: Readonly<Record<string, object>>;
   readonly charts?: Readonly<Record<string, ReadonlyArray<Plan>>>;
+  /** The decks that have no other charts than those. */
+  readonly exactly?: ReadonlyArray<string>;
   /** The numbers on the command line. */
   readonly only?: ReadonlyArray<string>;
   /** Those that lie in the folder. */
@@ -272,7 +290,7 @@ interface Setup {
   readonly patience?: number;
   /** Stops the program as Ctrl+C does, once the stand-in has done this. */
   readonly stopAt?: string;
-  readonly before?: (results: string) => void;
+  readonly before?: (results: string, folder: string, standIn: string) => void;
 }
 
 const DAMAGED = {
@@ -295,7 +313,9 @@ async function check(setup: Setup = {}) {
   const charts = { ...CHARTS, ...setup.charts };
   const plans = NAMES.map((name) => {
     const number = name.slice(0, 2);
-    const all = charts[number] ?? [];
+    const named = charts[number] ?? [];
+    const all =
+      setup.exactly?.includes(number) === true ? named : filled(name, named);
     if (setup.there?.includes(number) ?? true)
       fs.writeFileSync(
         path.join(folder, name),
@@ -315,7 +335,7 @@ async function check(setup: Setup = {}) {
       },
     ] as const;
   });
-  setup.before?.(results);
+  setup.before?.(results, folder, standIn);
   fs.writeFileSync(
     path.join(standIn, "scenario.json"),
     JSON.stringify({
@@ -426,7 +446,7 @@ withShell.concurrent(
     expect(ran.text).toContain("27 of 27 decks have no fault.");
     expect(ran.code).toBe(0);
     expect(ran.text).toContain(
-      "Charts: 9. The file, PowerPoint and the workbook agree in 4. Wrong or not checked: 0. Can't open their data, as in Microsoft's template: 3. Workbook outside of the deck: 2.",
+      "Charts: 29. The file, PowerPoint and the workbook agree in 24. Wrong or not checked: 0. Can't open their data, as in Microsoft's template: 3. Workbook outside of the deck: 2.",
     );
     expect(ran.text).toContain("Stand-ins took the place of Office");
     expect(ran.report).toMatchObject({ good: true, standIn: true });
@@ -448,7 +468,7 @@ withShell.concurrent(
     // Nobody asks for data that lies outside of the deck.
     expect(
       ran.world.events.filter((event) => event.startsWith("edit data 15")),
-    ).toHaveLength(1);
+    ).toHaveLength(4);
   },
   SECONDS,
 );
@@ -626,13 +646,31 @@ withShell.concurrent(
 );
 
 withShell.concurrent(
-  "a deck with macros isn't double-clicked where macros run without a question",
+  "a deck with macros is only double-clicked where the settings keep them off",
   async () => {
-    const ran = await check({ only: ["18"], world: { macrosRun: true } });
-    expect(ran.code).toBe(1);
-    expect(faultsOf(ran, "18")).toHaveLength(1);
-    expect(faultsOf(ran, "18")[0]).toContain("it wasn't checked");
-    expect(ran.world.events).not.toContain("double-click 18-macros-kept.pptm");
+    const click = "double-click 18-macros-kept.pptm";
+    for (const macros of [
+      { warnings: [1] },
+      { warnings: [3] },
+      { warnings: [2, 1] },
+      { unreadable: true },
+      { trusted: [{ path: "HERE", below: true }] },
+    ]) {
+      const ran = await check({ only: ["18"], world: { macros } });
+      const why = JSON.stringify(macros);
+      expect(ran.code, why).toBe(1);
+      expect(faultsOf(ran, "18").join(), why).toContain("it wasn't checked");
+      expect(ran.world.events, why).not.toContain(click);
+    }
+    for (const macros of [
+      { warnings: [2, 4] },
+      // The copies are in a folder of this one.
+      { trusted: [{ path: "HERE", below: false }] },
+    ]) {
+      const ran = await check({ only: ["18"], world: { macros } });
+      expect(ran.code, JSON.stringify(macros)).toBe(0);
+      expect(ran.world.events).toContain(click);
+    }
   },
   SECONDS,
 );
@@ -655,7 +693,7 @@ withShell.concurrent(
       "slide 1, chart 1: series 1, value 2: 2.5 in the file, 99 in PowerPoint and 2.5 in the workbook",
       "slide 2, chart 1: series 1, value 2: 2.5 in the file, 2.5 in PowerPoint and 99 in the workbook",
     ]);
-    expect(ran.text).toContain("agree in 1. Wrong or not checked: 2.");
+    expect(ran.text).toContain("agree in 3. Wrong or not checked: 2.");
   },
   SECONDS,
 );
@@ -755,3 +793,201 @@ withShell.concurrent(
   },
   SECONDS,
 );
+
+// --- What the reviews of this program found
+
+withShell.concurrent(
+  "a lost chart and a lost workbook are faults",
+  async () => {
+    const good: Plan = { slide: 1, file: SALES };
+    for (const [charts, fault] of [
+      [[], "its file has 0 charts"],
+      [Array.from({ length: 7 }, () => good), "its file has 7 charts"],
+      [[{ ...good, workbook: "none" }], "names no workbook"],
+      [[{ ...good, workbook: "outside" }], "outside of the deck"],
+      // The same relation in the other quotes is there, and its workbook is compared.
+      [[{ ...good, quote: "'", workbookHas: wrong }], "99 in the workbook"],
+      [[{ ...good, workbookHas: [{ ...first, values: [true, 2.5] }] }], "true"],
+      [
+        [{ slide: 1, file: [{ ...first, values: [null, null] }] }],
+        "the file has no values",
+      ],
+    ] satisfies ReadonlyArray<readonly [ReadonlyArray<Plan>, string]>) {
+      const ran = await check({
+        only: ["25"],
+        charts: { "25": charts },
+        ...(fault.startsWith("its file") ? { exactly: ["25"] } : {}),
+      });
+      expect(ran.code, fault).toBe(1);
+      expect(faultsOf(ran, "25").join("\n")).toContain(fault);
+    }
+  },
+  SECONDS,
+);
+
+withShell.concurrent(
+  "a deck that changed under the program stays open, and the others go on",
+  async () => {
+    const ran = await check({
+      only: ["26", "27"],
+      charts: { "26": [{ slide: 1, file: SALES, marks: true }] },
+    });
+    expect(ran.code).toBe(1);
+    expect(ran.text).toMatch(
+      /unchanged before "Edit Data" of slide 1, chart 1/,
+    );
+    expect(ran.text).toMatch(/left open: .*26-charts-edited\.pptx: somebody/);
+    expect(faultsOf(ran, "27")).toEqual([]);
+    expect(ran.world.processes.flatMap(({ decks }) => decks)).toHaveLength(1);
+    expect(ran.world.events.join()).not.toContain("closed with a deck");
+    expect(ran.kept).toBeDefined();
+  },
+  SECONDS,
+);
+
+withShell.concurrent(
+  "a changed workbook and one in somebody else's Excel stay open",
+  async () => {
+    const changed = await check({
+      only: ["26"],
+      charts: { "26": [{ slide: 1, file: SALES, bookChanged: true }] },
+    });
+    expect(changed.code).toBe(1);
+    expect(changed.text).toContain("somebody changed its workbook");
+    expect(changed.world.processes.map(({ workbooks }) => workbooks)).toEqual([
+      1,
+    ]);
+    const other = await check({
+      only: ["26"],
+      charts: { "26": [{ slide: 1, file: SALES, inTheirs: true }] },
+      world: { later: [theirs("EXCEL", 78)] },
+    });
+    expect(other.code).toBe(1);
+    expect(other.text).toContain("can't show to be its own");
+    expect(other.world.processes).toMatchObject([{ id: 78, workbooks: 1 }]);
+  },
+  SECONDS,
+);
+
+withShell.concurrent(
+  "a deck that the program didn't ask for stays open",
+  async () => {
+    const ran = await check({
+      only: ["07"],
+      decks: { "07": { opensOther: true } },
+    });
+    expect(ran.code).toBe(1);
+    expect(faultsOf(ran, "07").join()).toContain("opened another file");
+    expect(
+      ran.world.processes.flatMap(({ decks }) =>
+        decks.map((deck) => deck.path),
+      ),
+    ).toEqual([expect.stringMatching(/07-smartart-copied\.pptx \(1\)\.pptx$/)]);
+  },
+  SECONDS,
+);
+
+withShell.concurrent(
+  "an Excel that holds somebody's workbook or doesn't answer stays, also after a hang",
+  async () => {
+    const hang = await check({
+      only: ["06", "07"],
+      decks: { "07": { hangs: true, othersWorkbook: true } },
+      patience: 30,
+    });
+    expect(hang.code).toBe(1);
+    expect(hang.text).toMatch(/left open: EXCEL .*1 workbooks are still open/);
+    expect(hang.world.processes.map(({ workbooks }) => workbooks)).toEqual([1]);
+    const silent = await check({ only: ["06"], world: { excelSilent: true } });
+    expect(silent.code).toBe(1);
+    expect(silent.text).toContain("didn't say which workbooks are open");
+    expect(silent.world.processes.map(({ name }) => name)).toEqual(["EXCEL"]);
+  },
+  SECONDS,
+);
+
+withShell.concurrent(
+  "a PowerPoint that doesn't say what is open in it isn't stopped",
+  async () => {
+    const ran = await check({
+      only: ["07"],
+      world: { powerpointStays: true, powerpointHidden: true },
+    });
+    expect(ran.code).toBe(1);
+    expect(ran.text).toContain("didn't say which decks are open");
+    expect(ran.world.events.join()).not.toMatch(/POWERPNT \d+ stopped/);
+  },
+  SECONDS,
+);
+
+withShell.concurrent(
+  "a PowerPoint that ends just after a deck came up hasn't opened it",
+  async () => {
+    const ran = await check({
+      only: ["07", "08"],
+      decks: { "07": { crashes: true } },
+    });
+    expect(ran.code).toBe(1);
+    expect(faultsOf(ran, "07").join()).toContain("was gone again");
+    expect(faultsOf(ran, "08")).toEqual([]);
+  },
+  SECONDS,
+);
+
+withShell.concurrent(
+  "a dialog that can't be read leaves no PowerPoint behind",
+  async () => {
+    const ran = await check({
+      only: ["07"],
+      decks: { "07": { dialog: ["A font is missing."] } },
+      world: { wordsFail: true },
+    });
+    expect(ran.code).toBe(1);
+    expect(faultsOf(ran, "07").join()).toContain("The window gave no words.");
+    expect(ran.world.processes).toEqual([]);
+  },
+  SECONDS,
+);
+
+withShell.concurrent(
+  "a job that breaks off in its own clean-up leaves nothing behind",
+  async () => {
+    const ran = await check({
+      only: ["06", "07", "08"],
+      decks: { "07": { listFails: true } },
+    });
+    expect(ran.code).toBe(1);
+    expect(ran.text).toContain("Windows gave no list of its processes");
+    expect(faultsOf(ran, "08")).toEqual([]);
+    expect(ran.world.processes).toEqual([]);
+  },
+  SECONDS,
+);
+
+withShell.concurrent(
+  "a deck that can't be read is a fault, and the others are checked",
+  async () => {
+    const ran = await check({
+      only: ["07", "08"],
+      decks: { "07": DAMAGED },
+      before: (_, folder) => {
+        fs.writeFileSync(path.join(folder, "07-smartart-copied.pptx"), "no");
+      },
+    });
+    expect(ran.code).toBe(1);
+    expect(faultsOf(ran, "07").join()).toContain("its file can't be read");
+    expect(faultsOf(ran, "08")).toEqual([]);
+  },
+  SECONDS,
+);
+
+test("a stand-in without its Windows never gets the real one", async () => {
+  const ran = await check({
+    only: ["07"],
+    before: (_, __, standIn) => {
+      fs.rmSync(path.join(standIn, "windows.ps1"));
+    },
+  });
+  expect(ran.code).toBe(2);
+  expect(ran.text).toContain("The stand-in has no windows.ps1");
+});

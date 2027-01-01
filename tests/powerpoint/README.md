@@ -13,12 +13,13 @@ Numbers behind the two folders name a part of the decks: `bun tests/powerpoint/c
 
 - **It opens each deck twice,** as a copy in a folder of its own. The first time a program opens it, with the repair and the macros switched off, and saves a picture of each slide. The second time it opens as a double-click does, and the words of each dialog go into the answer.
 - **It compares three things for each chart:** the numbers in the file, what PowerPoint shows after "Edit Data", and the cells of the workbook. A chart that comes back without any series is asked again after 2 seconds, and the answer says so.
-- **It damages a deck itself,** and opens that first. When PowerPoint doesn't refuse it, or no dialog is seen, the whole run is a fault.
+- **It knows how many charts each deck has,** from `expectedIn` in `list.ts`. A lost chart or a lost workbook is a fault.
+- **It damages a deck itself,** and opens that first. When PowerPoint doesn't refuse it, or no dialog is seen, the whole run is a fault. Read in the answer what PowerPoint said about it: words that have nothing to do with a damaged file, such as a question to sign in, show nothing about the other decks.
 - **It ends with 0** when nothing is wrong, **with 1** for a fault and for anything that it couldn't check, and **with 2** when it didn't start, such as when a deck is missing, RESULTS has files in it, or PowerPoint or Excel is open.
-- **It closes only what it started.** It knows its PowerPoint and the Excel behind the charts by ID and start time. Anything else stays open, and so does a double-clicked deck that was changed. What it had to leave is a fault with its name, and the copies stay then too.
+- **It closes only what it started.** It knows its PowerPoint and the Excel behind the charts by ID and start time. Anything else stays open. So does a deck or a workbook that changed, whoever changed it, and an Excel or a PowerPoint that doesn't say that it is empty. What it had to leave is a fault with its name, and the copies stay then too. Look at those windows before you close them.
 - **`report.json` in RESULTS** has all of it, with the SHA-256 of each deck.
 
-Deck 18 isn't double-clicked where PowerPoint runs every macro without a question, and that is a fault. PowerPoint lists the copies under its recent files afterwards.
+Deck 18 has macros. It is double-clicked only where every setting and policy of Office 16.0 says "Disable all macros", with or without a notification, and where the folder for temporary files isn't a trusted location. Without a setting, Office does the first of the two. Anywhere else the double-click counts as not checked, which is a fault. Don't click "Enable Content" meanwhile. PowerPoint lists the copies under its recent files afterwards.
 
 `tests/powerpoint.test.ts` runs the program with `stand-in/windows.ps1` in the place of `windows.ps1`, so without Windows, PowerPoint and Excel. It shows what the program does with an answer, and nothing about the decks. When PowerPoint does something new, teach it to the stand-in first.
 

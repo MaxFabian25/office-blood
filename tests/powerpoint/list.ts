@@ -181,3 +181,20 @@ export const nameOf = (row: Row, i: number) =>
   `${String(i + 1).padStart(2, "0")}-${row.name}${row.from.endsWith("m") ? ".pptm" : ".pptx"}`;
 
 export const NAMES: ReadonlyArray<string> = ROWS.map(nameOf);
+
+/** The charts of a deck, and how many of them have their workbook outside of it. */
+export interface Expected {
+  readonly charts: number;
+  readonly outside: number;
+}
+const CHARTS: Readonly<Record<string, Expected>> = {
+  "01": { charts: 3, outside: 0 },
+  "06": { charts: 5, outside: 0 },
+  "15": { charts: 6, outside: 2 },
+  "25": { charts: 8, outside: 0 },
+  "26": { charts: 5, outside: 0 },
+  "27": { charts: 2, outside: 0 },
+};
+/** What has to be in a deck, so that a lost chart or a lost workbook is noticed. Every other deck has no chart. */
+export const expectedIn = (name: string): Expected =>
+  CHARTS[name.slice(0, 2)] ?? { charts: 0, outside: 0 };

@@ -34,9 +34,10 @@ function New-Fake([hashtable] $values, [hashtable] $gets, [hashtable] $calls) {
   $fake
 }
 
-function Get-Programs { foreach ($one in @($World.processes)) { [pscustomobject]@{ name = $one.name; id = $one.id; started = $one.started; command = $one.command } } }
+$global:ListFails = 0
+function Get-Programs { if ($ListFails -gt 0) { $global:ListFails--; throw 'Windows gave no list of its processes.' }; foreach ($one in @($World.processes)) { [pscustomobject]@{ name = $one.name; id = $one.id; started = $one.started; command = $one.command } } }
 function Get-Windows([int] $id) { foreach ($one in @((Get-One $id).windows)) { if ($one) { $one } } }
-function Get-Words($window) { $window.words }
+function Get-Words($window) { if ($scenario.wordsFail) { throw 'The window gave no words.' }; $window.words }
 function Get-ProcessOf($handle) { [int]$handle }
 function Close-Window($window) {
   $owner = $World.processes | Where-Object { @($_.windows | ForEach-Object { $_.handle }) -contains $window.handle }
@@ -45,11 +46,20 @@ function Close-Window($window) {
   Add-Event "window '$($window.title)' of $($owner.id) closed"
 }
 function Stop-Program([int] $id) { Remove-One $id 'stopped' }
-function Test-MacrosRun { [bool]$scenario.macrosRun }
+# HERE in the path of a trusted folder is the folder of this run, whose name no test knows before.
+function Get-MacroSettings {
+  $macros = $scenario.macros
+  if ($macros.unreadable) { throw 'No access.' }
+  [pscustomobject]@{
+    warnings = @($macros.warnings | Where-Object { $null -ne $_ })
+    trusted = @($macros.trusted | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ path = $_.path.Replace('HERE', $dir); below = $_.below } })
+  }
+}
 function Get-Clock { $Now }
 function Wait-Seconds([double] $seconds) {
   $global:Now += $seconds
   foreach ($one in @($World.processes)) {
+    if ($one.crashesAt -and $Now -ge $one.crashesAt) { Remove-One $one.id 'crashed'; continue }
     if ($one.name -eq 'POWERPNT' -and -not $one.theirs -and -not $scenario.powerpointStays -and @($one.windows).Count -eq 0 -and @($one.decks).Count -eq 0) { Remove-One $one.id 'ended' }
   }
 }
@@ -61,7 +71,7 @@ function New-PowerPoint {
   if ($scenario.replaces) { [IO.File]::WriteAllText((Join-Path (Join-Path $dir 'open') $scenario.replaces), 'another deck') }
   New-App $one.id
 }
-function Get-PowerPoint { $one = $World.processes | Where-Object { $_.name -eq 'POWERPNT' } | Select-Object -First 1; if ($one) { New-App $one.id } }
+function Get-PowerPoint { if ($scenario.powerpointHidden) { return }; $one = $World.processes | Where-Object { $_.name -eq 'POWERPNT' } | Select-Object -First 1; if ($one) { New-App $one.id } }
 
 function New-App([int] $id) {
   New-Fake @{ HWND = $id; Version = '16.0'; Build = '1'; AutomationSecurity = 1; DisplayAlerts = 2; ProtectedViewWindows = [pscustomobject]@{ Count = 0 }; Presentations = (New-Decks $id) } @{} @{}
@@ -73,7 +83,10 @@ function New-Decks([int] $id) {
       param($path, $readOnly, $untitled, $window, $repair)
       $plan = Get-Plan $path
       Add-Event "open $(Split-Path -Leaf $path) repair=$repair macros=$($app.AutomationSecurity) alerts=$($app.DisplayAlerts)"
+      # Somebody else's program takes the Excel that already runs, without a window.
+      if ($plan.othersWorkbook) { ($World.processes | Where-Object { $_.command -eq 'behind a chart' }).workbooks++; Save-World }
       if ($plan.hangs) { Start-Sleep -Seconds 600 }
+      if ($plan.opensOther) { $path += ' (1).pptx' }
       if ($plan.ends) { Remove-One $this.id 'ended'; Stop-Com 'The RPC server is unavailable.' 0x800706BA }
       if ($plan.damaged) { Stop-Com 'PowerPoint could not open the file.' 0x80004005 }
       $one = Get-One $this.id
@@ -94,6 +107,8 @@ function New-Deck([int] $id, [string] $path) {
       if (-not $one) { Stop-Com 'The RPC server is unavailable.' 0x800706BA }
       $one.decks = @($one.decks | Where-Object { $_.path -ne $path })
       Add-Event "deck $(Split-Path -Leaf $path) closed in $($one.id)"
+      # Three times is long enough to break the clean-up of the job too.
+      if ((Get-Plan $path).listFails -and $spec.mode -eq 'open') { $global:ListFails = 3 }
     }
   }
 }
@@ -133,16 +148,24 @@ function New-ChartData([int] $id, [string] $path, $plan) {
       $deck = (Get-One $this.id).decks | Where-Object { $_.path -eq $path }
       Add-Event "edit data $(Split-Path -Leaf $path)"
       if ($this.plan.refuses -or -not $deck.window -or $deck.readOnly) { Stop-Com 'Error HRESULT E_FAIL has been returned from a call to a COM component.' 0xB0D7019E }
-      $excel = $World.processes | Where-Object { $_.name -eq 'EXCEL' -and $_.command -eq 'behind a chart' } | Select-Object -First 1
+      $command = if ($this.plan.inTheirs) { 'C:\Office\EXCEL.EXE' } else { 'behind a chart' }
+      $excel = $World.processes | Where-Object { $_.name -eq 'EXCEL' -and $_.command -eq $command } | Select-Object -First 1
       if (-not $excel) { $excel = Add-One 'EXCEL' 'behind a chart' @() }
       $excel.workbooks++
+      if ($this.plan.marks) { $deck.saved = 0 }
       $this.plan | Add-Member -Force active $excel.id
       Save-World
     }
   }
 }
+function New-Excel([int] $id) {
+  New-Fake @{ Hwnd = $id; ProtectedViewWindows = [pscustomobject]@{ Count = 0 } } @{
+    Workbooks = { if ($scenario.excelSilent) { Stop-Com 'The server is busy.' 0x8001010A }; [pscustomobject]@{ Count = (Get-One $this.Hwnd).workbooks } }
+  } @{ Quit = { if (-not $scenario.excelStays) { Remove-One $this.Hwnd 'quit' } } }
+}
+function Get-Excel { $one = $World.processes | Where-Object { $_.name -eq 'EXCEL' -and -not $_.theirs } | Select-Object -First 1; if ($one) { New-Excel $one.id } }
 function New-Workbook($plan) {
-  New-Fake @{ plan = $plan; Application = (New-Fake @{ Hwnd = $plan.active } @{ Workbooks = { [pscustomobject]@{ Count = (Get-One $this.Hwnd).workbooks } } } @{ Quit = { if (-not $scenario.excelStays) { Remove-One $this.Hwnd 'quit' } } }); Worksheets = (New-Fake @{ plan = $plan } @{} @{
+  New-Fake @{ plan = $plan; Saved = -not $plan.bookChanged; Application = (New-Excel $plan.active); Worksheets = (New-Fake @{ plan = $plan } @{} @{
         Item = { param($sheet) New-Fake @{ sheet = $sheet; plan = $this.plan } @{} @{ Range = { param($area) [pscustomobject]@{ Value2 = $this.plan.cells."$($this.sheet)!$area" } } } }
       }) } @{} @{ Close = { param($save) (Get-One $this.plan.active).workbooks--; Save-World } }
 }
@@ -163,6 +186,8 @@ function Start-Deck([string] $path) {
   $one = $World.processes | Where-Object { $_.name -eq 'POWERPNT' } | Select-Object -First 1
   if (-not $one) { $one = Add-One 'POWERPNT' "`"C:\Office\POWERPNT.EXE`" `"$path`" /ou `"`"" @(New-Window 'PPTFrameClass' 'PowerPoint' @() $false) }
   if ($plan.dialog) { $one.windows = @($one.windows) + (New-Window 'NUIDialog' 'Microsoft PowerPoint' @($plan.dialog) $true) }
+  # A second after the deck came up.
+  if ($plan.crashes) { $one | Add-Member -Force crashesAt ($Now + 1.5) }
   if (-not $plan.damaged) { $one.decks = @($one.decks) + $open }
   Save-World
 }
