@@ -1,0 +1,14 @@
+# The decks that PowerPoint opens before a release
+
+Only PowerPoint itself can say whether it opens a deck of `pptx-blood` without a repair. `decks.ts` makes 27 decks for that, and a list of what each one should show. Nothing in CI runs it. On 1 January 2027, PowerPoint for Windows 16.0.20625 opened nine of them without a repair: 01, 06, 12, 13, 20, 24, 25, 26 and 27.
+
+1. `bun run build && bun run files`, and then `bun tests/powerpoint/decks.ts FOLDER` with a new folder. It also writes the list, as `README.md` in that folder.
+2. Copy the folder to a computer with PowerPoint, and open each deck. PowerPoint should offer no repair, and show what the list says. Leave the macros of deck 18 switched off.
+3. Open "Edit Data" of the charts in decks 06, 25, 26 and 27, and compare the numbers of the workbook with the chart.
+
+## What to know
+
+- **The three old charts of deck 01 don't open their data.** They fail with `0xB0D7019E`, and so do those of Microsoft's own template that the deck comes from.
+- **Two charts of deck 15 have their workbook outside of the deck,** so "Edit Data" can't open it.
+- **For a program that drives PowerPoint:** "Edit Data" needs a deck that can be written, and fails with that same number otherwise. Reading the series of a chart before "Edit Data" can end PowerPoint, also with Microsoft's own template.
+- **The first chart of deck 26 came back without its series once in 16 openings by a program.** The cause isn't known.

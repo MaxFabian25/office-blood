@@ -1,0 +1,86 @@
+/// Makes decks for somebody to look at in PowerPoint: `checks gallery WHAT FROM TO PNG`. `tests/powerpoint/decks.ts` says which.
+namespace checks.gallery
+
+const DRAWING: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"300\" viewBox=\"0 0 400 300\"><rect width=\"400\" height=\"300\" fill=\"#fde68a\"/><circle cx=\"200\" cy=\"150\" r=\"110\" fill=\"#2563eb\"/><path d=\"M130 150 L185 205 L275 105\" stroke=\"white\" stroke-width=\"26\" fill=\"none\"/></svg>"
+
+fn plain(text: str) -> pptx_blood.Text { pptx_blood.Text.plain(text) }
+
+/// A new slide in the layout at `at`, with a text in each place for one.
+fn new_slide(mut d: pptx_blood.Deck, at: u64, title: str, body: str) -> pptx_blood.SlideId fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let layout = d.layouts()[at].clone()
+    let new = pptx_blood.NewSlide { layout: layout.id, notes: .Some(plain("Notes of the new slide \"$title\".\nThey have two paragraphs.")), transition: .Some(.Fade) }
+    for p in layout.places {
+        match p.kind {
+            .Title => new.fills.push((p.id, plain(title))),
+            .Subtitle | .Body | .Any => new.fills.push((p.id, plain(body))),
+            .SlideNumber => new.fills.push((p.id, pptx_blood.Text { paragraphs: [pptx_blood.Paragraph { pieces: [.SlideNumber { look: pptx_blood.Look {} }] }] })),
+            _ => {},
+        }
+    }
+    d.add_slide(new)?
+}
+
+/// Another picture in every frame of a slide.
+fn show_everywhere(mut d: pptx_blood.Deck, bytes: Vec<u8>) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let picture = d.add_picture(bytes)?
+    for slide in d.slides() { for shape in d.read(slide)?.shapes { if shape.holds is .Picture(_) { d.set_picture(shape.id, picture)? } } }
+}
+
+fn first_text(d: pptx_blood.Deck, slide: pptx_blood.SlideId) -> Option<pptx_blood.ShapeId> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    for shape in d.read(slide)?.shapes { if shape.holds is .Text(_) { return .Some(shape.id) } }
+    .None
+}
+
+fn change(what: str, move file: Vec<u8>, png: Vec<u8>) -> Vec<u8> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let d = pptx_blood.Deck.open(move file, pptx_blood.Limits {})?
+    let slides = d.slides()
+    let last = slides.len() - 1
+    match what {
+        "template" => { let a = new_slide(mut d, 1, "Added by pptx-blood", "First point\nSecond point\nThird point")?; d.move_slide(a, 1)?; let _ = new_slide(mut d, 0, "And one at the end", "A subtitle or a text")? },
+        "layouts" => { for s in slides { d.delete_slide(s)? }; for i in 0..d.layouts().len() { let _ = new_slide(mut d, i, "Layout ${i + 1}: ${d.layouts()[i].name}", "A text in this place\nand its second line")? } },
+        "delete" => d.delete_slide(slides[2])?,
+        "copy" => for s in slides { if d.read(s)?.notes.is_some() { let new = d.copy_slide(s)?; d.set_notes(new, plain("Notes of the copy only."))?; if first_text(d, new)? is .Some(shape) { d.set_text(shape, "This is the copy")? }; break } },
+        "move" => d.move_slide(slides[last], 1)?,
+        "copy-delete" => for s in slides { let _ = d.copy_slide(s)?; d.delete_slide(s)? },
+        "copy-all" => for s in slides { let _ = d.copy_slide(s)? },
+        "svg" => show_everywhere(mut d, std.bytes.of_str(DRAWING))?,
+        "png" => show_everywhere(mut d, png)?,
+        "notes" => for i in 0..slides.len() { d.set_notes(slides[i], plain("Notes for slide ${i + 1}.\nWith a second paragraph."))? },
+        "next" => {
+            let kinds: Vec<pptx_blood.Transition> = [.Morph, .Fade, .Push, .Wipe, .Cut]
+            while d.slides().len() < 6 { let _ = d.copy_slide(d.slides()[0])? }
+            let all = d.slides()
+            for i in 1..all.len() { d.set_transition(all[i], .Some(kinds[(i - 1) % 5]))?; d.set_notes(all[i], plain("This slide comes with ${kinds[(i - 1) % 5]}."))? }
+        },
+        "looks" => {
+            let shape = first_text(d, slides[0])? ?? return []
+            let look = pptx_blood.Look { bold: .Some(true), size: pptx_blood.FontSize.points(28.0), color: .Some(.Rgb { red: 200, green: 30, blue: 60 }) }
+            let link = pptx_blood.Look { link: .Some(.Web("https://example.com/?a=1&b=2")) }
+            let jump = pptx_blood.Look { italic: .Some(true), link: .Some(.Slide(slides[last])) }
+            d.set_paragraphs(shape, pptx_blood.Text { paragraphs: [
+                pptx_blood.Paragraph { pieces: [.Run { text: "Bold, red, 28 points", look }, .Break, .Run { text: "after a line break in Georgia", look: pptx_blood.Look { font: .Some("Georgia") } }], align: .Some(.Center), bullet: .Some(.None) },
+                pptx_blood.Paragraph { pieces: [.Run { text: "A bullet with a link to a web page", look: link }], bullet: .Some(.Sign("–")) },
+                pptx_blood.Paragraph { pieces: [.Run { text: "A numbered line on level two that jumps to the last slide", look: jump }], bullet: .Some(.Numbers), level: .Two },
+                pptx_blood.Paragraph { pieces: [.Run { text: "The colour of the theme, and the slide number: ", look: pptx_blood.Look { color: .Some(.Theme(.Accent2)) } }, .SlideNumber { look: pptx_blood.Look {} }], align: .Some(.Right) },
+            ] })?
+        },
+        "cells" => for s in slides { for shape in d.read(s)?.shapes {
+            let .Table(rows) = shape.holds else { continue }
+            for i in 0..rows.len() { for j in 0..rows[i].len() { let _ = try { d.set_cell(shape.id, i.to_u32(), j.to_u32(), "Row ${i + 1}\ncolumn ${j + 1}")?; true } catch { pptx_blood.FileRefusal { .. } => false, pptx_blood.ChangeRefusal { .. } => false } } }
+        } },
+        "words" => for s in slides { if first_text(d, s)? is .Some(shape) { d.set_text(shape, "New words & <signs>\nin two lines")? } },
+        "first" => d.delete_slide(slides[0])?,
+        "add" => { let _ = new_slide(mut d, 1, "Added by pptx-blood", "First point\nSecond point")? },
+        _ => {},
+    }
+    d.finish(.Presentation)?.file.clone()
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let (file, png) = (std.sys.Fs.read(args[1])?, std.sys.Fs.read(args[3])?)
+    let (out, refused): (Vec<u8>, str) = ([], "")
+    try { out = change(args[0], move file, png)? } catch { pptx_blood.FileRefusal { message, .. } => refused = message, pptx_blood.ChangeRefusal { message, .. } => refused = message }
+    if refused.len() > 0 { std.sys.Stdio.eprintln(refused); return 1 }
+    checks.pptx.save(args[2], out)?
+    0
+}
