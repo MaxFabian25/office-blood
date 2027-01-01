@@ -164,10 +164,14 @@ class Run {
    * Writes each window that asks somebody something into a row, and ends the run. Every list of windows comes here first, so that none is lost
    * when the list was only asked for something else. Once the damaged deck is clicked, its own offer is given back and nothing ends.
    */
-  async #account(row: Row, look: Look): Promise<string | undefined> {
+  async #account(
+    row: Row,
+    look: Look,
+    beforeClick = false,
+  ): Promise<string | undefined> {
     let offer: string | undefined;
     let isAsked = false;
-    const isOver = this.#damaged !== undefined && row.isClicked;
+    const isOver = !beforeClick && this.#damaged !== undefined && row.isClicked;
     for (const window of look.windows) {
       if (window.kind === "other" || this.#reported.has(keyOf(window)))
         continue;
@@ -179,6 +183,7 @@ class Run {
       const text = this.#describe(window, look, words);
       if (
         isOffer &&
+        !beforeClick &&
         this.#damaged !== undefined &&
         window.process === this.#office?.id &&
         plain(words).includes(this.#damaged)
@@ -326,6 +331,8 @@ class Run {
           ...during.faults,
         );
         row.unchecked.push(...during.unchecked);
+        if (answer?.why === "windows" && answer.look !== null)
+          await this.#account(this.#last, answer.look, true);
         if (isOver) return true;
         throw cause;
       }
@@ -351,6 +358,7 @@ class Run {
         return false;
       }
       if (why === "running" || look === null) throw new Running();
+      await this.#account(this.#last, look, true);
       const open = look.windows.filter(({ kind }) => kind !== "other");
       // What PowerPoint shows while a deck opens can stay for some seconds.
       if (
