@@ -1,0 +1,758 @@
+/// Takes slides out of another deck, with what they lead to.
+namespace pptx_blood
+
+/// How a slide from another deck looks in this one.
+@derive(Copy, Eq, Show)
+pub enum TakenLook {
+    /// As it did there. Its slide master comes along with the theme and all layouts, unless this deck has the same one already. PowerPoint
+    /// calls this "Keep Source Formatting".
+    Source
+    /// As the slides here do. It gets the layout of this deck that fits, and where none does, its own one joins the slide master here.
+    /// PowerPoint calls this "Use Destination Theme".
+    Destination
+}
+
+/// What didn't come along with a slide, or had to change. A later version can have more, which a `match` takes that leaves some out and ends
+/// with `_`.
+@derive(Copy, Eq, Show)
+pub enum LeftKind {
+    /// What people said about the slide. `name` is empty.
+    Comments
+    /// A link to a slide that stayed behind. `name` has the number of that slide. The words or the shape are still there.
+    Link
+    /// A custom show that the slide was in, or a link to one. `name` is that of the show, or what the link says.
+    CustomShow
+    /// A link that runs a macro. `name` is that of the macro.
+    Macro
+    /// The section that the slide was in. Here it joins the last one.
+    Section
+    /// A font that only the other deck brings along in its file. `name` is that of the font.
+    Font
+    /// A style for tables that leads to a picture. `name` is its ID.
+    TableStyle
+    /// The letters in the charts and the SmartArt of the slide keep their size, although the slide was made larger or smaller. `name` is empty.
+    LetterSize
+}
+
+/// One thing that didn't come along. `slide` is the number that PowerPoint shows in the other deck, and `.None` when it is about the layouts or
+/// about all slides.
+@derive(Eq, Show)
+pub struct LeftOut { pub slide: Option<u32>, pub kind: LeftKind, pub name: str }
+
+/// The new slides in the order of the call, and what didn't come along.
+@derive(Eq, Show)
+pub struct Taken { pub slides: Vec<SlideId>, pub left_out: Vec<LeftOut> }
+
+/// Takes slides out of another deck and puts them behind the last one, in the order of `slides`. `Deck.move_slide` puts them elsewhere. The
+/// other deck stays as it is, with the changes that were made to it so far.
+///
+/// Notes, charts with their workbooks, SmartArt, tags, pictures, sounds and videos come along, and a picture that is here already is used
+/// again. Links between the slides of one call lead to the new ones. Take them all in one call for that. Slides of another size are made to fit
+/// and stand in the middle. `Taken.left_out` names everything that didn't come.
+///
+/// ```blood
+/// /// All slides of a second deck behind those of the first, as they looked there.
+/// fn join(mut deck: pptx_blood.Deck, other: pptx_blood.Deck) -> Vec<pptx_blood.LeftOut> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     deck.take_slides(other, other.slides(), .Source)?.left_out.clone()
+/// }
+/// ```
+pub fn Deck.take_slides(mut d: Deck, from: Deck, slides: Vec<SlideId>, look: TakenLook) -> Taken fails { FileRefusal, ChangeRefusal } {
+    let before = begin(mut d)
+    try { take_all(mut d, from, slides, look)? } catch {
+        FileRefusal { code, part, at, message } => { take_back(mut d, before); fail FileRefusal { code, part, at, message } },
+        ChangeRefusal { code, slide, shape, message } => { take_back(mut d, before); fail ChangeRefusal { code, slide, shape, message } },
+    }
+}
+
+/// What one call knows so far. Parts of the other deck are named by their places in its list, and so are those of this one.
+priv struct Taking {
+    look: TakenLook
+    fit: Option<Scale>
+    /// For each slide of the call: its part there, its number there, and its part, its number and its `creationId` here.
+    slides: Vec<Coming>
+    /// The first place in `slides` of each slide there.
+    first: Map<u32, u64>
+    /// The parts here for what many slides share: layouts, masters, pictures and the like.
+    shared: Map<u32, u32>
+    /// The same and the slides, by their names.
+    names: std.BTreeMap<opc.PartName, opc.PartName>
+    left: Vec<LeftOut>
+    /// What `left` has, so that nothing is in it twice.
+    said: std.BTreeMap<str, bool>
+    /// The IDs of the styles that the tables name.
+    styles: std.BTreeMap<str, bool>
+    media: MediaHere
+    /// The IDs that masters and layouts have, and where the next one starts. They share one row of numbers.
+    ids: std.BTreeMap<u64, bool>
+    next_id: u64
+    /// The new masters, each with its ID.
+    masters: Vec<(u32, u64)>
+    /// The master here that takes layouts in, those that fit it, and the new ones with their IDs.
+    home: Option<u32>
+    offers: Vec<u32>
+    joined: Vec<(u32, u64)>
+    /// All new layouts.
+    layouts: Vec<u32>
+    notes: Option<u32>
+    /// The relation of a new master for notes.
+    notes_id: Option<str>
+    zooms: Vec<(u32, Shown)>
+}
+
+priv struct Coming { source: u32, was: u32, part: u32, number: u32, mark: u64 }
+
+/// The pictures, sounds and videos of this deck, by their length and a checksum. Only those of a length that somebody asked for are read.
+priv struct MediaHere { by_size: std.BTreeMap<u64, Vec<u32>>, known: std.BTreeMap<(u64, u64), u32>, is_listed: bool }
+
+/// The size of the slides there and here.
+@derive(Copy)
+priv struct Scale { width: f64, height: f64, new_width: f64, new_height: f64 }
+
+priv fn Scale.factor(s: Scale) -> f64 { std.num.min(s.new_width / s.width, s.new_height / s.height) }
+
+priv fn take_all(mut d: Deck, from: Deck, slides: Vec<SlideId>, look: TakenLook) -> Taken fails { FileRefusal, ChangeRefusal } {
+    let places: Vec<u64> = []
+    for s in slides { places.push(position_of(from, s)?) }
+    check_unsigned(d)?
+    if from.is_strict != d.is_strict { fail refuse_change(.OtherForm, .None, "", "One of the two decks has the strict form of the standard and the other one doesn't, so a slide can't go from one into the other. PowerPoint can save both in the same form.") }
+    if slides.is_empty() { return Taken { slides: [], left_out: [] } }
+    let b = new_budget(d.limits)
+    read_ways(mut d)?
+    let there = theirs(try xml_of(from, b, from.main))?
+    theirs(try settle(from, b))?
+    let t = begin_taking(d, b, there, look)?
+    add_empty_slides(mut d, from, b, places, mut t)?
+    for i in 0..t.slides.len() { take_one(mut d, from, b, i, mut t)? }
+    name_what_stays(d, from, b, there, mut t)?
+    // From here on, parts change that were there before. All of them do so together.
+    let more: Vec<Changed> = []
+    if join_layouts(mut d, b, t)? is .Some(changed) { more.push(move changed) }
+    let styles = take_styles(mut d, from, b, mut t)?
+    if styles is .Some(changed) { more.push(move changed) }
+    let made = enter_all(mut d, b, [(x.part, .Some(x.number)) for x in t.slides], if d.slides.is_empty() { .None } else { .Some(d.slides.len() - 1) }, t.notes_id.clone(), t.masters, t.layouts, move more)?
+    if d.knows_zooms { for zoom in t.zooms { d.zooms.push(zoom) } }
+    Taken { slides: made, left_out: t.left.clone() }
+}
+
+/// A refusal of the other deck says so, because both can have a part with the same name.
+priv fn theirs<T>(move result: Result<T, FileRefusal>) -> T fails { FileRefusal } {
+    match move result { .Ok(value) => value, .Err(r) => fail refuse_file(r.code, r.part, r.at, "In the deck that the slides come from: ${r.message}") }
+}
+
+priv fn begin_taking(d: Deck, b: Budget, there: PartXml, look: TakenLook) -> Taking fails { FileRefusal } {
+    let k = d.known
+    let main = xml_of(d, b, d.main)?
+    let (old, new) = (slide_size(there, there.known), slide_size(main, k))
+    let t = Taking {
+        look, fit: if old == new { .None } else { .Some(Scale { width: old.0, height: old.1, new_width: new.0, new_height: new.1 }) },
+        slides: [], first: Map.new<u32, u64>(), shared: Map.new<u32, u32>(), names: std.BTreeMap.new<opc.PartName, opc.PartName>(), left: [], said: std.BTreeMap.new<str, bool>(), styles: std.BTreeMap.new<str, bool>(),
+        media: MediaHere { by_size: std.BTreeMap.new<u64, Vec<u32>>(), known: std.BTreeMap.new<(u64, u64), u32>(), is_listed: false }, ids: std.BTreeMap.new<u64, bool>(), next_id: 2147483648, masters: [],
+        home: .None, offers: [], joined: [], layouts: [], notes: .None, notes_id: .None, zooms: [],
+    }
+    let relations = relations_of(d, d.main)?
+    let all = main.inside(main.root())
+    while all.next() is .Some(e) { if main.is(e, k.p, "sldMasterId") && number(plain(main, e, "id")) is .Some(n) { t.ids.insert(n, true) } }
+    let parts: Vec<u32> = []
+    for id in masters_in(main, k) { if relations.by_id(id) is .Some(r) && r.target is .Part(name) && find_part(d, name) is .Some(part) && !parts.contains(part) { if !b.walk(1 + parts.len()) { break }; parts.push(part) } }
+    for part in parts {
+        let master = xml_of(d, b, name_of(d, part))?
+        let inside = master.inside(master.root())
+        while inside.next() is .Some(e) { if master.is(e, k.p, "sldLayoutId") && number(plain(master, e, "id")) is .Some(n) { t.ids.insert(n, true) } }
+    }
+    settle(d, b)?
+    for id in t.ids.keys_cloned() { if id >= t.next_id && id < 0xffffffff { t.next_id = id + 1 } }
+    if look is .Destination {
+        // The slides come behind the last one, so they get the master of that one.
+        let last: Option<u32> = if d.slides.is_empty() { .None } else { part_for(d, relations_of(d, name_of(d, d.slides[d.slides.len() - 1].part))?, "slideLayout") }
+        let beside: Option<u32> = if last is .Some(layout) { part_for(d, relations_of(d, name_of(d, layout))?, "slideMaster") } else { .None }
+        t.home = if beside.is_some() { beside } else if parts.is_empty() { .None } else { .Some(parts[0]) }
+        let .Some(home) = t.home else { fail refuse_file(.MissingPart, d.main.text(), 0, "This deck has no slide master whose look the slides could get.") }
+        for l in d.layouts { if part_for(d, relations_of(d, name_of(d, l.layout.id.part))?, "slideMaster") == .Some(home) { t.offers.push(l.layout.id.part) } }
+    }
+    t
+}
+
+/// The width and the height of the slides. PowerPoint takes 4 to 3 where the file says nothing.
+priv fn slide_size(t: PartXml, k: Known) -> (f64, f64) {
+    let usual: (f64, f64) = (9144000.0, 6858000.0)
+    let .Some(size) = t.child(t.root(), k.p, "sldSz") else { return usual }
+    let (width, height) = (number(plain(t, size, "cx")) ?? 0, number(plain(t, size, "cy")) ?? 0)
+    if width == 0 || height == 0 || width > 0x7fffffff || height > 0x7fffffff { usual } else { (width.to_f64(), height.to_f64()) }
+}
+
+/// A number for a new master or layout. PowerPoint takes those from 2147483648 on.
+priv fn new_id(mut t: Taking) -> u64 {
+    if t.next_id > 0xffffffff || t.ids.contains(t.next_id) {
+        t.next_id = 2147483648
+        while t.ids.contains(t.next_id) { t.next_id += 1 }
+    }
+    let id = t.next_id
+    t.ids.insert(id, true)
+    t.next_id = id + 1
+    id
+}
+
+/// The slides get their parts and numbers first, because links and zooms on one can lead to any other.
+priv fn add_empty_slides(mut d: Deck, from: Deck, b: Budget, places: Vec<u64>, mut t: Taking) fails { FileRefusal } {
+    let main = xml_of(d, b, d.main)?
+    let numbers = [s.number.to_u64() for s in d.slides]
+    for m in members_in(main, d.known) { numbers.push(m.1) }
+    settle(d, b)?
+    for at in places {
+        let source = from.slides[at].part
+        let name = name_of(from, source)
+        let part = add_part(mut d, name.text(), "${TYPES}presentationml.slide+xml", b"")?
+        if !b.walk(numbers.len()) { settle(d, b)? }
+        let number = free_number(numbers)
+        numbers.push(number.to_u64())
+        if !t.first.contains(source) { t.first.insert(source, t.slides.len()); t.names.insert(name, name_of(d, part)) }
+        t.slides.push(Coming { source, was: at.to_u32() + 1, part, number, mark: std.hash.xxh64(name_of(d, part).text(), d.made) % 0xfffffffe + 1 })
+    }
+}
+
+/// Says once that something didn't come.
+priv fn leave(b: Budget, mut t: Taking, slide: Option<u32>, kind: LeftKind, name: str) {
+    let key = "${slide ?? 0} $kind $name"
+    if !b.look(1) || !b.write(key.len()) || t.said.contains(key) { return }
+    t.said.insert(key, true)
+    t.left.push(LeftOut { slide, kind, name: name.clone() })
+}
+
+// ---- One slide
+
+priv fn take_one(mut d: Deck, from: Deck, b: Budget, i: u64, mut t: Taking) fails { FileRefusal, ChangeRefusal } {
+    let (source, part, was) = (t.slides[i].source, t.slides[i].part, t.slides[i].was)
+    let name = name_of(from, source)
+    let relations = theirs(try relations_of(from, name))?
+    let .Some(layout) = part_for(from, relations, "slideLayout") else { fail refuse_file(.MissingPart, name.text(), 0, "Slide $was of the other deck has no layout, so nobody can say how it looks.") }
+    let edited = edit_part(from, b, source, .Some(i), mut t)?
+    if !t.shared.contains(layout) { if t.look is .Source { take_master(mut d, from, b, layout, mut t)? } else { find_layout(mut d, from, b, source, layout, mut t)? } }
+    if t.fit is .Some(fit) && fit.factor() != 1.0 { for r in relations.all() { if r.is("chart") || last_step(r.kind) == "diagramData" { leave(b, mut t, .Some(was), .LetterSize, "") } } }
+    d.made = std.hash.xxh64(edited.xml, d.made)
+    d.parts[part.to_u64()].key = d.made
+    hold(mut d, part, edited.xml.clone())?
+    // A link from the slide or its notes to the slide itself leads to this one, also when the call takes the slide twice.
+    let other = t.names.get_cloned(name)
+    t.names.insert(name.clone(), name_of(d, part))
+    bring(mut d, from, b, [Root { source, part, left: edited.left.clone() }], .Some(i), mut t)?
+    if other is .Some(other) { t.names.insert(name, other) }
+    if is_much(d.limits, size_of_slide(d, part, Map.new<u32, u64>())?) { try_slide(d, part)? }
+}
+
+/// A part that has its bytes here already, and the relations that it doesn't need any more.
+priv struct Root { source: u32, part: u32, left: Vec<str>, is_notes: bool = false }
+
+/// Copies what some parts lead to, and then gives all of them their relations. What slides share is copied once in a call, and each slide gets
+/// the rest for itself.
+priv fn bring(mut d: Deck, from: Deck, b: Budget, roots: Vec<Root>, slide: Option<u64>, mut t: Taking) fails { FileRefusal, ChangeRefusal } {
+    let all: Vec<Root> = [Root { source: r.source, part: r.part, left: r.left.clone() } for r in roots]
+    // Names that hold for this slide alone.
+    let own: Vec<opc.PartName> = []
+    let (own_slide, was): (Option<u32>, Option<u32>) = if slide is .Some(i) { (.Some(t.slides[i].part), .Some(t.slides[i].was)) } else { (.None, .None) }
+    let at: u64 = 0
+    while at < all.len() {
+        let source = all[at].source
+        let name = name_of(from, source)
+        let more: Vec<str> = []
+        for r in theirs(try relations_of(from, name))?.all() {
+            if !b.walk(1 + all[at].left.len()) { settle(d, b)? }
+            if all[at].left.contains(r.id) { continue }
+            let .Part(to) = r.target else { continue }
+            if t.names.contains(to) { continue }
+            let found = find_part(from, to)
+            if is_list(to) || found.is_none() { more.push(r.id.clone()); continue }
+            let .Some(part) = found else { continue }
+            if is_slide(from, part) { more.push(r.id.clone()); continue }
+            if is_kind(from, part, "notesMaster") {
+                if t.notes.is_none() { let (master, id) = notes_master(mut d)?; t.notes = .Some(master); t.notes_id = id }
+                share(mut d, from, mut t, part, t.notes ?? 0)
+                continue
+            }
+            if Option.Some(part) == find_part(from, from.main) || is_kind(from, part, "slideLayout") || is_kind(from, part, "slideMaster") {
+                fail refuse_change(.UsedElsewhere, .None, "", "${if was is .Some(n) { "Slide $n of the other deck" } else { "A layout of the other deck" }} leads to ${opc.short(to.text())} in a way that this version doesn't know, so it can't come along.")
+            }
+            let kind = from.change.content_type(to) ?? ""
+            if is_media(kind) && theirs(try relations_of(from, to))?.all().len == 0 { let new = take_media(mut d, from, b, part, mut t)?; share(mut d, from, mut t, part, new); continue }
+            let edited = edit_part(from, b, part, .None, mut t)?
+            let new = if edited.is_same { take_part(mut d, from, b, part)? } else { add_part(mut d, to.text(), kind, edited.xml)? }
+            d.parts[new.to_u64()].role = if from.parts[part.to_u64()].role is .Used | .Shared { .Used } else { .Other }
+            t.names.insert(to.clone(), name_of(d, new))
+            own.push(to.clone())
+            all.push(Root { source: part, part: new, left: edited.left.clone(), is_notes: is_kind(from, part, "notesSlide") })
+        }
+        for id in more { all[at].left.push(id.clone()) }
+        at += 1
+    }
+    for x in all {
+        checked(try d.change.take_relations(from.change, name_of(from, x.source), name_of(d, x.part), t.names, x.left))?
+        d.ways[x.part.to_u64()] = .None
+        // `edit_part` left out the relation to the slide that the notes belong to, because several slides can share them there.
+        if x.is_notes && own_slide is .Some(new) { let _ = relate(mut d, x.part, "slide", new)? }
+    }
+    for name in own { let _ = t.names.remove(name) }
+}
+
+priv fn share(mut d: Deck, from: Deck, mut t: Taking, source: u32, part: u32) { t.shared.insert(source, part); t.names.insert(name_of(from, source), name_of(d, part)) }
+
+priv fn is_slide(d: Deck, part: u32) -> bool { d.parts[part.to_u64()].role is .Slide || is_kind(d, part, "slide") }
+
+/// Whether the type of a part says that it is this kind of part of a deck, such as `slideLayout`.
+priv fn is_kind(d: Deck, part: u32, kind: str) -> bool { (d.change.content_type(d.parts[part.to_u64()].name) ?? "").ends_with("presentationml.$kind+xml") }
+
+/// A part of the other deck as it is now, without its relations. Its bytes are checked, because a damaged part would be a fault of this deck then.
+priv fn take_part(mut d: Deck, from: Deck, b: Budget, part: u32) -> u32 fails { FileRefusal } {
+    let name = name_of(from, part)
+    let kind = from.change.content_type(name) ?? "application/octet-stream"
+    if from.open.lookup(part) is .Some(xml) { if !b.walk(1 + xml.len() / BYTES) { settle(d, b)? }; return add_part(mut d, name.text(), kind, xml)? }
+    let size = theirs(checked_size(from, part))?
+    if !b.walk(1 + size / BYTES) { settle(d, b)? }
+    // A longer one, such as a video, is never held as a whole.
+    if size <= from.limits.package.whole_bytes { let _ = theirs(try checked(try from.change.bytes(name)))? }
+    let new = new_name(mut d, name.text())?
+    checked(try d.change.add_packed(new, kind, theirs(try checked(try from.change.packed(name)))?))?
+    d.made = std.hash.xxh64(new.text(), d.made)
+    note_part(mut d, new)
+}
+
+priv fn checked_size(d: Deck, part: u32) -> Result<u64, FileRefusal> { try size_now(d, part, Map.new<u32, u64>()) }
+
+/// The bytes of a part as it is now.
+priv fn bytes_now(d: Deck, b: Budget, part: u32) -> Vec<u8> fails { FileRefusal } {
+    let size = size_now(d, part, Map.new<u32, u64>())?
+    if !b.walk(1 + size / BYTES) { settle(d, b)? }
+    if d.open.lookup(part) is .Some(xml) { xml.clone() } else { checked(try d.change.bytes(name_of(d, part)))? }
+}
+
+/// A picture, a sound or a video: the part here that has the same bytes, or a new one.
+priv fn take_media(mut d: Deck, from: Deck, b: Budget, part: u32, mut t: Taking) -> u32 fails { FileRefusal } {
+    let size = theirs(checked_size(from, part))?
+    if size > from.limits.package.whole_bytes || size > d.limits.package.whole_bytes { return take_part(mut d, from, b, part)? }
+    if !t.media.is_listed {
+        t.media.is_listed = true
+        for i in 0..d.parts.len() {
+            let .Some(kind) = d.change.content_type(d.parts[i].name) else { continue }
+            if !is_media(kind) { continue }
+            let long = checked(try d.change.size(d.parts[i].name))?
+            let list = t.media.by_size.get_cloned(long) ?? []
+            list.push(i.to_u32())
+            t.media.by_size.insert(long, list)
+        }
+    }
+    for x in t.media.by_size.remove(size) ?? [] {
+        // A damaged one is no reason to refuse the slide, and no picture to share.
+        let there: Result<Vec<u8>, FileRefusal> = try bytes_now(d, b, x)
+        if there is .Ok(bytes) { let key = (size, std.hash.xxh64(bytes, 0)); if !t.media.known.contains(key) { t.media.known.insert(key, x) } }
+    }
+    settle(d, b)?
+    let bytes = theirs(try bytes_now(from, b, part))?
+    let key = (size, std.hash.xxh64(bytes, 0))
+    let kind = from.change.content_type(name_of(from, part)) ?? ""
+    if t.media.known.get_cloned(key) is .Some(there) && kind == (d.change.content_type(name_of(d, there)) ?? "") && std.bytes.eq(bytes_now(d, b, there)?, bytes) { return there }
+    let new = take_part(mut d, from, b, part)?
+    if !t.media.known.contains(key) { t.media.known.insert(key, new) }
+    new
+}
+
+// ---- What changes in the XML of a part
+
+/// The XML of a part as it comes here, and the relations that it doesn't need here. `is_same` says that nothing in it changes, and then `xml` is empty.
+priv struct Edited { xml: Vec<u8>, left: Vec<str>, is_same: bool }
+
+/// Takes away what leads to something that stays behind, and makes the slide fit. `slide` is the place in the call when the part is a slide.
+priv fn edit_part(from: Deck, b: Budget, part: u32, slide: Option<u64>, mut t: Taking) -> Edited fails { FileRefusal, ChangeRefusal } {
+    try { edit_there(from, b, part, slide, mut t)? } catch {
+        FileRefusal { code, part, at, message } => theirs(Result.Err(refuse_file(code, part, at, message)))?,
+        ChangeRefusal { code, slide, shape, message } => fail ChangeRefusal { code, slide, shape, message },
+    }
+}
+
+priv fn edit_there(from: Deck, b: Budget, part: u32, slide: Option<u64>, mut t: Taking) -> Edited fails { FileRefusal, ChangeRefusal } {
+    let k = from.known
+    let name = name_of(from, part)
+    let relations = relations_of(from, name)?
+    let was: Option<u32> = if slide is .Some(i) { .Some(t.slides[i].was) } else { .None }
+    // What each relation leads to that doesn't come.
+    let (stays, is_comment) = (Vec.filled<Option<u32>>(relations.all().len, .None), Vec.filled<bool>(relations.all().len, false))
+    let is_notes = is_kind(from, part, "notesSlide")
+    let has_any = is_notes
+    for i in 0..relations.all().len {
+        let r = relations.all()[i]
+        if last_step(r.kind) == "comments" { is_comment[i] = true; has_any = true; leave(b, mut t, was, .Comments, ""); continue }
+        if r.target is .Part(to) && find_part(from, to) is .Some(target) && is_slide(from, target) && !t.first.contains(target) { stays[i] = .Some(target); has_any = true }
+    }
+    let is_pattern = is_kind(from, part, "slideLayout") || is_kind(from, part, "slideMaster")
+    if !is_xml(name, from.change.content_type(name)) || !has_any && slide.is_none() && !is_pattern && !part_says(from, b, part, b"ppaction://")? {
+        settle(from, b)?
+        return Edited { xml: [], left: [], is_same: true }
+    }
+    let w = work_on(from, b, SlideId { key: 0, part }, was ?? 0)?
+    if slide.is_some() { check_slide(from, name, w.t)? }
+    for i in 0..stays.len() { if stays[i].is_some() || is_comment[i] || is_notes && relations.all()[i].is("slide") { w.loose.push(relations.all()[i].id.clone()) } }
+    let has_comments = is_comment.contains(true)
+    let scale = if t.fit is .Some(fit) && (slide.is_some() || is_pattern) { fit.factor() } else { 1.0 }
+    let end: u64 = 0
+    for e in w.t.inside(w.t.root()).listed() {
+        let (start, to) = w.t.place(e)
+        if start < end { continue }
+        let goes = false
+        if w.t.space(e) == k.a {
+            if scale != 1.0 { fit_letters(mut w, e, scale) }
+            match as_text(w.t.name(e)) {
+                "hlinkClick" | "hlinkHover" | "hlinkMouseOver" => {
+                    if w.t.attribute(e, k.r, "id") is .Some(id) && relations.place(id) is .Some(r) && stays[r] is .Some(target) {
+                        leave(b, mut t, was, .Link, number_of(from, target))
+                        goes = true
+                    }
+                    let action = plain(w.t, e, "action") ?? ""
+                    if action.starts_with("ppaction://customshow") { leave(b, mut t, was, .CustomShow, action); goes = true }
+                    if action.starts_with("ppaction://macro") { leave(b, mut t, was, .Macro, behind(action, "name=")); goes = true }
+                },
+                "tableStyleId" => if b.look(1) { t.styles.insert(w.t.text(e).trim().clone(), true) },
+                _ => {},
+            }
+        } else if has_comments && w.t.is(e, k.p, "ext") {
+            for id in w.t.values_in(e, k.r) { if relations.place(id) is .Some(r) && is_comment[r] { goes = true; break } }
+        } else {
+            match as_text(w.t.name(e)) {
+                "sldZmObj" => {
+                    let shown = number(plain(w.t, e, "sldId"))
+                    let target: Option<u64> = .None
+                    for s in from.slides { if !b.walk(1) { break }; if shown == Option.Some(s.number.to_u64()) { target = t.first.get_cloned(s.part) } }
+                    settle(from, b)?
+                    let .Some(there) = target else { fail refuse_change(.UsedElsewhere, .None, "", "Slide ${was ?? 0} of the other deck shows another slide in a zoom, and that one doesn't come along. Take both in one call, or remove the zoom in PowerPoint first.") }
+                    w.cuts.set_attribute(w.t, e, "sldId", "${t.slides[there].number}")
+                    w.cuts.set_attribute(w.t, e, "cId", "${t.slides[there].mark}")
+                    if slide is .Some(i) { t.zooms.push((t.slides[i].part, .Slide(t.slides[there].number))) }
+                },
+                "sectionZmObj" | "summaryZmObj" => fail refuse_change(.UsedElsewhere, .None, "", "Slide ${was ?? 0} of the other deck shows a section in a zoom, and sections don't come along. Remove the zoom in PowerPoint first."),
+                "creationId" => if slide is .Some(i) && w.t.space(e) == k.p14 && is_mark_of_slide(w.t, k, e) { w.cuts.set_attribute(w.t, e, "val", "${t.slides[i].mark}") },
+                "sldLayoutId" => if w.t.space(e) == k.p { w.cuts.remove_attribute(w.t, e, opc.Space.other(), "id") },
+                _ => {},
+            }
+        }
+        if goes {
+            for id in w.t.values_in(e, k.r) { w.loose.push(id.clone()) }
+            w.cuts.remove(w.t, e)
+            end = to
+        }
+    }
+    if t.fit is .Some(fit) && (slide.is_some() || is_pattern) { fit_shapes(mut w, k, fit, is_pattern) }
+    let done = finish_work(from, b, w)?
+    let left: Vec<str> = []
+    let is_unused = Vec.filled<bool>(stays.len(), false)
+    for id in done.unused {
+        if relations.place(id) is .Some(r) { is_unused[r] = true }
+        left.push(id.clone())
+    }
+    for i in 0..stays.len() {
+        if (stays[i].is_some() || is_comment[i]) && !is_unused[i] { fail refuse_change(.UsedElsewhere, .None, "", "${opc.short(name.text())} of the other deck uses ${if is_comment[i] { "a comment" } else { "slide ${number_of(from, stays[i] ?? 0)}" }} in a way that this version doesn't know, so it can't come along without it.") }
+    }
+    Edited { xml: plain_form(done), left, is_same: false }
+}
+
+/// The ID that PowerPoint gives a slide, and not one of a shape on it.
+priv fn is_mark_of_slide(t: PartXml, k: Known, e: opc.Element) -> bool {
+    let .Some(extension) = t.parent(e) else { return false }
+    let .Some(list) = t.parent(extension) else { return false }
+    if t.parent(list) is .Some(slide) { t.is(slide, k.p, "cSld") } else { false }
+}
+
+priv fn number_of(d: Deck, part: u32) -> str {
+    for i in 0..d.slides.len() { if d.slides[i].part == part { return "${i + 1}" } }
+    opc.short(name_of(d, part).text())
+}
+
+/// What stands behind a word in an address, or all of it.
+priv fn behind(text: str, word: str) -> str { let at = text.find(word) ?? return text.clone(); text[at + word.len()..text.len()].clone() }
+
+// ---- Another size
+
+/// Puts the shapes of a slide where they belong on one of another size. Like PowerPoint, this makes a slide larger or smaller as a whole and
+/// puts it into the middle, and it stretches masters and layouts, so that what they fill from side to side still does.
+priv fn fit_shapes(mut w: Work, k: Known, fit: Scale, is_stretched: bool) {
+    let .Some(tree) = w.t.follow(w.t.root(), k.p, ["cSld", "spTree"]) else { return }
+    for e in w.t.children(tree).listed() {
+        if !w.t.is(e, k.mc, "AlternateContent") { fit_shape(mut w, k, e, fit, is_stretched); continue }
+        for form in w.t.children(e).listed() { for x in w.t.children(form).listed() { fit_shape(mut w, k, x, fit, is_stretched) } }
+    }
+}
+
+priv fn fit_shape(mut w: Work, k: Known, e: opc.Element, fit: Scale, is_stretched: bool) {
+    if !is_shape(w.t, k, e) { return }
+    let look: Option<opc.Element> = if w.t.child(e, k.p, "spPr") is .Some(look) { .Some(look) } else { w.t.child(e, k.p, "grpSpPr") }
+    let own: Option<opc.Element> = if w.t.child(e, k.p, "xfrm") is .Some(frame) { .Some(frame) } else { w.t.child(e, k.p14, "xfrm") }
+    let frame: Option<opc.Element> = if own.is_some() { own } else if look is .Some(look) { w.t.child(look, k.a, "xfrm") } else { .None }
+    let .Some(frame) = frame else { return }
+    let one = fit.factor()
+    let (across, down) = if is_stretched { (fit.new_width / fit.width, fit.new_height / fit.height) } else { (one, one) }
+    let (left, top): (f64, f64) = if is_stretched { (0.0, 0.0) } else { ((fit.new_width - fit.width * one) / 2.0, (fit.new_height - fit.height * one) / 2.0) }
+    if w.t.child(frame, k.a, "off") is .Some(off) { scale_attribute(mut w, off, "x", across, left, MOST_EMU); scale_attribute(mut w, off, "y", down, top, MOST_EMU) }
+    if w.t.child(frame, k.a, "ext") is .Some(size) { scale_attribute(mut w, size, "cx", across, 0.0, MOST_EMU); scale_attribute(mut w, size, "cy", down, 0.0, MOST_EMU) }
+}
+
+/// The largest length that the standard has.
+priv const MOST_EMU: f64 = 27273042316900.0
+
+/// Letters, lines and the cells of a table grow with the slide. What the file doesn't say comes from PowerPoint, and that stays.
+priv fn fit_letters(mut w: Work, e: opc.Element, scale: f64) {
+    match as_text(w.t.name(e)) {
+        "rPr" | "defRPr" | "endParaRPr" => scale_attribute(mut w, e, "sz", scale, 0.0, 400000.0),
+        "spcPts" => scale_attribute(mut w, e, "val", scale, 0.0, 158400.0),
+        "pPr" | "defPPr" | "lvl1pPr" | "lvl2pPr" | "lvl3pPr" | "lvl4pPr" | "lvl5pPr" | "lvl6pPr" | "lvl7pPr" | "lvl8pPr" | "lvl9pPr" => {
+            scale_attribute(mut w, e, "marL", scale, 0.0, 51206400.0)
+            scale_attribute(mut w, e, "marR", scale, 0.0, 51206400.0)
+            scale_attribute(mut w, e, "indent", scale, 0.0, 51206400.0)
+        },
+        "ln" | "lnL" | "lnR" | "lnT" | "lnB" => scale_attribute(mut w, e, "w", scale, 0.0, 20116800.0),
+        "gridCol" => scale_attribute(mut w, e, "w", scale, 0.0, MOST_EMU),
+        "tr" => scale_attribute(mut w, e, "h", scale, 0.0, MOST_EMU),
+        _ => {},
+    }
+}
+
+/// Writes `n * scale + more` for a number, unless that is what it says. A word that is no number stays.
+priv fn scale_attribute(mut w: Work, e: opc.Element, name: str, scale: f64, more: f64, most: f64) {
+    let .Some(text) = plain(w.t, e, name) else { return }
+    let n: Option<i64> = try std.num.parse_i64(text.trim())
+    let .Some(n) = n else { return }
+    let new = std.num.clamp(n.to_f64() * scale + more, -most, most)
+    // A letter has one point at least.
+    if name == "sz" { new = std.num.max(new, 100.0) }
+    let whole = (if new < 0.0 { new - 0.5 } else { new + 0.5 }).to_i64()
+    if whole != n { w.cuts.set_attribute(w.t, e, name, "$whole") }
+}
+
+// ---- Layouts and masters
+
+/// Brings the master of a layout with all its layouts, or finds the same one here.
+priv fn take_master(mut d: Deck, from: Deck, b: Budget, layout: u32, mut t: Taking) fails { FileRefusal, ChangeRefusal } {
+    let of_layout = name_of(from, layout)
+    let .Some(master) = part_for(from, theirs(try relations_of(from, of_layout))?, "slideMaster") else { fail refuse_file(.MissingPart, of_layout.text(), 0, "The layout ${opc.short(of_layout.text())} of the other deck has no slide master.") }
+    if !t.shared.contains(master) {
+        let edited = edit_part(from, b, master, .None, mut t)?
+        let parts: Vec<Pattern> = [Pattern { source: master, edited }]
+        let is_seen: Set<u32> = Set.new<u32>()
+        for r in theirs(try relations_of(from, name_of(from, master)))?.all() {
+            if r.target is .Part(to) && find_part(from, to) is .Some(part) && is_kind(from, part, "slideLayout") && is_seen.insert(part) { let edited = edit_part(from, b, part, .None, mut t)?; parts.push(Pattern { source: part, edited }) }
+        }
+        if same_master(d, from, b, parts)? is .Some(pairs) { for p in pairs { share(mut d, from, mut t, p.0, p.1) } } else {
+            let roots: Vec<Root> = []
+            for i in 0..parts.len() {
+                let (source, name) = (parts[i].source, name_of(from, parts[i].source))
+                let xml = if i == 0 { theirs(try numbered(from, b, name, parts[0].edited.xml, mut t))? } else { parts[i].edited.xml.clone() }
+                let new = add_part(mut d, name.text(), from.change.content_type(name) ?? "", xml)?
+                share(mut d, from, mut t, source, new)
+                roots.push(Root { source, part: new, left: parts[i].edited.left.clone() })
+                if i == 0 { t.masters.push((new, new_id(mut t))) } else { t.layouts.push(new) }
+            }
+            bring_shared(mut d, from, b, roots, mut t)?
+        }
+    }
+    // A slide can have a layout that its master doesn't name.
+    if !t.shared.contains(layout) { let _ = take_layout(mut d, from, b, layout, mut t)? }
+}
+
+priv struct Pattern { source: u32, edited: Edited }
+
+/// What masters and layouts lead to belongs to all slides, so it stays known for the whole call.
+priv fn bring_shared(mut d: Deck, from: Deck, b: Budget, roots: Vec<Root>, mut t: Taking) fails { FileRefusal, ChangeRefusal } { bring(mut d, from, b, roots, .None, mut t)? }
+
+/// The XML of a master with new numbers for its layouts, in place of those that `edit_part` took away.
+priv fn numbered(from: Deck, b: Budget, name: opc.PartName, xml: Vec<u8>, mut t: Taking) -> Vec<u8> fails { FileRefusal } {
+    let p = read_xml(from, b, name, xml.clone())?
+    let cuts = no_changes()
+    for e in p.inside(p.root()).listed() { if p.is(e, from.known.p, "sldLayoutId") { cuts.set_attribute(p, e, "id", "${new_id(mut t)}") } }
+    let new = xml_after(from, b, name, move p, move cuts)?
+    settle(from, b)?
+    new.take()
+}
+
+/// A layout of the other deck alone, for a master that is here.
+priv fn take_layout(mut d: Deck, from: Deck, b: Budget, layout: u32, mut t: Taking) -> u32 fails { FileRefusal, ChangeRefusal } {
+    let name = name_of(from, layout)
+    let edited = edit_part(from, b, layout, .None, mut t)?
+    let new = add_part(mut d, name.text(), from.change.content_type(name) ?? "", edited.xml)?
+    share(mut d, from, mut t, layout, new)
+    t.layouts.push(new)
+    bring_shared(mut d, from, b, [Root { source: layout, part: new, left: edited.left.clone() }], mut t)?
+    new
+}
+
+/// The master here that is the same as one there, with each part that the two lead to. So two decks from one template keep one master, and
+/// so does a deck that takes slides twice. The numbers of the layouts don't count, because each deck gives its own.
+priv fn same_master(d: Deck, from: Deck, b: Budget, parts: Vec<Pattern>) -> Option<Vec<(u32, u32)>> fails { FileRefusal } {
+    let main = xml_of(d, b, d.main)?
+    let relations = relations_of(d, d.main)?
+    let asked = masters_in(main, d.known)
+    settle(d, b)?
+    let prepared = Map.new<u32, u64>()
+    for i in 0..parts.len() { prepared.insert(parts[i].source, i) }
+    let tried: Set<u32> = Set.new<u32>()
+    for id in asked {
+        let .Some(r) = relations.by_id(id) else { continue }
+        let .Part(name) = r.target else { continue }
+        let .Some(master) = find_part(d, name) else { continue }
+        if !tried.insert(master) { continue }
+        let w = work_on(d, b, SlideId { key: 0, part: master }, 0)?
+        for e in w.t.inside(w.t.root()).listed() { if w.t.is(e, d.known.p, "sldLayoutId") { w.cuts.remove_attribute(w.t, e, opc.Space.other(), "id") } }
+        let plain = plain_form(finish_work(d, b, w)?)
+        if !std.bytes.eq(plain, parts[0].edited.xml) { continue }
+        if same_from(d, from, b, parts, prepared, master)? is .Some(pairs) { return .Some(pairs) }
+    }
+    .None
+}
+
+/// Goes from two masters with the same XML through everything that they lead to, step by step, and gives the pairs when all of it is the same.
+priv fn same_from(d: Deck, from: Deck, b: Budget, parts: Vec<Pattern>, prepared: Map<u32, u64>, master: u32) -> Option<Vec<(u32, u32)>> fails { FileRefusal } {
+    let pairs: Vec<(u32, u32)> = [(parts[0].source, master)]
+    let known = Map.new<u32, u32>()
+    known.insert(parts[0].source, master)
+    let at: u64 = 0
+    while at < pairs.len() {
+        let (a, x) = pairs[at]
+        at += 1
+        let (old, new) = (name_of(from, a), name_of(d, x))
+        if from.change.content_type(old) != d.change.content_type(new) || is_slide(from, a) { return .None }
+        let left: Vec<str> = []
+        if prepared.get_cloned(a) is .Some(i) { for id in parts[i].edited.left { left.push(id.clone()) } }
+        if a != parts[0].source {
+            let mine = if prepared.get_cloned(a) is .Some(i) { parts[i].edited.xml.len() } else { theirs(checked_size(from, a))? }
+            if mine != size_now(d, x, Map.new<u32, u64>())? || mine > d.limits.package.whole_bytes || mine > from.limits.package.whole_bytes { return .None }
+            let bytes = if prepared.get_cloned(a) is .Some(i) { parts[i].edited.xml.clone() } else { theirs(try bytes_now(from, b, a))? }
+            if !std.bytes.eq(bytes, bytes_now(d, b, x)?) { return .None }
+        }
+        let (mine, ours) = (theirs(try relations_of(from, old))?, relations_of(d, new)?)
+        if mine.all().len != ours.all().len + left.len() { return .None }
+        for r in mine.all() {
+            if !b.walk(1 + left.len()) { settle(d, b)? }
+            if left.contains(r.id) { continue }
+            let .Some(same) = ours.by_id(r.id) else { return .None }
+            if same.kind != r.kind { return .None }
+            if r.target is .Part(to) && same.target is .Part(here) {
+                let .Some(p) = find_part(from, to) else { return .None }
+                let .Some(q) = find_part(d, here) else { return .None }
+                if known.get_cloned(p) is .Some(other) { if other != q { return .None } } else { known.insert(p, q); pairs.push((p, q)) }
+            } else if r.target is .Outside(_) && same.target is .Outside(_) { if r.written != same.written { return .None } } else { return .None }
+        }
+    }
+    .Some(pairs)
+}
+
+/// The layout here that a slide gets: one with the same name, or else one for the same purpose. It needs a place for each one that the slide
+/// fills, because a shape without a place has no size. Where there is none, the layout of the slide joins the master here, as in PowerPoint.
+priv fn find_layout(mut d: Deck, from: Deck, b: Budget, slide: u32, layout: u32, mut t: Taking) fails { FileRefusal, ChangeRefusal } {
+    let .Layout(at) = from.parts[layout.to_u64()].role else { fail refuse_file(.MissingPart, name_of(from, layout).text(), 0, "${opc.short(name_of(from, layout).text())} of the other deck is no layout.") }
+    let own = from.layouts[at.to_u64()]
+    let k = from.known
+    let p = theirs(try xml_of(from, b, name_of(from, slide)))?
+    let marks: Vec<Mark> = []
+    for e in shapes_in(p, k, p.follow(p.root(), k.p, ["cSld", "spTree"]) ?? p.root()) {
+        if place_mark(p, k, e) is .Some(mark) { let mark = mark_of(p, mark); if matching(b, own, mark).is_some() { marks.push(mark) } }
+    }
+    theirs(try settle(from, b))?
+    for by_name in [true, false] {
+        for part in t.offers {
+            let .Layout(at) = d.parts[part.to_u64()].role else { continue }
+            let offer = d.layouts[at.to_u64()]
+            if !b.walk(1) || (if by_name { offer.layout.name != own.layout.name } else { own.purpose.len() == 0 || offer.purpose != own.purpose }) { continue }
+            let fits = true
+            for mark in marks { if matching(b, offer, mark).is_none() { fits = false; break } }
+            settle(d, b)?
+            // Another slide can have the same layout and fill more of it, so the choice holds for this slide alone.
+            if fits { t.names.insert(name_of(from, layout), name_of(d, part)); return }
+        }
+    }
+    settle(d, b)?
+    if t.home is .Some(home) && part_for(from, theirs(try relations_of(from, name_of(from, layout)))?, "slideMaster") is .Some(master) { share(mut d, from, mut t, master, home) }
+    let new = take_layout(mut d, from, b, layout, mut t)?
+    t.joined.push((new, new_id(mut t)))
+}
+
+/// Names the new layouts in the master here.
+priv fn join_layouts(mut d: Deck, b: Budget, t: Taking) -> Option<Changed> fails { FileRefusal } {
+    let .Some(home) = t.home else { return .None }
+    if t.joined.is_empty() { return .None }
+    let k = d.known
+    let ids: Vec<str> = []
+    for x in t.joined { ids.push(relate(mut d, home, "slideLayout", x.0)?) }
+    let w = work_on(d, b, SlideId { key: 0, part: home }, 0)?
+    let list = w.t.child(w.t.root(), k.p, "sldLayoutIdLst")
+    let pen = w.t.pen(list ?? w.t.root())
+    let x = new_draft()
+    if list.is_none() { x.put(b, "<${pen.p}sldLayoutIdLst${pen.names}>") }
+    for i in 0..ids.len() { x.put(b, "<${pen.p}sldLayoutId${if list.is_some() { pen.names } else { "" }} id=\"${t.joined[i].1}\" ${pen.r}id=\"${ids[i]}\"/>") }
+    if list is .Some(list) { w.cuts.append(w.t, list, x) } else {
+        x.put(b, "</${pen.p}sldLayoutIdLst>")
+        // The standard puts it behind the colours.
+        let before: Option<opc.Element> = if w.t.child(w.t.root(), k.p, "clrMap") is .Some(e) { .Some(e) } else { w.t.child(w.t.root(), k.p, "cSld") }
+        if before is .Some(e) { w.cuts.put_behind(w.t, e, x) } else { w.cuts.append(w.t, w.t.root(), x) }
+    }
+    .Some(finish_work(d, b, w)?)
+}
+
+// ---- What the presentation holds
+
+/// Brings the styles of the tables. A style with the same ID here counts as the same one. PowerPoint knows its own ones without the file.
+priv fn take_styles(mut d: Deck, from: Deck, b: Budget, mut t: Taking) -> Option<Changed> fails { FileRefusal } {
+    if t.styles.len() == 0 { return .None }
+    let .Some(source) = part_for(from, theirs(try relations_of(from, from.main))?, "tableStyles") else { return .None }
+    let main = find_part(d, d.main) ?? 0
+    let there = theirs(try xml_of(from, b, name_of(from, source)))?
+    let here = part_for(d, relations_of(d, d.main)?, "tableStyles")
+    let w: Option<Work> = if here is .Some(part) { .Some(work_on(d, b, SlideId { key: 0, part }, 0)?) } else { .None }
+    if w is .Some(w) { let all = w.t.children(w.t.root()); while all.next() is .Some(e) { if plain(w.t, e, "styleId") is .Some(id) { let _ = t.styles.remove(id) } } }
+    let x = new_draft()
+    let is_any = false
+    for e in there.children(there.root()).listed() {
+        let id = plain(there, e, "styleId") ?? ""
+        if t.styles.remove(id).is_none() { continue }
+        if there.values_in(e, from.known.r).len() > 0 { leave(b, mut t, .None, .TableStyle, id); continue }
+        x.paste(there, there.excerpt(e, "", .None, []))
+        is_any = true
+    }
+    settle(d, b)?
+    if !is_any { return .None }
+    if w is .Some(w) { w.cuts.append(w.t, w.t.root(), x); return .Some(finish_work(d, b, w)?) }
+    let whole = new_draft()
+    whole.put(b, "$DECLARATION<a:tblStyleLst xmlns:a=\"${if d.is_strict { A_STRICT } else { A }}\" def=\"{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}\">")
+    whole.put(b, x.into_text())
+    whole.put(b, "</a:tblStyleLst>")
+    let name = new_name(mut d, "ppt/tableStyles.xml")?
+    let xml = new_xml(d, b, name, whole)?
+    settle(d, b)?
+    let part = add_named(mut d, name, "${TYPES}presentationml.tableStyles+xml", xml.take(), d.packing)?
+    let _ = relate(mut d, main, "tableStyles", part)?
+    .None
+}
+
+/// Names the sections, the custom shows and the fonts that stay with the other deck.
+priv fn name_what_stays(d: Deck, from: Deck, b: Budget, there: PartXml, mut t: Taking) fails { FileRefusal } {
+    let (k, root) = (from.known, there.root())
+    let numbers = std.BTreeMap.new<u64, bool>()
+    for x in t.slides { numbers.insert(from.slides[x.was.to_u64() - 1].number.to_u64(), true) }
+    for m in members_in(there, k) {
+        if !numbers.contains(m.1) { continue }
+        if there.parent(m.0) is .Some(list) && there.parent(list) is .Some(section) { leave(b, mut t, .None, .Section, plain(there, section, "name") ?? "") }
+    }
+    if there.child(root, k.p, "custShowLst") is .Some(list) {
+        let relations = theirs(try relations_of(from, from.main))?
+        for show in there.children(list).listed() {
+            for id in there.values_in(show, k.r) {
+                if relations.by_id(id) is .Some(r) && r.target is .Part(to) && find_part(from, to) is .Some(part) && t.first.contains(part) { leave(b, mut t, .None, .CustomShow, plain(there, show, "name") ?? ""); break }
+            }
+        }
+    }
+    let main = xml_of(d, b, d.main)?
+    let here = std.BTreeMap.new<str, bool>()
+    for name in fonts_in(main, d.known) { here.insert(name.clone(), true) }
+    for name in fonts_in(there, k) { if !here.contains(name) { leave(b, mut t, .None, .Font, name) } }
+    settle(d, b)?
+}
+
+/// The fonts that a file brings along.
+priv fn fonts_in(t: PartXml, k: Known) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = t.child(t.root(), k.p, "embeddedFontLst") else { return out }
+    for e in t.children(list).listed() { if t.child(e, k.p, "font") is .Some(font) && plain(t, font, "typeface") is .Some(name) { out.push(name) } }
+    out
+}

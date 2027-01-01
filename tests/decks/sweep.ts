@@ -22,6 +22,9 @@ export const answerOf = Schema.decodeUnknownSync(
         shape: Schema.String,
         count: Schema.Finite,
         changed: Schema.Array(Schema.String),
+        /** The deck that slides came from, and what stayed there. */
+        from: Schema.String,
+        left: Schema.Array(Schema.String),
       }),
     }),
   ),
@@ -62,6 +65,7 @@ export function sweep(
       fs.readFileSync(r.file),
       fs.readFileSync(path.join(out, `${String(r.n)}.pptx`)),
       r.change.changed,
+      r.change.from === "" ? undefined : fs.readFileSync(r.change.from),
     ),
   }));
   fs.writeFileSync(`${out}.json`, JSON.stringify(judged, null, 1));

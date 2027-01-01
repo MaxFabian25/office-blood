@@ -77,8 +77,8 @@ priv enum Shown { Slide(u32), Section(u64, u64) }
 /// `Layout` has its place in `Deck.layouts`. `Used` and `Shared` are notes and charts, on one slide and on more.
 @derive(Copy, Eq) priv enum Role { Slide, Layout(u32), Used, Shared, Other }
 
-/// A layout, and how a slide names each of its places.
-priv struct KnownLayout { layout: Layout, marks: Vec<Mark> }
+/// A layout, how a slide names each of its places, and what the file says that it is for, such as `twoObj`. That is the same in every language.
+priv struct KnownLayout { layout: Layout, marks: Vec<Mark>, purpose: str }
 
 /// A slide in the list of the presentation: its number and the ID of its relation there.
 priv struct Entry { part: u32, number: u32, relation: str }

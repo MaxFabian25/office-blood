@@ -76,7 +76,10 @@ priv fn changed_part(d: Deck, b: Budget, part: u32, move now: PartXml, loose: Ve
 priv fn not_found(d: Deck, part: u32) -> FileRefusal { let name = name_of(d, part); bad_part(name.text(), 0, "a change to it couldn't be read back, so it wasn't made") }
 
 /// Keeps a change to the presentation, whose list of slides has to be this one afterwards.
-priv fn keep_main(mut d: Deck, b: Budget, move w: Work, slides: Vec<Entry>) fails { FileRefusal } {
+priv fn keep_main(mut d: Deck, b: Budget, move w: Work, slides: Vec<Entry>) fails { FileRefusal } { keep_main_with(mut d, b, w, slides, [])? }
+
+/// The same together with changes to other parts that were there before, so that all of them get into the deck or none.
+priv fn keep_main_with(mut d: Deck, b: Budget, move w: Work, slides: Vec<Entry>, move more: Vec<Changed>) fails { FileRefusal } {
     let part = w.slide.part
     let (now, loose) = read_back(d, b, w)?
     let listed = slides_in(now, d.known)
@@ -84,8 +87,10 @@ priv fn keep_main(mut d: Deck, b: Budget, move w: Work, slides: Vec<Entry>) fail
     let is_right = listed.len() == slides.len()
     for i in 0..std.num.min(listed.len(), slides.len()) { if listed[i].1 != slides[i].number.to_u64() || listed[i].2 != slides[i].relation { is_right = false } }
     if !is_right { fail not_found(d, part) }
-    let done = changed_part(d, b, part, now, loose)?
-    keep(mut d, done)?
+    let waiting = Waiting { all: [], plain: 0 }
+    for c in move more { wait(mut d, mut waiting, move c)? }
+    wait(mut d, mut waiting, changed_part(d, b, part, now, loose)?)?
+    keep_all(mut d, waiting)?
     d.slides = slides.clone()
 }
 
@@ -99,9 +104,9 @@ priv fn keep(mut d: Deck, move c: Changed) fails { FileRefusal } { let all: Vec<
 
 /// What the deck had before a call that adds parts or relations. Such a call changes what was there last, all of it together, so a refusal
 /// only has to take away what is new.
-priv struct Before { parts: u64, made: u64 }
+priv struct Before { parts: u64, made: u64, layouts: u64, opening: Spent }
 
-priv fn begin(mut d: Deck) -> Before { d.fresh.clear(); Before { parts: d.parts.len(), made: d.made } }
+priv fn begin(mut d: Deck) -> Before { d.fresh.clear(); Before { parts: d.parts.len(), made: d.made, layouts: d.layouts.len(), opening: d.opening } }
 
 /// Takes the parts and relations away that a call added before it was refused. A new relation then gets the next ID.
 priv fn take_back(mut d: Deck, before: Before) {
@@ -125,6 +130,8 @@ priv fn take_back(mut d: Deck, before: Before) {
     d.media.retain { x => x.1.to_u64() < before.parts }
     d.parts.truncate(before.parts)
     d.ways.truncate(before.parts)
+    d.layouts.truncate(before.layouts)
+    d.opening = before.opening
     d.made = before.made
 }
 
