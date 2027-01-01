@@ -408,6 +408,7 @@ function serve(folder: string) {
         clearInterval(timer);
         console.log(text);
       }, 2);
+      timer.unref();
       return;
     }
     const wait = planned.find((x) => x.do === "slow")?.for;
