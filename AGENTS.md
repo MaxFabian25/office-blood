@@ -141,6 +141,6 @@ These hold for Blood 0.0.28, and small programs showed the second, the fourth an
 - **Two builds at once need separate stores,** and the bytes repeat only from an empty one. `scripts/build.ts` uses a new store each time.
 - **A closure that uses a variable of the function around it can't be stored or returned.** `sort_by` can't read another field of the struct whose list it sorts, so take that field into a local first.
 
-## Goal
+## Design principles
 
-[GOALS.md](GOALS.md) says what success is for this project, and what it gives up for that. Read it before you choose between two ways or propose new work.
+[PRINCIPLES.md](PRINCIPLES.md) says what this project builds and what it gives up for that. Read it before you choose between two ways or propose new work.

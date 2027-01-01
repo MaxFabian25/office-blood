@@ -98,7 +98,7 @@ const ROWS: ReadonlyArray<
   // It says where the name of the npm package leads, and its build extends it.
   [/^tsconfig\.json$/, () => NPM],
   [
-    /^(?:AGENTS|GOALS)\.md$|^LICENSE$|^\.gitignore$|^docs\/|^\.vscode\//,
+    /^(?:AGENTS|PRINCIPLES)\.md$|^LICENSE$|^\.gitignore$|^docs\/|^\.vscode\//,
     () => [],
   ],
   [/^tests\/excel\/answers\.json$/, () => ["tests/cells.test.ts"]],
