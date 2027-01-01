@@ -1,9 +1,12 @@
 /** The program that opens the release decks in PowerPoint, with stand-ins for Windows, PowerPoint and Excel. */
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import * as path from "node:path";
 import { deflateSync } from "node:zlib";
 import { isAboutContent, isPicture } from "./powerpoint/open.ts";
 import { DAMAGE, nameOf, open, PICTURE, program } from "./powerpoint/run.ts";
+
+// Each run starts PowerShell three times, and waits for its turn within this time.
+setDefaultTimeout(180_000);
 
 const clicked = (...numbers: ReadonlyArray<string>) => [
   ...numbers.map((number) => `double-clicked ${nameOf(number)}`),
@@ -192,7 +195,7 @@ test.concurrent(
 );
 
 test.concurrent(
-  "a good deck that PowerPoint offers to repair is a fault with its words, and the later decks are opened",
+  "a good deck that PowerPoint offers to repair is a fault with its words, and the later decks aren't opened",
   async () => {
     const { code, out, log } = await open({
       only: ["24", "27"],
@@ -200,9 +203,10 @@ test.concurrent(
     });
     expect(code).toBe(1);
     expect(out).toContain('PowerPoint says, in "PowerPoint": Shall I repair');
-    expect(out).toContain(`## ${nameOf("27")}: good`);
-    expect(out).toContain("## a deck with a damaged slide: good");
-    expect(log).toEqual(clicked("24", "27"));
+    expect(out).toContain(
+      "PowerPoint didn't open it, because the program stopped",
+    );
+    expect(log).toEqual([`double-clicked ${nameOf("24")}`]);
   },
 );
 
@@ -247,6 +251,30 @@ test.concurrent(
     });
     expect(series.code).toBe(1);
     expect(series.out).toContain("the file has 3.5, and PowerPoint has 3.25");
+  },
+);
+
+test.concurrent("another chart on a slide is a fault", async () => {
+  const { code, out } = await open({
+    only: ["27"],
+    shown: (text) => text.replaceAll('"id":1,', '"id":99,'),
+  });
+  expect(code).toBe(1);
+  expect(out).toContain(
+    "PowerPoint shows other charts than the file has: the one with the ID 99 on slide 2",
+  );
+});
+
+test.concurrent(
+  "it is a fault when two programs show a deck with the same title",
+  async () => {
+    const { code, out } = await open({
+      on: "if ($event -eq 'click' -and $deck -eq '24') { [void](New-Process 'POWERPNT'); $p = New-Process 'POWERPNT'; $p.decks += [pscustomobject]@{ path = (Join-Path ([IO.Path]::GetTempPath()) (Split-Path -Leaf $path)) }; Save-World }",
+    });
+    expect(code).toBe(1);
+    expect(out).toContain(
+      "2 programs show a window with the title of this deck",
+    );
   },
 );
 
@@ -298,7 +326,6 @@ test.concurrent(
     expect(log).toEqual([`double-clicked ${nameOf("24")}`]);
     expect(processes.length).toBe(1);
   },
-  90_000,
 );
 
 test.concurrent.each([

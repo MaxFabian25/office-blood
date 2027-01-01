@@ -1,13 +1,13 @@
 # The decks that PowerPoint opens before a release
 
-Only PowerPoint itself can say whether it opens a deck of `pptx-blood` without a repair. `decks.ts` makes 30 decks for that, and a list of what each one should show. `check.ts` reads them first and never starts PowerPoint, and `open.ts` opens them in it. CI tests both with small made-up decks and stand-ins for Office. On 1 January 2027, PowerPoint for Windows 16.0.20625 opened nine of them without a repair: 01, 06, 12, 13, 20, 24, 25, 26 and 27. Nobody has opened 28, 29 and 30 in PowerPoint yet.
+Only PowerPoint itself can say whether it opens a deck of `pptx-blood` without a repair. `decks.ts` makes 30 decks for that, and a list of what each one should show. `check.ts` reads them first and never starts PowerPoint, and `open.ts` opens them in it. CI tests both with small made-up decks and stand-ins for Office. On 1 January 2027, `open.ts` opened all 30 in PowerPoint for Windows 16.0.20625 without a repair, and noticed the damaged one. That took 13 minutes on a laptop with 32 GB of memory, and everything fitted side by side in one PowerPoint and one Excel.
 
 1. `bun run build && bun run files`, and then `bun tests/powerpoint/decks.ts FOLDER` with a new folder. It also writes the list, as `README.md` in that folder.
 2. `bun tests/powerpoint/check.ts FOLDER` says for each deck whether it is good, and compares the numbers in each chart with the cells of its workbook. It ends with 0 when all are good, 1 for a fault, and 2 when it couldn't start. With numbers behind the folder, such as `06 25`, it reads only those decks. Go on once it ends with 0.
 3. Ask the owner of the computer for a time. Close PowerPoint and Excel there, and leave both closed until the program has ended.
 4. `bun tests/powerpoint/open.ts FOLDER`, in Linux under Windows. It opens each deck as a double-click does, saves a picture of each slide, and compares each chart in the file, in PowerPoint and under "Edit Data". It also opens a damaged deck last, which PowerPoint has to notice. With numbers behind the folder it opens only those decks.
 5. Read `report.md` in the folder that it names, and look at the pictures beside the list of step 1.
-6. Close what is open, without saving, and press Cancel in the dialog of the damaged deck. Then delete that folder.
+6. Press Cancel in the window that offers to repair the damaged deck. Close the decks without saving, then PowerPoint, and Excel last, because Excel waits for PowerPoint otherwise. Then delete that folder.
 
 It ends with 0 when all is good, 1 for a fault, 2 when it couldn't start, and 3 when it found no fault and something wasn't checked.
 
@@ -20,5 +20,8 @@ It ends with 0 when all is good, 1 for a fault, 2 when it couldn't start, and 3 
 - **Two charts of deck 15 have their workbook outside of the deck,** so "Edit Data" can't open it.
 - **For a program that drives PowerPoint:** "Edit Data" needs a deck that can be written, and fails with that same number otherwise. Reading the series of a chart before "Edit Data" can end PowerPoint, also with Microsoft's own template.
 - **`open.ts` opens deck 18 only when its macros stay off.** It reads Office's settings for that, and says when they could run.
-- **A dialog over a good deck ends the run,** because PowerPoint may not answer until somebody has closed it. The report has its words.
+- **PowerPoint offers a repair in a window of its own, in place of the slides,** and not in a dialog. It draws the words itself, so `open.ts` reads them from a picture of that window once they have stood there for 20 seconds. It looks for the offer in English and Danish.
+- **An offer to repair a good deck ends the run, and so does a dialog over one.** PowerPoint opens no other deck until somebody has answered it, and says "Another file is still opening". The report has the words. Close everything as in step 6, and run the later decks by their numbers.
+- **PowerPoint gives a chart in a placeholder another name than the file has,** such as "Content Placeholder 3" for "Chart 3". The ID stays the same, so `open.ts` finds a chart by that.
+- **Windows may ask which program opens a `.pptm`,** when nobody has chosen one on that computer. So `open.ts` names PowerPoint itself, and a double-click by hand can still bring that question up.
 - **The first chart of deck 26 came back without its series once in 16 openings by a program.** The cause isn't known.

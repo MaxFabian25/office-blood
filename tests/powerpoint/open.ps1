@@ -138,26 +138,23 @@ function Read-Dialogs {
   $isThere
 }
 
-# What PowerPoint says in a window in place of a deck. It says "Opening" there too, so the same words have to stand for 20 seconds. Each
-# window is said once, and $true says that there is a new one. PowerPoint still answers then.
+# Whether PowerPoint says something in a window in place of a deck. A deck that is still opening has such a window too, so the same words have
+# to stand for 20 seconds. PowerPoint opens nothing else before somebody has answered an offer there.
 $Messages = @{}
 function Read-Messages {
-  $isNew = $false
+  $isThere = $false
   foreach ($process in Get-Programs 'POWERPNT') {
     foreach ($message in @(Get-Messages $process.id)) {
       if (-not $message) { continue }
       $key = "$($process.id)-$($message.window)"
       $text = $message.words -join "`n"
-      $known = $Messages[$key]
-      if (-not $known -or $known.text -cne $text) { $Messages[$key] = @{ text = $text; since = (Get-Moment); isSaid = $false } }
-      elseif (-not $known.isSaid -and (Get-Moment) - $known.since -ge 20000) {
-        $known.isSaid = $true
-        $isNew = $true
-        Say @{ kind = 'dialog'; process = $process.id; title = [string] $message.title; words = @($message.words) }
-      }
+      if (-not $Messages[$key] -or $Messages[$key].text -cne $text) { $Messages[$key] = @{ text = $text; since = (Get-Moment) } }
+      if ((Get-Moment) - $Messages[$key].since -lt 20000) { continue }
+      $isThere = $true
+      Say @{ kind = 'dialog'; process = $process.id; title = [string] $message.title; words = @($message.words) }
     }
   }
-  $isNew
+  $isThere
 }
 
 # Opens a deck, and waits until PowerPoint shows it, a dialog, or a message in its place.
@@ -167,21 +164,20 @@ function Open-Deck([string] $path) {
   $until = (Get-Moment) + 90000
   $found = $null
   $isBlocked = $false
-  $isRefused = $false
   $why = $null
-  while (-not $found -and -not $isBlocked -and -not $isRefused -and (Get-Moment) -lt $until) {
+  while (-not $found -and -not $isBlocked -and (Get-Moment) -lt $until) {
     Wait-Moment 500
     # A dialog comes first, because PowerPoint may not answer while one is open.
     $isBlocked = Read-Dialogs
     if ($isBlocked) { break }
     try { $found = Find-Deck $path } catch { $why = Get-Why $_ }
-    if (-not $found) { $isRefused = Read-Messages }
+    if (-not $found) { $isBlocked = Read-Messages }
   }
   # Another dialog can still come, or its words can change.
   $until = (Get-Moment) + 2000
   while ((Get-Moment) -lt $until) { Wait-Moment 500; $isBlocked = (Read-Dialogs) -or $isBlocked }
-  if (-not $found -and -not $isBlocked -and -not $isRefused) { Fault "PowerPoint showed neither the deck nor a dialog$(if ($why) { ": $why" })" }
-  @{ found = $found; isBlocked = $isBlocked; isRefused = $isRefused }
+  if (-not $found -and -not $isBlocked) { Fault "PowerPoint showed neither the deck nor a dialog$(if ($why) { ": $why" })" }
+  @{ found = $found; isBlocked = $isBlocked }
 }
 
 # Each picture comes under a name that nobody knows, and then gets its own one. Windows refuses that when a file has the name already, so a
@@ -285,7 +281,7 @@ function Invoke-Open {
         if (-not $state.isBlocked) { Read-Deck $state.found.deck $wanted; Doing 'what dialogs are open'; [void](Read-Dialogs) }
       }
       Say @{ kind = 'done' }
-      if ($state.isBlocked -or (-not $state.found -and -not $state.isRefused)) { break }
+      if (-not $state.found -or $state.isBlocked) { break }
     } catch { Fault (Get-Why $_) }
     $state = $null
     Doing 'how much memory is free'
