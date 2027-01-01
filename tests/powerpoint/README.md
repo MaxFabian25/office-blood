@@ -9,8 +9,7 @@ Only PowerPoint itself can say whether it opens a deck of `pptx-blood` without a
 
 ## What to know
 
-- **`check.ts` is strict.** A part, a relation or an element that it doesn't know, or that can be read in two ways, is a fault. When PowerPoint or a new deck brings a new type of part, look at what it is and add it in `read.ts`.
-
+- **`check.ts` is strict about the archive, the relations, the list of slides, and the charts with their workbooks.** Something there that it doesn't know, or that can be read in two ways, is a fault. When a new deck brings a new type of part, look at what it is and add it in `read.ts`. What else a slide holds only has to be well-formed XML, so look at that in PowerPoint.
 - **The three old charts of deck 01 don't open their data.** They fail with `0xB0D7019E`, and so do those of Microsoft's own template that the deck comes from.
 - **Two charts of deck 15 have their workbook outside of the deck,** so "Edit Data" can't open it.
 - **For a program that drives PowerPoint:** "Edit Data" needs a deck that can be written, and fails with that same number otherwise. Reading the series of a chart before "Edit Data" can end PowerPoint, also with Microsoft's own template.

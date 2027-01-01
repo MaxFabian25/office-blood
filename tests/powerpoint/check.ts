@@ -14,16 +14,26 @@ const USAGE = `usage: bun tests/powerpoint/check.ts DECKS [NUMBER ...]
 const messageOf = (cause: unknown) =>
   cause instanceof Error ? cause.message : String(cause);
 
+/** The one place of a folder, also behind a link, and the names in it. Everything is read from there. */
+function open(given: string) {
+  try {
+    // `path.join` takes `link/..` away before anybody follows the link, and so does the plain `realpathSync`.
+    const folder = fs.realpathSync.native(given);
+    return { folder, names: fs.readdirSync(folder) };
+  } catch (cause) {
+    return `${given} can't be read as a folder: ${messageOf(cause)}`;
+  }
+}
+
 /** What is good about a deck, or its faults. */
 function look(
-  folder: string,
+  { folder, names }: Exclude<ReturnType<typeof open>, string>,
   { file, charts }: (typeof DECKS)[number],
 ): string | ReadonlyArray<string> {
-  const place = path.join(folder, file);
-  if (!fs.existsSync(place)) return ["It isn't in the folder"];
+  if (!names.includes(file)) return ["It isn't in the folder"];
   try {
     const deck = readDeck(
-      fs.readFileSync(place),
+      fs.readFileSync(path.join(folder, file)),
       file.endsWith(".pptm") ? ".pptm" : ".pptx",
     );
     const count = deck.charts.length;
@@ -52,11 +62,9 @@ function look(
 
 /** The report, and how the program ends: 0 when all is good, 1 for a fault, and 2 when nothing was read. */
 export function check(given: ReadonlyArray<string>) {
-  const [folder, ...numbers] = given;
-  if (folder === undefined || folder.startsWith("-"))
+  const [place, ...numbers] = given;
+  if (place === undefined || place.startsWith("-"))
     return { code: 2, text: USAGE };
-  if (fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory() !== true)
-    return { code: 2, text: `${folder} isn't a folder.` };
   const chosen = DECKS.filter(
     ({ file }) => numbers.length === 0 || numbers.includes(file.slice(0, 2)),
   );
@@ -65,10 +73,11 @@ export function check(given: ReadonlyArray<string>) {
       code: 2,
       text: `The decks have the numbers 01 to ${String(DECKS.length)}.`,
     };
+  const opened = open(place);
+  if (typeof opened === "string") return { code: 2, text: opened };
   const results = [
-    ...chosen.map((deck) => ({ name: deck.file, said: look(folder, deck) })),
-    ...fs
-      .readdirSync(folder)
+    ...chosen.map((deck) => ({ name: deck.file, said: look(opened, deck) })),
+    ...opened.names
       .filter(
         (name) =>
           /\.(?:ppt|pot|pps)/i.test(name) &&

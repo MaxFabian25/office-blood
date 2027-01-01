@@ -93,6 +93,52 @@ test("somebody who starts it sees the same, and it gives the number on", () => {
   }
 });
 
+test("a folder that can't be listed ends with 2, and the program says why", () => {
+  const folder = fs.mkdtempSync(path.join(tmpdir(), "office-blood-check-"));
+  try {
+    const at = (name: string) => path.join(folder, name);
+    fs.writeFileSync(at("file"), "");
+    fs.symlinkSync("loop", at("loop"));
+    fs.mkdirSync(at("closed"), { mode: 0 });
+    // Nothing is closed for root.
+    const names = [
+      "file",
+      "loop",
+      ...(process.getuid?.() === 0 ? [] : ["closed"]),
+    ];
+    for (const name of names) {
+      const { code, text } = check([at(name), "24"]);
+      expect(code, name).toBe(2);
+      expect(text).toContain(`${at(name)} can't be read as a folder`);
+    }
+  } finally {
+    fs.chmodSync(path.join(folder, "closed"), 0o700);
+    fs.rmSync(folder, { recursive: true });
+  }
+});
+
+test("a path through a link leads to one folder for the list and for each deck", () => {
+  const folder = fs.mkdtempSync(path.join(tmpdir(), "office-blood-check-"));
+  try {
+    const at = (name: string) => path.join(folder, name);
+    fs.mkdirSync(at("good"));
+    fs.mkdirSync(at("other/nested"), { recursive: true });
+    fs.symlinkSync("../other/nested", at("good/link"));
+    for (const number of ["24", "27"])
+      fs.writeFileSync(at(`good/${nameOf(number)}`), madeDeck(number).bytes);
+    const wrong = madeDeck("27", inBook("<v>3.5</v>", "<v>55</v>"));
+    fs.writeFileSync(at(`other/${wrong.file}`), wrong.bytes);
+    // This is `other`, and not `good`. `path.join` would take the link away.
+    const { code, text } = check([`${at("good/link")}/..`, "24", "27"]);
+    expect(code).toBe(1);
+    expect(text).toContain("It isn't in the folder");
+    expect(text).toContain("has 55");
+    expect(check([at("good"), "24", "27"]).code).toBe(0);
+  } finally {
+    fs.rmSync(folder, { recursive: true });
+  }
+});
+
 test("one deck that can't be read doesn't stop the others", () => {
   const { code, text } = read(
     [{ ...madeDeck("23"), bytes: Buffer.from("nothing") }, madeDeck("24")],
