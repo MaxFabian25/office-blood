@@ -10,6 +10,7 @@ import {
   below,
   elements,
   FORMS,
+  listed,
   named,
   one,
   only,
@@ -181,10 +182,10 @@ class Archive {
 
   constructor(file: Buffer) {
     this.parts = unpack(file);
-    const types = only(this.root("[Content_Types].xml"), "Default", "Override");
+    const types = this.root("[Content_Types].xml");
     if (types.space !== `${PACKAGE}/content-types` || types.name !== "Types")
       throw new Error("The list of types is another document");
-    for (const x of elements(types)) {
+    for (const x of listed(types, "Default", "Override")) {
       const type = attribute(x, "ContentType");
       if (!TYPES.has(type)) throw new Error(`Nobody knows the type ${type}`);
       if (VBA_TYPE.test(type)) this.hasMacros = true;
@@ -248,14 +249,14 @@ class Archive {
     const source = folder + file;
     if (source !== "" && !this.parts.has(source))
       throw new Error(`${name} belongs to no part`);
-    const root = only(this.root(name), "Relationship");
+    const root = this.root(name);
     if (
       root.space !== `${PACKAGE}/relationships` ||
       root.name !== "Relationships"
     )
       throw new Error(`${name} is another document`);
     const found = new Map<string, Relation>();
-    for (const x of elements(root)) {
+    for (const x of listed(root, "Relationship")) {
       const [id, type, target] = [
         attribute(x, "Id"),
         attribute(x, "Type"),
@@ -279,6 +280,10 @@ class Archive {
         throw new Error(`${name} has the relation ${id} twice`);
       if (mode !== "Internal" && mode !== "External")
         throw new Error(`${name} has the mode ${mode}`);
+      if (mode === "External" && this.#leadsInside(folder, target))
+        throw new Error(
+          `${name} calls ${target} external, and the archive has that part`,
+        );
       // PowerPoint itself writes this for a picture that it has lost.
       const isLost = target === "NULL" && type.endsWith("/image");
       const part =
@@ -288,6 +293,21 @@ class Archive {
       found.set(id, { type, part });
     }
     this.#relations.set(source, found);
+  }
+
+  /** Whether a program that overlooks the word "External" would find a part here. */
+  #leadsInside(folder: string, target: string) {
+    const url = URL.parse(target, `http://archive/${folder}`);
+    if (url?.host !== "archive") return false;
+    let way = url.pathname;
+    try {
+      way = decodeURIComponent(way);
+    } catch {
+      // Then it is no name of a part either.
+    }
+    return [...this.parts.keys()].some(
+      (part) => `/${part}`.toLowerCase() === way.toLowerCase(),
+    );
   }
 
   /** The relation types of this file begin so. */
@@ -358,6 +378,8 @@ function numberOf(text: string): number {
   const number = Number(text);
   if (!NUMBER.test(text) || !Number.isFinite(number))
     throw new Error(`${text} isn't a number`);
+  if (number === 0 && /[1-9]/.test(text.replace(/e.*/i, "")))
+    throw new Error(`${text} is too small to be compared`);
   return number;
 }
 

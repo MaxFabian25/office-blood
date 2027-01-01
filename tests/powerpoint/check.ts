@@ -63,6 +63,12 @@ function readArguments(given: ReadonlyArray<string>) {
   if (fs.existsSync(to))
     throw cannotStart(`${to} is there already. Name a new folder.`);
   if (
+    !fs
+      .statSync(path.dirname(path.resolve(to)), { throwIfNoEntry: false })
+      ?.isDirectory()
+  )
+    throw cannotStart(`The folder around ${to} isn't there.`);
+  if (
     standIns !== undefined &&
     !fs.existsSync(path.join(standIns, "office.ps1"))
   )
@@ -134,13 +140,45 @@ interface Job {
   readonly hasSettings?: boolean;
 }
 
+/** One opening, with its folder and the copy of the deck in it. */
+interface Kept {
+  readonly from: string;
+  readonly work: string;
+  readonly deck: Job["deck"];
+}
+
+/** What is in the folder of an opening that the check didn't put there, or nothing. */
+function changeOf({ work, deck }: Kept): string | undefined {
+  try {
+    const strange = fs
+      .readdirSync(work)
+      .filter(
+        (name) =>
+          name !== deck?.name &&
+          !/^(?:job\.json|answer\.jsonl|slide-\d+\.png)$/.test(name),
+      );
+    if (strange.length > 0)
+      return `${strange.join(", ")} came into the folder of its copy, so that folder stays`;
+    if (
+      deck !== undefined &&
+      !fs.readFileSync(path.join(work, deck.name)).equals(deck.bytes)
+    )
+      return "its copy was changed and saved, so it stays";
+    return undefined;
+  } catch (cause) {
+    return `its copy can't be read, so it stays: ${messageOf(cause)}`;
+  }
+}
+
 class Runner {
   readonly ledger = new Ledger();
   /** A helper that didn't end. It may still drive PowerPoint, so nothing else may. */
   stuck: string | undefined;
   #folder: string | undefined;
   #count = 0;
-  readonly #kept: Array<{ readonly from: string; readonly work: string }> = [];
+  readonly #kept: Array<Kept> = [];
+  /** What changed in a folder of a copy, by that folder. */
+  readonly #changed = new Map<string, string>();
 
   readonly machine: Machine;
   readonly #limit: number;
@@ -227,7 +265,7 @@ class Runner {
     clearTimeout(timer);
     const answer = new Answer(path.join(work, "answer.jsonl"), opening);
     this.ledger.add(from, answer);
-    this.#kept.push({ from, work });
+    this.#kept.push({ from, work, deck });
     if (isLate) {
       const id = answer.of("helper")[0]?.id;
       this.stuck = `The PowerShell of ${from}${id === undefined ? "" : ` with the ID ${String(id)}`} didn't end, and may still work in PowerPoint`;
@@ -240,21 +278,36 @@ class Runner {
   clean(isAll = false): ReadonlyArray<string> {
     const stay: Array<string> = [];
     if (this.stuck !== undefined) return [this.machine.root];
-    for (const one of this.#kept)
-      if (!this.ledger.isClosed(one.from)) stay.push(one.work);
+    for (const one of this.#kept) {
+      if (!fs.existsSync(one.work)) continue;
+      const change = this.ledger.isClosed(one.from) ? changeOf(one) : undefined;
+      if (change === undefined) this.#changed.delete(one.work);
+      else this.#changed.set(one.work, `${one.from}: ${change}`);
+      if (change !== undefined || !this.ledger.isClosed(one.from))
+        stay.push(one.work);
       else
         try {
           fs.rmSync(one.work, { recursive: true, force: true });
         } catch {
           stay.push(one.work);
         }
+    }
     if (isAll && stay.length === 0)
       try {
+        const strange = fs
+          .readdirSync(this.machine.root)
+          .filter((name) => !SCRIPTS.includes(name));
+        if (strange.length > 0) return [this.machine.root];
         fs.rmSync(this.machine.root, { recursive: true, force: true });
       } catch {
         stay.push(this.machine.root);
       }
     return stay;
+  }
+
+  /** A change that somebody saved in a copy, or a file that somebody put beside it. */
+  get changes(): ReadonlyArray<string> {
+    return [...this.#changed.values()];
   }
 }
 
@@ -362,7 +415,19 @@ function judgeProgram(row: Row, deck: Deck, isOld: boolean, answer: Answer) {
   return faults;
 }
 
-const PNG = Buffer.from("89504e470d0a1a0a", "hex");
+/** Whether a file is a whole PNG with at least one point. */
+function isPicture(bytes: Buffer) {
+  const end = Buffer.from("0000000049454e44ae426082", "hex");
+  return (
+    bytes
+      .subarray(0, 16)
+      .equals(Buffer.from("89504e470d0a1a0a0000000d49484452", "hex")) &&
+    bytes.length > 57 &&
+    bytes.readUInt32BE(16) > 0 &&
+    bytes.readUInt32BE(20) > 0 &&
+    bytes.subarray(-12).equals(end)
+  );
+}
 function keepPictures(work: string, to: string, count: number) {
   const names = Array.from(
     { length: count },
@@ -372,7 +437,7 @@ function keepPictures(work: string, to: string, count: number) {
   const missing = names.filter((name) => {
     const file = path.join(work, name);
     const bytes = fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0);
-    if (!bytes.subarray(0, 8).equals(PNG)) return true;
+    if (!isPicture(bytes)) return true;
     fs.writeFileSync(path.join(to, name), bytes, { flag: "wx" });
     return false;
   });
@@ -382,8 +447,10 @@ function keepPictures(work: string, to: string, count: number) {
 }
 
 const said = (answer: Answer) =>
-  answer.of("dialog").map(({ words, isRead }) => ({
+  answer.of("dialog").map(({ title, words, isRead }) => ({
     isRead,
+    // The title is a name and says nothing about the deck.
+    body: words.filter((word) => word !== title),
     text: words.length === 0 ? "(no words)" : words.join(" / "),
   }));
 
@@ -402,14 +469,26 @@ function judgeDoubleClick(deck: Deck, answer: Answer) {
   ].map((text) => `After a double-click: ${text}`);
 }
 
-/** Whether a dialog speaks of the content of a deck. A name or a path of a file never counts, and neither does another reason. */
-export function isAboutContent(text: string): boolean {
-  const words = text
-    .replaceAll(/(?:[A-Za-z]:|\\\\|\/)?[^\s"'“”„:*?<>|]*\.ppt[xm]/gi, " ")
+/**
+ * Whether a dialog offers to repair the content of a deck. A name or a path of a file never counts, also one with spaces, and neither does
+ * another reason.
+ */
+export function isAboutContent(body: ReadonlyArray<string>): boolean {
+  const words = body
+    .map((text) =>
+      text
+        // A path up to the name of a deck, then any other path up to the end of its line, and then a name alone.
+        .replaceAll(/(?:[A-Za-z]:[\\/]|\\\\|\/(?=\S))[^\n]*?\.ppt[xm]/gi, " ")
+        .replaceAll(/(?:[A-Za-z]:[\\/]|\\\\|(?<!\S)\/(?=\S))[^\n]*/g, " ")
+        .replaceAll(/["'“”„][^"'“”„\n]*\.ppt[xm]["'“”„]/gi, " ")
+        .replaceAll(/\S+\.ppt[xm]/gi, " "),
+    )
+    .join("\n")
     .toLowerCase();
   return (
     /(?:problem with (?:the |its )?content|problem med indhold)/.test(words) &&
-    !/denied|permission|cannot find|can't find|n.gtet adgang/.test(words)
+    /repair|repar/.test(words) &&
+    !/denied|permission|cannot find|can['’]t find|n.gtet adgang/.test(words)
   );
 }
 
@@ -573,7 +652,7 @@ async function checkDamaged(runner: Runner, rows: ReadonlyArray<Row>) {
     row.faults.push(
       "PowerPoint showed it, so this check wouldn't notice a damaged deck",
     );
-  else if (!dialogs.some(({ isRead, text }) => isRead && isAboutContent(text)))
+  else if (!dialogs.some(({ isRead, body }) => isRead && isAboutContent(body)))
     row.unchecked.push(
       "Nothing that PowerPoint said is about the content, so nobody knows whether it noticed the damage",
     );
@@ -699,7 +778,9 @@ async function openAll(
         ...runner.ledger.own,
       ]),
     );
-  for (const folder of runner.clean(true))
+  const stay = runner.clean(true);
+  faults.push(...runner.changes);
+  for (const folder of stay)
     notes.push(
       `The copies in ${folder} stay. Delete them by hand once nothing has them open.`,
     );

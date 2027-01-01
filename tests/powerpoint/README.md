@@ -20,7 +20,7 @@ You need Windows with PowerPoint and Excel, and Linux in WSL on the same compute
 | 2      | Nothing was opened, because something has to change first, such as an open PowerPoint |
 | 3      | There is no fault, but something couldn't be checked. The report says what, and why   |
 
-With numbers behind `RESULTS`, such as `06 25`, it checks only those decks. `--limit SECONDS` changes how long one opening may take, which is 600 seconds otherwise. Ctrl+C finishes the deck that is open and then stops.
+With numbers behind `RESULTS`, such as `06 25`, it checks only those decks. `18` alone always ends with 3, because the check damages a copy of a deck without macros, and there is none then. `--limit SECONDS` changes how long one opening may take, which is 600 seconds otherwise. Ctrl+C finishes the deck that is open and then stops.
 
 ## What the check does
 
@@ -31,7 +31,7 @@ With numbers behind `RESULTS`, such as `06 25`, it checks only those decks. `--l
 
 ## What stays open
 
-The check works on copies in a folder of its own. It ends no program by force. It closes only a deck or a workbook that it opened itself and that says that nothing changed in it. PowerPoint and Excel are asked to quit only when they are shown to belong to the check and nothing is open in them. All else stays open and is in the report, with the ID of its process and the folder of its copy. Look at it, close it, and delete that folder.
+The check works on copies in a folder of its own. It ends no program by force. It closes only a deck or a workbook that it opened itself and that says that nothing changed in it. PowerPoint and Excel are asked to quit only when they are shown to belong to the check and nothing is open in them. An answer that fails counts as open. A copy that somebody changed and saved is a fault and stays too. All else stays open and is in the report, with the ID of its process and the folder of its copy. Look at it, close it, and delete that folder.
 
 ## What to know
 
@@ -49,6 +49,7 @@ The check works on copies in a folder of its own. It ends no program by force. I
 | `check.ps1`                       | One opening: what is asked, compared and closed. It decides what may be closed        |
 | `office.ps1`                      | Everything that touches Windows and Office                                            |
 | `answer.ts`                       | What one opening wrote, and what may be open after it                                 |
+| `windows.ps1`                     | Tries the reader of dialogs on real windows, in the test on a computer with Windows   |
 | `made.ts`, `run.ts`, `stand-ins/` | Small decks and a computer without Office, for `tests/powerpoint.test.ts`             |
 
 When PowerPoint gets a new type of part, `read.ts` refuses the deck until somebody adds the type there. When PowerPoint words its question about a damaged deck in another way, the report shows those words, and `isAboutContent` in `check.ts` has to learn them.

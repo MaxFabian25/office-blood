@@ -129,7 +129,14 @@ function Get-RunningPowerPoint([string] $deck) {
   if ($open) { $open.Application }
 }
 function Get-RunningExcel { [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application') }
-function Open-LikeDoubleClick([string] $file) { Start-Process -FilePath $file }
+# Gives the process that Windows started for it, or nothing when Windows names none.
+function Open-LikeDoubleClick([string] $file) {
+  $process = [Diagnostics.Process]::Start((New-Object Diagnostics.ProcessStartInfo $file -Property @{ UseShellExecute = $true }))
+  if (-not $process) { return }
+  $start = $null
+  try { $start = $process.StartTime.ToUniversalTime().Ticks.ToString() } catch { }
+  if ($start) { @{ id = $process.Id; start = $start } }
+}
 function Clear-References {
   foreach ($one in $args) { if ($null -ne $one -and [Runtime.InteropServices.Marshal]::IsComObject($one)) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($one) } }
   foreach ($round in 1, 2) { [GC]::Collect(); [GC]::WaitForPendingFinalizers() }

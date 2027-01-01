@@ -23,7 +23,10 @@ function New-Process([string] $name, [string] $command = '') {
 }
 function Get-Alive([string] $name) { @($World.processes | Where-Object { $_.name -eq $name -and ($_.ends -lt 0 -or $_.ends -gt $World.clock) }) }
 function Stop-Alive($process, [int] $delay) { $process.ends = $World.clock + $delay; Save-World }
-function Add-Getter($object, [string] $name, [scriptblock] $get) { Add-Member -InputObject $object -MemberType ScriptProperty -Name $name -Value $get }
+# $World.fail names the properties that fail, as they do in an Office that is busy or ending.
+function Add-Getter($object, [string] $name, [scriptblock] $get) {
+  Add-Member -InputObject $object -MemberType ScriptProperty -Name $name -Value ([scriptblock]::Create("if (@(`$World.fail) -contains '$name') { throw '$name failed' }`n$get"))
+}
 function Add-Call($object, [string] $name, [scriptblock] $call) { Add-Member -InputObject $object -MemberType ScriptMethod -Name $name -Value $call }
 function Read-Plain([string] $text) {
   $kind, $rest = $text -split ':', 2
@@ -61,7 +64,7 @@ function New-Workbook($excel, $book) {
       param($name)
       if ($name -cne $this.book.sheet) { throw "There is no sheet $name" }
       $sheet = [pscustomobject]@{ book = $this.book }
-      Add-Call $sheet 'Range' { param($place) Send-Event 'cell' $this.book.deck $this.book.chart; [pscustomobject]@{ Value2 = (Read-Plain $(if ($this.book.cells.$place) { $this.book.cells.$place } else { 'nothing' })) } }
+      Add-Call $sheet 'Range' { param($place) Send-Event 'cell' $this.book.deck $this.book.chart; $range = [pscustomobject]@{ text = $(if ($this.book.cells.$place) { $this.book.cells.$place } else { 'nothing' }) }; Add-Getter $range 'Value2' { Read-Plain $this.text }; $range }
       $sheet
     }
     $sheets
@@ -76,6 +79,7 @@ function New-Workbook($excel, $book) {
 }
 function New-ExcelObject($process) {
   $object = [pscustomobject]@{ process = $process; Hwnd = [int] ($process.id * 10) }
+  Add-Getter $object 'ProtectedViewWindows' { [pscustomobject]@{ Count = [int] $this.process.views } }
   Add-Getter $object 'Workbooks' {
     $books = [pscustomobject]@{ process = $this.process }
     Add-Getter $books 'Count' { Send-Event 'book-count'; if ($this.process.ends -ge 0) { throw 'Excel is ending' }; if ($this.process.answers) { @($this.process.books).Count } }
@@ -127,7 +131,7 @@ function New-List($items) {
 function New-DeckObject($process, $deck) {
   $shown = $Decks.$(Split-Path -Leaf $deck.path)
   if (-not $shown) { $shown = [pscustomobject]@{ slides = 1; charts = @() } }
-  $object = [pscustomobject]@{ process = $process; deck = $deck; shown = $shown; FullName = $deck.path }
+  $object = [pscustomobject]@{ process = $process; deck = $deck; shown = $shown; FullName = $deck.path; ReadOnly = [int] $World.readOnly; Windows = (New-List @(1)) }
   Add-Getter $object 'Saved' { Send-Event 'deck-saved' $this.deck.path; if ($null -ne $this.deck.saved) { [int] $this.deck.saved } }
   Add-Getter $object 'Slides' {
     $slides = for ($i = 1; $i -le $this.shown.slides; $i++) {
@@ -144,7 +148,7 @@ function New-DeckObject($process, $deck) {
       Add-Call $slide 'Export' {
         param($file)
         Send-Event 'export' $this.deck.path
-        [IO.File]::WriteAllBytes($file, [Convert]::FromBase64String('iVBORw0KGgo='))
+        [IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($World.picture))
       }
       $slide
     }
@@ -154,6 +158,7 @@ function New-DeckObject($process, $deck) {
     Write-Log "closed $(Split-Path -Leaf $this.deck.path) of a $((Split-Path -Leaf (Split-Path -Parent $this.deck.path)) -replace '^\d+-')$(if ($this.deck.saved -ne -1) { ', changed' })"
     $this.process.decks = @($this.process.decks | Where-Object { $_.path -ne $this.deck.path })
     Save-World
+    Send-Event 'deck-closed' $this.deck.path
   }
   $object
 }
@@ -201,10 +206,12 @@ function Open-LikeDoubleClick([string] $file) {
   Send-Event 'click' $file
   if ($World.skip) { return }
   $process = @(Get-Alive 'POWERPNT')[0]
-  if (-not $process) { $process = New-Process 'POWERPNT' '"POWERPNT.EXE" "deck"' }
+  $isNew = -not $process
+  if ($isNew) { $process = New-Process 'POWERPNT' '"POWERPNT.EXE" "deck"' }
   if ((Split-Path -Leaf $file) -eq 'one-slide-is-cut.pptx') { $process.dialogs += [pscustomobject]@{ window = 77; title = 'Microsoft PowerPoint'; words = @($World.damage) } }
   else { $process.decks += [pscustomobject]@{ path = $file; saved = -1 } }
   Save-World
+  if ($isNew) { @{ id = $process.id; start = $process.start } }
   Send-Event 'clicked' $file
 }
 function Get-Dialogs([int] $process) {

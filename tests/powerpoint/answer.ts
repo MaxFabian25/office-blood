@@ -52,6 +52,7 @@ const Line = Schema.Union([
   }),
   line("dialog", {
     window: Schema.String,
+    title: Schema.String,
     words: Values,
     isRead: Schema.Boolean,
   }),

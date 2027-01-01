@@ -37,6 +37,26 @@ const say = (
   );
 };
 
+// CI has no Windows, so only a computer with one runs this.
+test.skipIf(!fs.existsSync(POWERSHELL))(
+  "real windows are read and closed, and a real object that fails doesn't look empty",
+  () => {
+    const cwd = "/mnt/c/Windows";
+    const file = path.join(import.meta.dirname, "powerpoint/windows.ps1");
+    const at = Bun.spawnSync(["wslpath", "-w", file]).stdout.toString().trim();
+    const { stdout, stderr } = Bun.spawnSync(
+      [
+        POWERSHELL,
+        ...["-NoProfile", "-NonInteractive", "-STA"],
+        ...["-ExecutionPolicy", "Bypass", "-File", at],
+      ],
+      { cwd },
+    );
+    expect(stdout.toString().trim(), stderr.toString()).toBe("All good");
+  },
+  PATIENCE,
+);
+
 /** The programs that still run, such as `EXCEL 7`. */
 const running = ({ processes, clock }: Result) =>
   processes
@@ -317,7 +337,92 @@ for (const [what, on] of [
       },
     );
 
+say(
+  "a cell that can't be read isn't an empty one",
+  {
+    only: ["27"],
+    on: `if ($event -eq 'activated') { $World.fail = @('Value2') }`,
+  },
+  (result) => {
+    expect(result.code).toBe(1);
+    expect(result.report).toContain("Value2 failed");
+  },
+);
+for (const [what, on] of [
+  ["a list of workbooks that can't be read", "$World.fail = @('Workbooks')"],
+  [
+    "a number of files in Protected View that can't be read",
+    "$World.fail = @('ProtectedViewWindows')",
+  ],
+  ["a file in Protected View", "@(Get-Alive 'EXCEL')[-1].views = 1"],
+] as const)
+  say(
+    `${what} keeps the Excel behind a chart open`,
+    {
+      only: ["27"],
+      on: `if ($event -eq 'book-closed' -and $chart -eq 1) { ${on} }`,
+    },
+    (result) => {
+      expect(result.code).toBe(1);
+      // The second chart has an Excel of its own.
+      expect(
+        quits(result).filter((x) => x.includes("Excel")).length,
+      ).toBeLessThan(2);
+      expect(running(result).join()).toContain("EXCEL");
+      expect(result.report).toContain("stays");
+    },
+  );
+say(
+  "an Excel from before whose start couldn't be read then isn't a new one",
+  {
+    only: ["27"],
+    world: { reuse: "", processes: [program(7, "EXCEL", { start: "" })] },
+    on: `if ($event -eq 'activate') { @(Get-Alive 'EXCEL')[0].start = '17' }`,
+  },
+  (result) => {
+    expect(result.code).toBe(1);
+    expect(running(result)).toContain("EXCEL 7");
+    expect(result.log.join()).not.toMatch(/workbook|Excel/);
+  },
+);
+
 // ---- "Edit Data" of the old template
+
+say(
+  "an Excel that comes at the last moment before deck 01 closes keeps it open",
+  {
+    only: ["01"],
+    on: `if ($event -eq 'deck-saved' -and @(Get-Alive 'EXCEL').Count -eq 0) { $e = New-Process 'EXCEL'; $e.books += [pscustomobject]@{ key = 1; name = 'Chart'; saved = $false } }`,
+  },
+  (result) => {
+    expect(result.code).toBe(1);
+    expect(result.log.join()).not.toContain(
+      `closed ${copyOf("01")} of a program`,
+    );
+    expect(result.copies.join()).toContain(copyOf("01"));
+  },
+);
+say(
+  'an Excel that needs a second to come up after a failed "Edit Data" counts',
+  {
+    only: ["01"],
+    on: `if ($event -eq 'activate' -and $chart -eq 3) { $World.skip = $World.clock } elseif ($event -eq 'wait' -and $World.skip -and $World.clock -ge $World.skip + 1500 -and @(Get-Alive 'EXCEL').Count -eq 0) { $e = New-Process 'EXCEL'; $e.books += [pscustomobject]@{ key = 1; name = 'Chart'; saved = $false } }`,
+  },
+  (result) => {
+    expect(result.code).toBe(1);
+    expect(result.log.join()).not.toContain(
+      `closed ${copyOf("01")} of a program`,
+    );
+  },
+);
+say(
+  "deck 01 that can't be written isn't the known failure",
+  { only: ["01"], world: { readOnly: -1 } },
+  (result) => {
+    expect(result.code).toBe(1);
+    expect(result.report).toContain("can't be written or has no window");
+  },
+);
 
 say(
   'an Excel that came while "Edit Data" failed can have its workbook, so the deck stays open',
@@ -372,6 +477,44 @@ say(
     expect(result.log).toContain(`closed ${copyOf("24")} of a program`);
   },
 );
+for (const [where, event, opening] of [
+  ["after a program opened it", "export", "program"],
+  ["after the double-click", "clicked", "double-click"],
+] as const)
+  say(
+    `a deck that somebody changed and saved ${where} stays, with its copy`,
+    {
+      on: `if ($event -eq '${event}' -and $deck -eq '24') { [IO.File]::AppendAllText($spec.deck, 'x') }`,
+    },
+    (result) => {
+      expect(result.code).toBe(1);
+      expect(result.log.join()).not.toContain(
+        `closed ${copyOf("24")} of a ${opening}`,
+      );
+      expect(result.copies.join()).toContain(`-${opening}/${copyOf("24")}`);
+    },
+  );
+for (const [what, on] of [
+  [
+    "a change that is saved while the deck closes",
+    "[IO.File]::AppendAllText($spec.deck, 'x')",
+  ],
+  [
+    "somebody's file beside the copy",
+    "[IO.File]::WriteAllText((Join-Path $folder 'mine.pptx'), 'x')",
+  ],
+] as const)
+  say(
+    `${what} is a fault, and isn't deleted`,
+    {
+      on: `if ($event -eq 'deck-closed' -and $deck -eq '24' -and $spec.job -eq 'program') { ${on} }`,
+    },
+    (result) => {
+      expect(result.code).toBe(1);
+      expect(result.copies.join()).toContain(`-program/${copyOf("24")}`);
+      expect(result.copies.join()).not.toContain("-double-click/");
+    },
+  );
 say(
   "a deck that somebody changed after the double-click stays open",
   {
@@ -404,6 +547,64 @@ say(
     expect(result.code).toBe(1);
     expect(result.log.join()).not.toMatch(/opened|closed|asked/);
     expect(running(result).length).toBe(1);
+  },
+);
+for (const [what, on] of [
+  [
+    "with the same deck",
+    "$p.decks += [pscustomobject]@{ path = $spec.deck; saved = -1 }",
+  ],
+  ["without a deck", ""],
+  [
+    "with a question",
+    "$p.dialogs += [pscustomobject]@{ window = 5; title = 'PowerPoint'; words = @('Save your changes?') }",
+  ],
+] as const)
+  say(
+    `a PowerPoint ${what} that comes at the double-click, and that Windows didn't start for it, is left alone`,
+    {
+      on: `if ($event -eq 'click' -and $deck -eq '24') { $World.skip = $true; $p = New-Process 'POWERPNT' '/AUTOMATION'; ${on} }`,
+    },
+    (result) => {
+      expect(result.code).toBe(1);
+      expect(result.report).toContain("the double-click's");
+      expect(running(result).join()).toMatch(/^POWERPNT \d+$/);
+      expect(result.log.join()).not.toMatch(
+        /of a double-click|closed the dialog/,
+      );
+      // The one before was for the opening by a program.
+      expect(quits(result).length).toBe(1);
+      expect(result.copies.join()).toContain(`-double-click/${copyOf("24")}`);
+    },
+  );
+say(
+  "a PowerPoint that is new and has something open already is somebody else's",
+  {
+    on: `if ($event -eq 'new-powerpoint') { $p = New-Process 'POWERPNT' '/AUTOMATION'; $p.decks += [pscustomobject]@{ path = 'C:\\mine.pptx'; saved = -1 } }`,
+  },
+  (result) => {
+    expect(result.code).toBe(1);
+    expect(result.log.join()).not.toMatch(/opened|closed|asked/);
+  },
+);
+for (const list of ["Presentations", "ProtectedViewWindows"])
+  say(
+    `a PowerPoint whose ${list} can't be read stays`,
+    {
+      on: `if ($event -eq 'deck-closed') { @(Get-Alive 'POWERPNT')[0].decks += [pscustomobject]@{ path = 'C:\\mine.pptx'; saved = 0 }; $World.fail = @('${list}') }`,
+    },
+    (result) => {
+      expect(result.code).toBe(1);
+      expect(quits(result)).toEqual([]);
+      expect(running(result).length).toBe(1);
+    },
+  );
+say(
+  "a file that is no whole picture is a fault",
+  { world: { picture: "iVBORw0KGgo=" } },
+  (result) => {
+    expect(result.code).toBe(1);
+    expect(result.report).toContain("no picture of slide-01.png, slide-02.png");
   },
 );
 say(
@@ -555,6 +756,11 @@ for (const words of [
   "Access denied to C:\\\\Temp\\\\damaged.pptx",
   "PowerPoint cannot find problem with content.pptx. Check the path and file name.",
   "You don't have permission. There is a problem with content in it.",
+  "Unable to open and repair C:\\\\problem with content here\\\\one-slide-is-cut.pptx",
+  "Unable to open and repair C:\\\\problem with content here",
+  "PowerPoint can't repair 'problem with content.pptx'.",
+  "Online content is disabled. Repair Office?",
+  "There is a problem with content controls.",
 ])
   say(
     `"${words}" doesn't show that the damage was noticed`,
@@ -691,6 +897,8 @@ const CHART = "ppt/charts/chart1.xml";
 const CHART_RELS = "ppt/charts/_rels/chart1.xml.rels";
 const VBA =
   '<Relationship Id="rId9" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="charts/chart1.xml"/></Relationships>';
+const MC =
+  'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable';
 const IGNORED = (space: string) =>
   `<x:sldId xmlns:x="${space}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x" id="300"/></p:sldIdLst>`;
 
@@ -707,7 +915,7 @@ for (const [what, change, fault] of [
   ],
   [
     "a workbook outside of the deck",
-    edit(CHART_RELS, 'xlsx"', 'xlsx" TargetMode="External"'),
+    edit(CHART_RELS, /Target="[^"]*"/, 'Target="Book1" TargetMode="External"'),
     "lies outside",
   ],
   [
@@ -797,6 +1005,15 @@ for (const [what, change, fault] of [
       "</p:sldIdLst>",
       IGNORED("http://purl.oclc.org/ooxml/presentationml/main"),
     ),
+    "to be ignored",
+  ],
+  [
+    "a slide of the other form",
+    edit(
+      MAIN,
+      "</p:sldIdLst>",
+      '<x:sldId xmlns:x="http://purl.oclc.org/ooxml/presentationml/main" id="300"/></p:sldIdLst>',
+    ),
     "mixes the two forms",
   ],
   [
@@ -820,6 +1037,41 @@ for (const [what, change, fault] of [
       wide(TYPES),
     ),
     "has macros",
+  ],
+  [
+    "macros that the types want to be ignored",
+    edit(
+      TYPES,
+      "</Types>",
+      `<x:Default xmlns:x="http://schemas.openxmlformats.org/package/2006/content-types" ${MC}="x" Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>`,
+    ),
+    "to be ignored",
+  ],
+  [
+    "macros that a relation in an unknown form names",
+    edit(
+      MAIN_RELS,
+      "</Relationships>",
+      `<x:Relationship xmlns:x="urn:new" ${MC}="x" Id="rId9" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="charts/chart1.xml"/></Relationships>`,
+    ),
+    "an element that may be ignored",
+  ],
+  [
+    "a workbook outside that is inside too",
+    edit(
+      CHART_RELS,
+      /Type="[^"]*" Target="[^"]*"/,
+      `Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="../embeddings/./Book1.xlsx" TargetMode="External"`,
+    ),
+    "and the archive has that part",
+  ],
+  [
+    "1E-400 beside 0",
+    all(
+      edit(CHART, "<c:v>3.5</c:v>", "<c:v>0</c:v>"),
+      inBook("<v>3.5</v>", "<v>1E-400</v>"),
+    ),
+    "too small to be compared",
   ],
   [
     "macros in a part that hides them",

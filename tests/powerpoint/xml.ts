@@ -18,6 +18,10 @@ const XMLNS = "http://www.w3.org/2000/xmlns/";
 export const FORMS =
   "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
+/** The namespaces of the standard, in both forms. */
+const OURS =
+  /^http:\/\/(?:schemas\.openxmlformats\.org|purl\.oclc\.org\/ooxml)\//;
+
 const NAME = String.raw`[\p{L}_][\p{L}\p{N}\p{M}_.\-·]*`;
 const FULL = String.raw`(?:${NAME}:)?${NAME}`;
 const SPACE = String.raw`[ \t\r\n]`;
@@ -207,6 +211,10 @@ function started(full: string, values: string, outer: Open): Open {
     .split(/\s+/)
     .filter((prefix) => prefix !== "")
     .map((prefix) => split(`${prefix}:x`, "").space);
+  // Office ignores only what it doesn't know, so a reader that ignored one of these would see less than Office does.
+  const known = ignored.find((space) => OURS.test(space));
+  if (known !== undefined)
+    throw new Error(`<${full}> wants ${known} to be ignored`);
   return {
     full,
     scope,
@@ -227,6 +235,18 @@ export const elements = (element: Element): ReadonlyArray<Element> =>
   element.inside.filter(
     (x): x is Element => typeof x !== "string" && !x.ignorable.has(x.space),
   );
+
+/** The elements of a list in which nothing may be ignored, such as the one of the types. */
+export function listed(
+  element: Element,
+  ...names: ReadonlyArray<string>
+): ReadonlyArray<Element> {
+  only(element, ...names);
+  const all = element.inside.filter((x) => typeof x !== "string");
+  if (all.length !== elements(element).length)
+    throw new Error(`<${element.name}> has an element that may be ignored`);
+  return all;
+}
 
 /** Every element below another one, in the order of the document. */
 export function* below(element: Element): Generator<Element> {

@@ -37,6 +37,10 @@ const World = Schema.decodeUnknownSync(
 export const DAMAGE =
   "PowerPoint found a problem with content in one-slide-is-cut.pptx. PowerPoint can attempt to repair the presentation.";
 
+/** One point, as a PNG. */
+const PICTURE =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==";
+
 export const program = (
   id: number,
   name: "POWERPNT" | "EXCEL",
@@ -118,6 +122,9 @@ async function runOnce({
         log: [],
         settings: [],
         damage: [DAMAGE],
+        fail: [],
+        readOnly: 0,
+        picture: PICTURE,
         excelDelay: 1500,
         noSeries: false,
         noBook: false,
