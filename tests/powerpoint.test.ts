@@ -47,8 +47,12 @@ test.skipIf(!fs.existsSync(POWERSHELL))(
     const { stdout, stderr } = Bun.spawnSync(
       [
         POWERSHELL,
-        ...["-NoProfile", "-NonInteractive", "-STA"],
-        ...["-ExecutionPolicy", "Bypass", "-File", at],
+        "-NoProfile",
+        "-STA",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        at,
       ],
       { cwd },
     );
