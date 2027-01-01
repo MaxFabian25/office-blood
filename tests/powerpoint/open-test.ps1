@@ -140,10 +140,20 @@ foreach ($case in @(2, $false), @(4, $false), @(1, $true), @(3, $true), @('2', $
   $settings = @{ 'K' = New-Key @{ VBAWarnings = $case[0] } }
   Assert-Same "VBAWarnings $($case[0]) as $(if ($null -ne $case[0]) { $case[0].GetType().Name })" $case[1] ([bool](Get-MacroDoubt $folder @('K')))
 }
-foreach ($case in @('C:\Users\somebody\temp\', $true), @('C:\', $true), @('C:\Users\somebody\Tem', $false), @('D:\', $false), @('', $false)) {
+foreach ($case in @('C:\Users\somebody\temp\', $true), @('C:\', $true), @('C:\Users\somebody\Tem', $false), @('D:\', $false), @('', $false),
+  @('C:\Users\nobody\..\somebody\temp', $true), @('C:/Users/somebody/temp/', $true), @('C:\Users\nobody\..\somebody\temp2', $false)) {
   $settings = @{ 'K' = New-Key @{}; 'K\Trusted Locations' = New-Key @{ Path = $case[0] } }
   Assert-Same "the trusted folder '$($case[0])'" $case[1] ([bool](Get-MacroDoubt $folder @('K')))
 }
+
+foreach ($path in '\\server\share', '\\?\C:\Users', '%NoSuchName%\x', 'D:\NOSUCH~1', 'Users') {
+  $settings = @{ 'K' = New-Key @{}; 'K\Trusted Locations' = New-Key @{ Path = $path } }
+  $script:doubt = $null
+  function Get-SecurityKeys { 'K' }
+  Update-Doubt $folder
+  Assert-Like "the trusted folder '$path', which can't be compared" "*Nobody knows where*" $script:doubt
+}
+$script:doubt = $null
 
 # ---- The double-click
 
@@ -152,8 +162,8 @@ $clicks = New-Object Collections.ArrayList
 function Invoke-DoubleClick([string] $path, [string] $class) { [void]$clicks.Add("$class $path"); $script:clickCode }
 $clickCode = 0
 $settings = @{}
-function Get-SecurityKeys { 'K' }
-function New-Click([string] $file, [bool] $macros, [bool] $first) { [pscustomobject]@{ path = "$folder\$file"; macros = $macros; first = $first } }
+function Get-FileHash { param([string] $LiteralPath, $Algorithm) @{ Hash = 'AB' } }
+function New-Click([string] $file, [bool] $macros, [bool] $first, [string] $sum = 'ab') { [pscustomobject]@{ path = "$folder\$file"; sum = $sum; macros = $macros; first = $first } }
 Assert-Same 'a click' $true (Open-Deck (New-Click '24.pptx' $false $true)).clicked
 Assert-Same 'a click on a deck with macros' $true (Open-Deck (New-Click '18.pptm' $true $false)).clicked
 Assert-Same 'the classes' @("PowerPoint.Show.12 $folder\24.pptx", "PowerPoint.ShowMacroEnabled.12 $folder\18.pptm") @($clicks)
@@ -161,6 +171,7 @@ $clickCode = 2
 Assert-Same 'a click that Windows refuses' 'file' (Open-Deck (New-Click '24.pptx' $false $false)).why
 $clickCode = 0
 $clicks.Clear()
+Assert-Same 'a click on a copy that somebody changed' 'Somebody changed its copy' (Open-Deck (New-Click '24.pptx' $false $false 'cd')).said
 $programs = @((Get-Process -Id $PID).ProcessName)
 Assert-Same 'a click while Office runs already' 'running' (Open-Deck (New-Click '24.pptx' $false $true)).why
 Assert-Same 'a click while a dialog is open' 'windows' (Open-Deck (New-Click '24.pptx' $false $false)).why
@@ -171,7 +182,7 @@ Assert-Same 'macros that may run' 'macros' (Open-Deck (New-Click '18.pptm' $true
 $settings = @{}
 Assert-Same 'macros that could run before' 'macros' (Open-Deck (New-Click '18.pptm' $true $false)).why
 Assert-Same 'nothing was clicked' 0 $clicks.Count
-foreach ($name in 'Test-Path', 'Get-Item', 'Get-ChildItem') { Remove-Item "function:$name" }
+foreach ($name in 'Test-Path', 'Get-Item', 'Get-ChildItem', 'Get-FileHash') { Remove-Item "function:$name" }
 
 # ---- PowerPoint
 
@@ -205,13 +216,16 @@ $work = Join-Path ([IO.Path]::GetTempPath()) "office-blood-test-$([guid]::NewGui
 [void](New-Item -ItemType Directory $work)
 $path = "$work\24.pptx"
 $deck = New-Fake @{
-  FullName = $path.ToUpperInvariant(); Slides = (New-List @($slide)); Windows = (New-List @(@{ Caption = '24-deck-from-nothing' }))
+  FullName = $path.ToUpperInvariant(); ReadOnly = 0; Slides = (New-List @($slide)); Windows = (New-List @(@{ Caption = '24-deck-from-nothing' }))
   PageSetup = @{ SlideWidth = 720; SlideHeight = 405 }
 }
 function Get-PowerPoint { @{ Presentations = @($deck) } }
 $programs = @((Get-Process -Id $PID).ProcessName)
 $state = Get-State ([pscustomobject]@{ path = $path })
 Assert-Same 'an open deck' @($true, 1, @(@(1, 3), @(1, 5)), $PID) @($state.open, $state.slides, $state.charts, $state.process.id)
+Assert-Same 'a deck that can be written' $false $state.readonly
+$deck.ReadOnly = -1
+Assert-Same 'a deck that is read-only' $true (Get-State ([pscustomobject]@{ path = $path })).readonly
 Assert-Same 'another deck' $false (Get-State ([pscustomobject]@{ path = "$work\25.pptx" })).open
 
 $ask = [pscustomobject]@{ path = $path; slide = 1; shape = 3; sheet = 'S1'; areas = @('B1', 'B2:B4'); to = "$work\24-slide-01.png"; width = 1280; height = 720 }

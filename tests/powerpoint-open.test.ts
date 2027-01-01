@@ -252,8 +252,8 @@ for (const [when, at] of [
     expect(out).toContain("## What is open\n\n- PowerPoint");
   });
 
-test("a change that somebody saves into a copy stays", async () => {
-  await open({
+test("a change that somebody saves into a copy stays, and the report says so", async () => {
+  const { code, out } = await open({
     numbers: ["24", "27"],
     plan: {
       mishaps: [{ at: "state", deck: "27", do: "write", file: nameOf("24") }],
@@ -264,7 +264,43 @@ test("a change that somebody saves into a copy stays", async () => {
       );
     },
   });
+  expect(code).toBe(1);
+  expect(about(out, nameOf("24"))).toContain("Somebody changed its copy");
+  expect(about(out, nameOf("27"))).toContain("good");
 });
+
+test("a copy that somebody changed before the double-click stays closed", async () => {
+  const { code, out } = await open({
+    numbers: ["06", "24", "27"],
+    plan: {
+      mishaps: [{ at: "state", deck: "06", do: "write", file: nameOf("24") }],
+    },
+    look: ({ clicks }) => {
+      expect(clicks.length).toBe(3);
+      expect(clicks.some((x) => x.startsWith("24"))).toBe(false);
+    },
+  });
+  expect(code).toBe(1);
+  expect(about(out, nameOf("24")).split("Somebody changed").length).toBe(2);
+});
+
+for (const [what, mishap, words] of [
+  ["goes", "remove", "isn't in the folder any more"],
+  ["is changed", "write", "Somebody changed 24-slide-01.png"],
+] as const)
+  test(`a picture that ${what} later doesn't count`, async () => {
+    const { code, out } = await open({
+      numbers: ["24"],
+      plan: {
+        mishaps: [
+          { at: "click", deck: "Damaged", do: mishap, file: "24-slide-01.png" },
+        ],
+      },
+    });
+    expect(code).toBe(1);
+    expect(about(out, nameOf("24"))).toContain(words);
+    expect(about(out, nameOf("24"))).toContain("1 of 2 slides have a picture");
+  });
 
 test("a file with the name of a picture stays and is a fault", async () => {
   const { code, out, whole } = await open({
@@ -409,6 +445,23 @@ test("a dialog that somebody closes while PowerPoint works is a fault all the sa
   expect(out).toContain("Cannot update links");
 }, 60_000);
 
+test("a dialog that goes away before PowerPoint answers ends the run too", async () => {
+  const { code, out, whole } = await open({
+    numbers: ["24", "27"],
+    plan: {
+      mishaps: [
+        { at: "picture", nth: 1, ...DIALOG, for: 700 },
+        { at: "picture", nth: 1, do: "slow", for: 1500 },
+      ],
+    },
+    look: ({ clicks }) => {
+      expect(clicks.length).toBe(1);
+    },
+  });
+  expect(code, whole).toBe(1);
+  expect(about(out, nameOf("24"))).toContain("Cannot update links");
+});
+
 test("PowerPoint is asked for nothing more while a dialog is open", async () => {
   await open({
     numbers: ["24"],
@@ -500,6 +553,26 @@ for (const [what, plan, words] of [
     { offer: "Opening NAME" },
     "didn't offer to repair it",
   ],
+  [
+    "it is only preparing",
+    { offer: "Preparing NAME.pptx for opening." },
+    "didn't offer to repair it",
+  ],
+  [
+    "it can't repair the file",
+    { offer: "PowerPoint cannot repair NAME.pptx." },
+    "didn't offer to repair it",
+  ],
+  [
+    "it can't even try to",
+    { offer: "PowerPoint cannot attempt to repair NAME.pptx." },
+    "didn't offer to repair it",
+  ],
+  [
+    "another PowerPoint gets its number while the words are read",
+    { mishaps: [{ at: "words", before: true, do: "replace" }] },
+    "has ended",
+  ],
 ] satisfies ReadonlyArray<readonly [string, Plan, string]>)
   test(`the damage doesn't count as noticed when ${what}`, async () => {
     const { code, out, whole } = await open({ numbers: ["24"], plan });
@@ -538,6 +611,64 @@ test("a start that Windows hides leaves the deck and the damage not checked", as
   expect(code, whole).toBe(3);
   expect(about(out, nameOf("24"))).toContain("Not checked");
   expect(about(out, "Damaged")).toContain("Not checked");
+});
+
+test("a start that Windows hides only at the damaged deck leaves it not checked", async () => {
+  const { code, out, whole } = await open({
+    numbers: ["24"],
+    plan: { mishaps: [{ at: "click", deck: "Damaged", do: "hide" }] },
+  });
+  expect(code, whole).toBe(3);
+  expect(about(out, nameOf("24"))).toContain("good");
+  expect(about(out, "Damaged")).toContain("Not checked: Windows hides");
+  expect(about(out, "Damaged")).toContain("noticed the damage");
+});
+
+test("a window that gets its title later is asked for again", async () => {
+  const { code, whole } = await open({
+    numbers: ["24"],
+    plan: {
+      mishaps: [
+        {
+          at: "state",
+          nth: 1,
+          do: "change",
+          from: '"process":{"name":"POWERPNT","id":7,"start":"start of 7"}',
+          to: '"process":null',
+        },
+      ],
+    },
+  });
+  expect(code, whole).toBe(0);
+});
+
+test("a deck that PowerPoint opens read-only is a fault", async () => {
+  const { code, out } = await open({
+    numbers: ["24"],
+    plan: {
+      mishaps: [
+        {
+          at: "state",
+          deck: "24",
+          do: "change",
+          from: '"readonly":false',
+          to: '"readonly":true',
+        },
+      ],
+    },
+  });
+  expect(code).toBe(1);
+  expect(about(out, nameOf("24"))).toContain("read-only");
+});
+
+test("the other decks are opened when Windows hides that start in between", async () => {
+  const { code, out, whole } = await open({
+    numbers: ["24", "27"],
+    plan: { mishaps: [{ at: "picture", deck: "24", nth: 1, do: "hide" }] },
+  });
+  expect(code, whole).toBe(3);
+  expect(about(out, nameOf("27"))).toContain("2 of 2 slides have a picture");
+  expect(about(out, nameOf("27"))).toContain("Not checked: Windows hides");
 });
 
 // ---- Charts
@@ -673,7 +804,7 @@ test("another count of slides or charts is a fault", async () => {
 
 // ---- Pictures
 
-function png(line: number, change?: (file: Buffer) => Buffer) {
+function pngOf(colour: number, points: Buffer, colours?: Buffer) {
   const chunk = (kind: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(kind, "latin1"), data]);
     const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
@@ -681,27 +812,35 @@ function png(line: number, change?: (file: Buffer) => Buffer) {
     sum.writeUInt32BE(crc32(body));
     return Buffer.concat([size, body, sum]);
   };
-  const points = Buffer.alloc(4 * 13);
-  points[13] = line;
-  const head = Buffer.from([0, 0, 0, 4, 0, 0, 0, 4, 8, 2, 0, 0, 0]);
-  const file = Buffer.concat([
+  const head = Buffer.from([0, 0, 0, 4, 0, 0, 0, 4, 8, colour, 0, 0, 0]);
+  return Buffer.concat([
     Buffer.from("\x89PNG\r\n\x1a\n", "latin1"),
     chunk("IHDR", head),
+    ...(colours === undefined ? [] : [chunk("PLTE", colours)]),
     chunk("IDAT", deflateSync(points)),
     chunk("IEND", Buffer.alloc(0)),
   ]);
+}
+function png(line: number, change?: (file: Buffer) => Buffer) {
+  const points = Buffer.alloc(4 * 13);
+  points[13] = line;
+  const file = pngOf(2, points);
   return change?.(file) ?? file;
 }
-test("only a whole picture counts", () => {
-  expect(pictureFault(png(4), 4, 4)).toBeUndefined();
-  expect(pictureFault(png(5), 4, 4)).toContain("nobody can read");
-  expect(pictureFault(png(0), 4, 5)).toContain("4 by 4");
-  expect(pictureFault(Buffer.alloc(0), 4, 4)).toContain("isn't a PNG");
+test("only a whole picture counts", async () => {
+  expect(await pictureFault(png(4), 4, 4)).toBeUndefined();
+  expect(await pictureFault(png(5), 4, 4)).toContain("nobody can read");
+  expect(await pictureFault(png(0), 4, 5)).toContain("4 by 4");
+  expect(await pictureFault(Buffer.alloc(0), 4, 4)).toContain("isn't a PNG");
   const cut = png(0, (x) => x.subarray(0, x.length - 5));
-  expect(pictureFault(cut, 4, 4)).toContain("too early");
+  expect(await pictureFault(cut, 4, 4)).toContain("too early");
   const wrong = png(0, (x) => {
     x[45] = (x[45] ?? 0) ^ 1;
     return x;
   });
-  expect(pictureFault(wrong, 4, 4)).toContain("checksum");
+  expect(await pictureFault(wrong, 4, 4)).toContain("checksum");
+  const colours = (count: number) =>
+    pngOf(3, Buffer.alloc(4 * 5), Buffer.alloc(count * 3, 9));
+  expect(await pictureFault(colours(1), 4, 4)).toBeUndefined();
+  expect(await pictureFault(colours(0), 4, 4)).toContain("can't be shown");
 });

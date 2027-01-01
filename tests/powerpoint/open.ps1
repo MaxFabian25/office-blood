@@ -212,6 +212,14 @@ function Get-SecurityKeys {
   }
 }
 
+# A folder has many names, such as with "..", "/" or a short name. This gives the one that can be compared, or an error when it isn't certain.
+function Get-FullPath([string] $path) {
+  $whole = [Environment]::ExpandEnvironmentVariables($path)
+  if ($whole -match '^[A-Za-z]:[\\/]' -and $whole -notmatch '%') { $whole = [IO.Path]::GetFullPath($whole) }
+  if ($whole -notmatch '^[A-Za-z]:\\' -or $whole -match '[%~/]') { throw "Nobody knows where the folder $path is" }
+  $whole.TrimEnd('\') + '\'
+}
+
 # Why it isn't certain that PowerPoint keeps the macros of a deck in this folder off, or nothing when it is.
 function Get-MacroDoubt([string] $folder, [string[]] $keys = (Get-SecurityKeys)) {
   foreach ($key in $keys) {
@@ -223,8 +231,9 @@ function Get-MacroDoubt([string] $folder, [string[]] $keys = (Get-SecurityKeys))
     $trusted = Join-Path $key 'Trusted Locations'
     if (-not (Test-Path -LiteralPath $trusted)) { continue }
     foreach ($place in Get-ChildItem -LiteralPath $trusted) {
-      $path = [Environment]::ExpandEnvironmentVariables([string]$place.GetValue('Path')).TrimEnd('\')
-      if ($path -ne '' -and "$folder\".StartsWith("$path\", [StringComparison]::OrdinalIgnoreCase)) { return "PowerPoint trusts the folder $path" }
+      $path = [string]$place.GetValue('Path')
+      if ($path -eq '') { continue }
+      if ((Get-FullPath $folder).StartsWith((Get-FullPath $path), [StringComparison]::OrdinalIgnoreCase)) { return "PowerPoint trusts the folder $path" }
     }
   }
 }
@@ -244,6 +253,7 @@ function Invoke-DoubleClick([string] $path, [string] $class) { [OfficeBlood.Shel
 function Open-Deck($ask) {
   $class = if ($ask.path -like '*.pptm') { 'PowerPoint.ShowMacroEnabled.12' } else { 'PowerPoint.Show.12' }
   if (-not (Test-Path -LiteralPath $ask.path -PathType Leaf)) { return [ordered]@{ clicked = $false; why = 'file'; said = "Its copy isn't in the folder any more"; look = $null } }
+  if ((Get-FileHash -LiteralPath $ask.path -Algorithm SHA256).Hash -ne $ask.sum) { return [ordered]@{ clicked = $false; why = 'file'; said = 'Somebody changed its copy'; look = $null } }
   Update-Doubt (Split-Path -Parent $ask.path)
   if ($ask.macros -and $script:doubt) { return [ordered]@{ clicked = $false; why = 'macros'; said = $script:doubt; look = $null } }
   $look = Get-Look
@@ -284,7 +294,7 @@ function Get-State($ask) {
     $look = Get-Look
     $ids = @($look.windows | Where-Object { $caption -ne '' -and $_.class -eq 'PPTFrameClass' -and $_.title.StartsWith($caption, [StringComparison]::Ordinal) } | ForEach-Object { $_.process } | Select-Object -Unique)
     $process = if ($ids.Count -eq 1) { $look.processes | Where-Object { $_.id -eq $ids[0] } } else { $null }
-    [ordered]@{ open = $true; slides = [int]$deck.Slides.Count; width = [double]$deck.PageSetup.SlideWidth; height = [double]$deck.PageSetup.SlideHeight; charts = $charts; process = $process }
+    [ordered]@{ open = $true; slides = [int]$deck.Slides.Count; width = [double]$deck.PageSetup.SlideWidth; height = [double]$deck.PageSetup.SlideHeight; charts = $charts; readonly = $deck.ReadOnly -ne 0; process = $process }
   } catch { [ordered]@{ open = $false; said = Get-Reason $_ } }
   finally { [OfficeBlood.Patience]::Limit = 60000 }
 }

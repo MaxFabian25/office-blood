@@ -3,6 +3,7 @@
  * `bun tests/powerpoint/open.ts DECKS`, from Linux under Windows. It works on copies in a new folder. It closes no program, no deck and no
  * workbook, and deletes nothing, because Windows can't show for certain which of them are its own.
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Schema } from "effect";
@@ -25,6 +26,8 @@ It ends with 0 when all is good, 1 for a fault, 2 when it couldn't start, and 3 
 
 /** How wide each picture is, in points. */
 const WIDTH = 1280;
+const HIDDEN =
+  "Windows hides when its PowerPoint was started, so nobody can tell it from another one";
 /** What "Edit Data" says for the charts that don't open their data in PowerPoint either way. */
 const CLOSED = "0xB0D7019E";
 
@@ -35,6 +38,10 @@ class Row {
   readonly notes: Array<string> = [];
   /** Whether PowerPoint was asked to open it. */
   isClicked = false;
+  /** How many slides PowerPoint shows. */
+  slides: number | undefined;
+  /** The SHA-256 of its copy, and of each picture that is whole. */
+  readonly files = new Map<string, string>();
   readonly name: string;
   constructor(name: string) {
     this.name = name;
@@ -71,9 +78,15 @@ const plain = (text: string) =>
     .normalize("NFD")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]/gu, "");
-/** The word for a repair in English, Danish, Swedish, Norwegian, German, French, Spanish, Portuguese and Dutch. */
+/**
+ * Whether PowerPoint offers to repair a deck. "Preparing" has the same letters, and "cannot repair" the same word, so only the sentence of the
+ * offer counts. In another language than English, no offer is known, and then the damaged deck is a fault that shows the words.
+ */
 const offersRepair = (words: string) =>
-  /repair|repar|herstel/.test(plain(words));
+  plain(words).includes("canattempttorepair");
+
+const sumOf = (file: Uint8Array) =>
+  createHash("sha256").update(file).digest("hex");
 
 /** Words that nobody takes for another one, for a name that no earlier run had. */
 const WORDS =
@@ -131,6 +144,8 @@ class Run {
   readonly #reported = new Set<string>();
   /** The PowerPoint that has the decks. */
   #office: Process | undefined;
+  /** Whether Windows has stopped saying when that PowerPoint was started. */
+  #isHidden = false;
   /** The last deck that was clicked. A dialog before the next click belongs to it. */
   #last: Row = this.whole;
 
@@ -142,18 +157,26 @@ class Run {
   /** What stands on the screen, or the end of the run when Windows doesn't say. */
   async #look(row: Row): Promise<Look> {
     try {
-      const look = await this.eyes.look();
-      const office = this.#office;
-      if (
-        office !== undefined &&
-        !look.processes.some(
-          ({ id, start }) => id === office.id && start === office.start,
-        )
-      ) {
-        row.faults.push("The PowerPoint that had the decks has ended");
-        throw new Stop();
+      const end = performance.now() + seconds(5);
+      for (;;) {
+        const look = await this.eyes.look();
+        const office = this.#office;
+        if (office === undefined) return look;
+        const now = look.processes.find(({ id }) => id === office.id);
+        if (now?.start === office.start) return look;
+        if (now?.start !== null) {
+          row.faults.push("The PowerPoint that had the decks has ended");
+          throw new Stop();
+        }
+        // Windows also hides the start of a program that is just ending.
+        if (!this.#isHidden && performance.now() < end) {
+          await sleep(1);
+          continue;
+        }
+        this.#isHidden = true;
+        if (!row.unchecked.includes(HIDDEN)) row.unchecked.push(HIDDEN);
+        return look;
       }
-      return look;
     } catch (cause) {
       if (cause instanceof Stop) throw cause;
       row.faults.push(
@@ -200,9 +223,7 @@ class Run {
       (outcome) => ({ outcome }),
       (cause: unknown) => ({ gone: messageOf(cause) }),
     );
-    const passing = new Map<string, string>();
-    let end = performance.now() + seconds(limit);
-    let isStuck = false;
+    const end = performance.now() + seconds(limit);
     for (;;) {
       const now = await Promise.race([answer, sleep(1)]);
       if (now !== undefined) {
@@ -210,43 +231,20 @@ class Run {
           row.faults.push(`${what}: ${now.gone}`);
           throw new Stop();
         }
-        if (isStuck) throw new Stop();
-        const look = passing.size === 0 ? undefined : await this.#look(row);
-        for (const [key, words] of passing)
-          if (look?.windows.some((window) => keyOf(window) === key) !== true)
-            row.notes.push(`${words}. It went away by itself`);
         return now.outcome;
       }
       if (performance.now() > end) {
-        if (!isStuck) {
-          row.notes.push(...passing.values());
-          row.faults.push(`${what}: no answer within ${String(limit)} seconds`);
-          const look = await this.#look(row);
-          await this.#report(
-            row,
-            look.windows.filter(({ kind }) => kind !== "other"),
-            look,
-          );
-        }
+        row.faults.push(`${what}: no answer within ${String(limit)} seconds`);
+        const look = await this.#look(row);
+        await this.#report(
+          row,
+          look.windows.filter(({ kind }) => kind !== "other"),
+          look,
+        );
         throw new Stop();
       }
-      if (isStuck) continue;
-      const look = await this.#look(row);
-      for (const window of look.windows) {
-        const key = keyOf(window);
-        if (window.kind !== "dialog" || this.#reported.has(key)) continue;
-        const words = passing.get(key);
-        if (words === undefined) {
-          passing.set(key, await this.#describe(window, look));
-          continue;
-        }
-        // It is still there a second later, so somebody has to answer it. The request may end soon all the same.
-        this.#reported.add(key);
-        passing.delete(key);
-        row.faults.push(words);
-        isStuck = true;
-        end = performance.now() + seconds(5);
-      }
+      // A dialog counts from the first look, also when it goes away by itself.
+      await this.#settle(row);
     }
   }
 
@@ -271,6 +269,7 @@ class Run {
         120,
         this.#hands.ask("click", {
           path: windowsPath(this.folder, file),
+          sum: row.files.get(file) ?? "",
           macros,
           first: this.#last === this.whole,
         }),
@@ -312,6 +311,7 @@ class Run {
   async #wait({ row, deck }: Job) {
     const end = performance.now() + seconds(120);
     let last = "";
+    let named: number | undefined;
     for (;;) {
       // PowerPoint answers nobody while it offers a repair, so the look comes first.
       const look = await this.#settle(row);
@@ -331,8 +331,15 @@ class Run {
         this.#hands.ask("state", { path: windowsPath(this.folder, deck.file) }),
       );
       if ("said" in state) last = state.said;
-      else if (state.value.open) return state.value;
-      else last = state.value.said ?? last;
+      else if (state.value.open) {
+        // The window of a deck gets its title a little later, and only that says which PowerPoint it is.
+        named ??= performance.now() + seconds(10);
+        if (
+          (state.value.process?.start ?? null) !== null ||
+          performance.now() > named
+        )
+          return state.value;
+      } else last = state.value.said ?? last;
       if (performance.now() > end) {
         row.faults.push(
           `PowerPoint didn't open it within 120 seconds${last === "" ? "" : `. The last words were: ${last}`}`,
@@ -345,13 +352,11 @@ class Run {
 
   /** The decks count for one PowerPoint only, which its number and its start tell apart from every other one. */
   #belongs(row: Row, process: Process | null) {
-    if (process === null || process.start === null)
-      row.unchecked.push(
-        process === null
-          ? "Windows doesn't say which PowerPoint has it"
-          : "Windows hides when its PowerPoint was started, so nobody can tell it from another one",
-      );
-    else if (this.#office === undefined) this.#office = process;
+    if (process === null)
+      row.unchecked.push("Windows doesn't say which PowerPoint has it");
+    else if (process.start === null) {
+      if (!row.unchecked.includes(HIDDEN)) row.unchecked.push(HIDDEN);
+    } else if (this.#office === undefined) this.#office = process;
     else if (
       this.#office.id !== process.id ||
       this.#office.start !== process.start
@@ -366,6 +371,10 @@ class Run {
     if (!(await this.#click(row, deck.file, read.deck.hasMacros))) return;
     const state = await this.#wait(job);
     this.#belongs(row, state.process);
+    if (state.readonly)
+      row.faults.push(
+        'PowerPoint opened it read-only, and "Edit Data" needs a deck that can be written',
+      );
     if (state.slides !== read.deck.slides)
       row.faults.push(
         `PowerPoint shows ${String(state.slides)} slides, and the file has ${String(read.deck.slides)}`,
@@ -392,7 +401,7 @@ class Run {
     state: { slides: number; width: number; height: number },
   ) {
     const height = Math.round((WIDTH * state.height) / state.width);
-    let good = 0;
+    row.slides = state.slides;
     for (let slide = 1; slide <= state.slides; slide++) {
       const name = `${deck.file.slice(0, 2)}-slide-${String(slide).padStart(2, "0")}.png`;
       const outcome = await this.#act(
@@ -409,20 +418,14 @@ class Run {
       );
       let fault = "said" in outcome ? outcome.said : undefined;
       try {
-        fault ??= pictureFault(
-          fs.readFileSync(path.join(this.folder, name)),
-          WIDTH,
-          height,
-        );
+        const file = fs.readFileSync(path.join(this.folder, name));
+        fault ??= await pictureFault(file, WIDTH, height);
+        if (fault === undefined) row.files.set(name, sumOf(file));
       } catch (cause) {
-        fault = messageOf(cause);
+        fault ??= messageOf(cause);
       }
-      if (fault === undefined) good++;
-      else row.faults.push(`${name}: ${fault}`);
+      if (fault !== undefined) row.faults.push(`${name}: ${fault}`);
     }
-    row.notes.push(
-      `${String(good)} of ${String(state.slides)} slides have a picture`,
-    );
   }
 
   async #charts({ row, deck, read }: Job) {
@@ -571,6 +574,8 @@ class Run {
           continue;
         }
         this.#reported.add(keyOf(window));
+        // Reading the words took a while, and another PowerPoint can have the number by now.
+        await this.#look(row);
         row.notes.push(
           `PowerPoint noticed the damage. ${await this.#describe(window, look, said)}`,
         );
@@ -617,6 +622,34 @@ class Run {
 
 const stateOf = ({ faults, unchecked }: Row) =>
   faults.length > 0 ? "a fault" : unchecked.length > 0 ? "not checked" : "good";
+
+/** Looks at the copy and the pictures of a deck once more, because somebody can change or move them until the end. */
+function lookAgain(
+  { name, slides, files, faults, notes }: Row,
+  folder: string,
+) {
+  let pictures = 0;
+  for (const [file, sum] of files) {
+    const isCopy = file === name;
+    const place = path.join(folder, file);
+    let fault: string;
+    try {
+      if (sumOf(fs.readFileSync(place)) === sum) {
+        if (!isCopy) pictures++;
+        continue;
+      }
+      fault = `Somebody changed ${isCopy ? "its copy" : file}`;
+    } catch (cause) {
+      fault = `${isCopy ? "Its copy" : file} ${fs.existsSync(place) ? `can't be read: ${messageOf(cause)}` : "isn't in the folder any more"}`;
+    }
+    // The double-click can have said so already.
+    if (!faults.includes(fault)) faults.push(fault);
+  }
+  if (slides !== undefined)
+    notes.push(
+      `${String(pictures)} of ${String(slides)} slides have a picture`,
+    );
+}
 
 function reportOf(
   rows: ReadonlyArray<Row>,
@@ -705,6 +738,7 @@ async function main(given: ReadonlyArray<string>): Promise<number> {
         fs.writeFileSync(path.join(folder, deck.file), read.bytes, {
           flag: "wx",
         });
+        row.files.set(row.name, sumOf(read.bytes));
         jobs.push({ row, deck, read });
       } catch (cause) {
         row.faults.push(`It couldn't be copied: ${messageOf(cause)}`);
@@ -717,12 +751,11 @@ async function main(given: ReadonlyArray<string>): Promise<number> {
       .filter(({ read }) => !read.deck.hasMacros)
       .toSorted((a, b) => a.read.bytes.length - b.read.bytes.length);
     try {
-      if (source !== undefined)
-        fs.writeFileSync(
-          path.join(folder, broken.name),
-          damaged(source.read.bytes),
-          { flag: "wx" },
-        );
+      if (source !== undefined) {
+        const file = damaged(source.read.bytes);
+        fs.writeFileSync(path.join(folder, broken.name), file, { flag: "wx" });
+        broken.files.set(broken.name, sumOf(file));
+      }
       for (const job of jobs) {
         await run.open(job);
         console.error(`${job.row.name}: ${stateOf(job.row)}`);
@@ -743,9 +776,7 @@ async function main(given: ReadonlyArray<string>): Promise<number> {
     }
 
     const open = await run.finish();
-    for (const row of rows)
-      if (row.isClicked && !fs.existsSync(path.join(folder, row.name)))
-        row.faults.push("Its copy isn't in the folder any more");
+    for (const row of rows) lookAgain(row, folder);
     const codeOf = () =>
       rows.some(({ faults }) => faults.length > 0)
         ? 1

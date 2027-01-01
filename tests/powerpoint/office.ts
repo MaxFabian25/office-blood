@@ -84,6 +84,7 @@ const SCHEMAS = {
       height: Schema.Finite,
       /** The slide and the number of the frame of each chart. */
       charts: Schema.Array(Schema.Tuple([Schema.Finite, Schema.Finite])),
+      readonly: Schema.Boolean,
       process: Schema.NullOr(Process),
     }),
     Schema.Struct({
@@ -131,6 +132,8 @@ export interface Requests {
   readonly names: { readonly handle: string };
   readonly click: {
     readonly path: string;
+    /** Its SHA-256. A copy that somebody changed stays closed. */
+    readonly sum: string;
     readonly macros: boolean;
     /** Nothing of Office may run yet. */
     readonly first: boolean;

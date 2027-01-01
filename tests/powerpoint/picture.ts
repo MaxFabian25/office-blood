@@ -12,7 +12,24 @@ const KINDS = new Map([
 ]);
 
 /** What is wrong with a PNG that should have this size, or nothing. */
-export function pictureFault(
+export async function pictureFault(
+  file: Buffer,
+  width: number,
+  height: number,
+): Promise<string | undefined> {
+  const fault = formFault(file, width, height);
+  if (fault !== undefined) return fault;
+  try {
+    // Only making another picture of it reads each point.
+    await new Bun.Image(file).resize(1, 1).png().bytes();
+    return undefined;
+  } catch {
+    return "It can't be shown";
+  }
+}
+
+/** A decoder takes a file without its end, and one with a wrong checksum. So this looks at the form first. */
+function formFault(
   file: Buffer,
   width: number,
   height: number,

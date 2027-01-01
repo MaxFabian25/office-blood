@@ -22,8 +22,9 @@ It starts only when neither PowerPoint nor Excel runs, and changes nothing other
 
 - **The slides.** Each one gets a picture, such as `06-slide-02.png`.
 - **The charts.** It compares the file, PowerPoint, and the cells behind "Edit Data". A chart whose workbook lies outside of the deck is counted apart.
-- **Dialogs.** A dialog of PowerPoint or Excel, or an offer to repair a deck, ends the run, because PowerPoint opens nothing else before somebody has answered. Its words stand with the deck that was open.
+- **Dialogs.** A dialog of PowerPoint or Excel, or an offer to repair a deck, ends the run, because PowerPoint opens nothing else before somebody has answered. Its words stand with the deck that was open, also when it went away by itself.
 - **A damaged deck.** It comes last, and PowerPoint has to offer to repair it. Without that, nobody would know whether the program sees such an offer.
+- **Its own files.** A copy that somebody changed stays closed. At the end it looks at each copy and picture once more, and one that is gone or changed is a fault. It never puts back what somebody saved there.
 
 The results are printed, and stand in `report.md` in that folder.
 
@@ -36,7 +37,7 @@ The results are printed, and stand in `report.md` in that folder.
 
 A good run over all 30 decks ends with 3, because the three charts of deck 01 can't be compared. Look whether the report names anything else as not checked.
 
-Deck 18 has macros. It is opened only while the settings of PowerPoint are known to keep them off, and stays closed otherwise. Leave them switched off.
+Deck 18 has macros. It is opened only while the settings of PowerPoint are known to keep them off, and stays closed otherwise, such as when a trusted folder lies on a network. Leave them switched off.
 
 ## What to know
 
@@ -46,7 +47,7 @@ Deck 18 has macros. It is opened only while the settings of PowerPoint are known
 - **The picture that is missing on the slide "Graphics Usage"** is missing in the public deck too.
 - **"Edit Data" needs a deck that can be written,** and fails with that same number otherwise. Reading the series of a chart before "Edit Data" can end PowerPoint, also with Microsoft's own template.
 - **The first chart of deck 26 came back without its series once in 16 openings by a program.** The cause isn't known. `open.ts` asks again after 2 seconds, and says so in the report.
-- **The offer to repair a deck isn't a dialog.** PowerPoint draws it inside of a window that is called "PowerPoint", and no program gets its words from Windows. So `open.ps1` takes a picture of the window, and the text recognition of Windows reads it. It knows the word for a repair in English, Danish, Swedish, Norwegian, German, French, Spanish, Portuguese and Dutch.
+- **The offer to repair a deck isn't a dialog.** PowerPoint draws it inside of a window that is called "PowerPoint", and no program gets its words from Windows. So `open.ps1` takes a picture of the window, and the text recognition of Windows reads it. It only knows the sentence "PowerPoint can attempt to repair". When Office speaks another language, the damaged deck is a fault that shows the words of the offer, and `offersRepair` in `open.ts` needs them.
 
 ## Tests
 

@@ -2,6 +2,7 @@
  * Takes the place of Windows, PowerPoint and Excel for the tests of `open.ts`. It answers the same requests as `open.ps1`, and every mishap that a
  * test plans happens at a certain request for a certain deck. `open.ts` starts it twice, and both share the folder of the plan.
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
@@ -27,6 +28,8 @@ export type Mishap =
       readonly elsewhere?: true;
     }
   | { readonly do: "hang" }
+  /** The answer comes some milliseconds later. */
+  | { readonly do: "slow"; readonly for: number }
   | { readonly do: "fail"; readonly said: string; readonly code: string }
   /** PowerPoint ends, and another one gets its number. */
   | { readonly do: "replace" }
@@ -206,6 +209,7 @@ function serve(folder: string) {
         state.hasMacros = true;
         return undefined;
       case "hang":
+      case "slow":
       case "change":
         return undefined;
     }
@@ -237,6 +241,12 @@ function serve(folder: string) {
         });
         if (!fs.existsSync(ask.path))
           return no("file", "Its copy isn't in the folder any more", null);
+        if (
+          createHash("sha256")
+            .update(fs.readFileSync(ask.path))
+            .digest("hex") !== ask.sum
+        )
+          return no("file", "Somebody changed its copy", null);
         if (ask.macros && state.hasMacros)
           return no("macros", "VBAWarnings 1", null);
         const look = lookOf(state);
@@ -271,6 +281,7 @@ function serve(folder: string) {
           width: 720,
           height: 405,
           charts: Array.from({ length: count }, (_, i) => [2, i + 1]),
+          readonly: false,
           process: state.processes.find(({ id }) => id === 7) ?? null,
         };
       }
@@ -348,7 +359,13 @@ function serve(folder: string) {
         if (!text.includes(x.from)) throw new Error(`No ${x.from} in ${text}`);
         text = text.replace(x.from, () => x.to);
       }
-    if (!planned.some((x) => x.do === "hang")) console.log(text);
+    if (planned.some((x) => x.do === "hang")) return;
+    const wait = planned.find((x) => x.do === "slow")?.for;
+    if (wait === undefined) console.log(text);
+    else
+      setTimeout(() => {
+        console.log(text);
+      }, wait);
   });
 }
 
