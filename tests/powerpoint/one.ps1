@@ -1,4 +1,4 @@
-# One deck or several in one PowerPoint. -Charts opens "Edit Data" of each chart; without it each slide becomes a picture.
+# One deck or several in one PowerPoint. -Charts opens "Edit Data" of each chart; without it each deck becomes a PDF.
 param([string]$Dir, [string]$Only = '*.pp*x', [switch]$Charts, [switch]$Writable, [switch]$ReadFirst, [int]$Slides = 999)
 . "$PSScriptRoot\own-powerpoint.ps1"
 function Say($t) { [Console]::Out.WriteLine(('{0:HH:mm:ss.f} {1}' -f (Get-Date), $t)); [Console]::Out.Flush() }
