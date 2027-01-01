@@ -403,7 +403,7 @@ for (const [what, before, number] of [
       plan: {
         mishaps: [
           { ...at, ...(before && { before }), ...DIALOG },
-          { ...at, do: "slow", for: 400 },
+          { ...at, do: "late" },
         ],
       },
     });
@@ -422,7 +422,7 @@ test("a dialog beside the offer is a fault of its own when Windows is slow", asy
     plan: {
       mishaps: [
         { ...at, ...DIALOG },
-        { ...at, do: "slow", for: 400 },
+        { ...at, do: "late" },
       ],
     },
   });
@@ -670,6 +670,43 @@ for (const [what, mishaps, name] of [
     expect(code, whole).toBe(1);
     expect(about(out, name)).toContain("(process 8) shows a window");
   });
+
+test("an offer to repair a deck that goes away before the next double-click is a fault", async () => {
+  const { code, out, whole } = await open({
+    numbers: ["24"],
+    plan: {
+      mishaps: [
+        {
+          at: "click",
+          deck: "Damaged",
+          nth: 1,
+          before: true,
+          ...bare("PowerPoint can attempt to repair 24-deck-from-nothing.pptx"),
+          onlyInAnswer: true,
+        },
+      ],
+    },
+  });
+  expect(code, whole).toBe(1);
+  expect(about(out, nameOf("24"))).toContain("attempt to repair");
+});
+
+test("two dialogs around a double-click that answers late are both kept", async () => {
+  const at = { at: "click", deck: "27", nth: 1 } as const;
+  const { code, out, whole } = await open({
+    numbers: ["24", "27"],
+    plan: {
+      mishaps: [
+        { ...at, before: true, ...DIALOG, onlyInAnswer: true },
+        { ...at, ...DIALOG, program: "POWERPNT", words: "Second dialog" },
+        { ...at, do: "late" },
+      ],
+    },
+  });
+  expect(code, whole).toBe(1);
+  expect(about(out, nameOf("24"))).toContain("Cannot update links");
+  expect(about(out, nameOf("24"))).toContain("Second dialog");
+});
 
 // ---- Which PowerPoint it is
 
