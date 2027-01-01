@@ -20,18 +20,18 @@ You need Windows with PowerPoint and Excel, and Linux in WSL on the same compute
 | 2      | Nothing was opened, because something has to change first, such as an open PowerPoint |
 | 3      | There is no fault, but something couldn't be checked. The report says what, and why   |
 
-With numbers behind `RESULTS`, such as `06 25`, it checks only those decks. `18` alone always ends with 3, because the check damages a copy of a deck without macros, and there is none then. `--limit SECONDS` changes how long one opening may take, which is 600 seconds otherwise. Ctrl+C finishes the deck that is open and then stops.
+With numbers behind `RESULTS`, such as `06 25`, it checks only those decks. `18` alone ends with 3 even when that deck is good, because the check damages a copy of a deck without macros, and there is none then. `--limit SECONDS` changes how long one opening may take, which is 600 seconds otherwise. Ctrl+C finishes the deck that is open and then stops.
 
 ## What the check does
 
 - **It reads each deck first.** Each part has to be there once and be well-formed, each type and relation has to be known, and each chart has to have the numbers of its workbook. A deck with a fault isn't opened.
 - **A program opens each deck,** with the repair and all macros switched off. It saves a picture of each slide and opens "Edit Data" of each chart. Then it compares the numbers in the file, in PowerPoint and in the cells of the workbook.
 - **Each deck is opened as a double-click does,** because only that shows the question about a repair. The report has the words of every dialog. Deck 18 has macros, so it is double-clicked only when Office keeps macros off and the folder isn't a trusted one.
-- **A deck with a damaged slide comes last.** PowerPoint has to complain about its content. Otherwise its silence about the other decks would mean nothing.
+- **A deck with a damaged slide comes last.** The PowerPoint that was started for it has to offer to repair this very deck. Otherwise its silence about the other decks would mean nothing.
 
 ## What stays open
 
-The check works on copies in a folder of its own. It ends no program by force. It closes only a deck or a workbook that it opened itself and that says that nothing changed in it. PowerPoint and Excel are asked to quit only when they are shown to belong to the check and nothing is open in them. An answer that fails counts as open. A copy that somebody changed and saved is a fault and stays too. All else stays open and is in the report, with the ID of its process and the folder of its copy. Look at it, close it, and delete that folder.
+The check works on copies in a folder of its own. It ends no program by force. It closes only a deck or a workbook that it opened itself and that says that nothing changed in it. PowerPoint and Excel are asked to quit only when they are shown to belong to the check and nothing is open in them. An Excel belongs to it when it came with "Edit Data", has the workbook of the chart, and was started by Windows for a program. One that a person opened stays. An answer that fails counts as open. A copy that somebody changed and saved is a fault and stays too. All else stays open and is in the report, with the ID of its process and the folder of its copy. Look at it and close it. Then look into the folder: a changed deck, or a file that the check didn't make, may be somebody's work. Save that somewhere else before you delete the folder. The check itself deletes only the files that it made and that are still the same.
 
 ## What to know
 
@@ -52,4 +52,4 @@ The check works on copies in a folder of its own. It ends no program by force. I
 | `windows.ps1`                     | Tries the reader of dialogs on real windows, in the test on a computer with Windows   |
 | `made.ts`, `run.ts`, `stand-ins/` | Small decks and a computer without Office, for `tests/powerpoint.test.ts`             |
 
-When PowerPoint gets a new type of part, `read.ts` refuses the deck until somebody adds the type there. When PowerPoint words its question about a damaged deck in another way, the report shows those words, and `isAboutContent` in `check.ts` has to learn them.
+When PowerPoint gets a new type of part, `read.ts` refuses the deck until somebody adds the type there. When PowerPoint words its question about a damaged deck in another way, the report shows those words, and `OFFERS` in `check.ts` has to learn them.

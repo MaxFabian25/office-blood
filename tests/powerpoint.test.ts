@@ -69,6 +69,22 @@ const running = ({ processes, clock }: Result) =>
     .map(({ name, id }) => `${name} ${String(id)}`);
 const quits = ({ log }: Result) => log.filter((x) => x.startsWith("asked"));
 const copyOf = (number: string) => madeDeck(number).file;
+/** A PNG of one point with every sum right, and nothing that can be unpacked where the point is. */
+const UNPACKABLE = (() => {
+  const chunk = (kind: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(kind), data]);
+    const [length, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(data.length);
+    sum.writeUInt32BE(Bun.hash.crc32(body));
+    return Buffer.concat([length, body, sum]);
+  };
+  return Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    chunk("IHDR", Buffer.from("00000001000000010800000000", "hex")),
+    chunk("IDAT", Buffer.alloc(10)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]).toString("base64");
+})();
 
 // ---- Good decks
 
@@ -219,7 +235,7 @@ say(
   'an "Edit Data" that gives no workbook keeps the deck open, whatever Excel says',
   {
     only: ["27"],
-    world: { noBook: true, reuse: "-Embedding" },
+    world: { noBook: true, reuse: '"EXCEL.EXE" -Embedding' },
     on: `if ($event -eq 'activated') { @(Get-Alive 'EXCEL')[-1].books = @() }`,
   },
   (result) => {
@@ -268,6 +284,21 @@ say(
     expect(running(result)).toContain("EXCEL 7");
     expect(result.log.join()).not.toMatch(/workbook|Excel/);
     expect(result.report).toContain("isn't shown to belong to this check");
+  },
+);
+say(
+  "an Excel that a person opens, and that gets the workbook of a chart, stays",
+  {
+    only: ["27"],
+    on: `if ($event -eq 'activate' -and $chart -eq 1) { $e = New-Process 'EXCEL' '"EXCEL.EXE" /x' ; $World.reuse = $e.command } elseif ($event -eq 'activate') { $World.reuse = 'none' }`,
+  },
+  (result) => {
+    expect(result.code).toBe(1);
+    expect(running(result).join()).toContain("EXCEL");
+    expect(result.report).toContain("isn't shown to belong to this check");
+    // Only PowerPoint, and nothing that isn't the check's.
+    expect(quits(result).join()).not.toContain("Excel");
+    expect(result.log.join()).not.toContain("workbook of chart 1,");
   },
 );
 say(
@@ -508,6 +539,14 @@ for (const [what, on] of [
     "somebody's file beside the copy",
     "[IO.File]::WriteAllText((Join-Path $folder 'mine.pptx'), 'x')",
   ],
+  [
+    "somebody's picture in the place of one of the check's",
+    "[IO.File]::WriteAllText((Join-Path $folder 'slide-01.png'), 'x')",
+  ],
+  [
+    "somebody's picture with a number that no slide has",
+    "[IO.File]::WriteAllText((Join-Path $folder 'slide-77.png'), 'x')",
+  ],
 ] as const)
   say(
     `${what} is a fault, and isn't deleted`,
@@ -518,8 +557,31 @@ for (const [what, on] of [
       expect(result.code).toBe(1);
       expect(result.copies.join()).toContain(`-program/${copyOf("24")}`);
       expect(result.copies.join()).not.toContain("-double-click/");
+      expect(result.report).toContain("save that somewhere else before");
     },
   );
+say(
+  "a picture that comes beside a deck after a double-click isn't deleted",
+  {
+    on: `if ($event -eq 'deck-closed' -and $deck -eq '24' -and $spec.job -eq 'double-click') { [IO.File]::WriteAllText((Join-Path $folder 'slide-01.png'), 'x') }`,
+  },
+  (result) => {
+    expect(result.code).toBe(1);
+    expect(result.copies.join()).toContain("-double-click/slide-01.png");
+    expect(result.copies.join()).not.toContain("-program/");
+  },
+);
+say(
+  "a picture that is there before PowerPoint saves one isn't overwritten",
+  {
+    on: `if ($event -eq 'opened' -and $deck -eq '24') { [IO.File]::WriteAllText((Join-Path $folder 'slide-01.png'), 'x') }`,
+  },
+  (result) => {
+    expect(result.code).toBe(1);
+    expect(result.report).toContain("slide-01.png is there already");
+    expect(result.copies.join()).toContain("-program/slide-01.png");
+  },
+);
 say(
   "a deck that somebody changed after the double-click stays open",
   {
@@ -615,14 +677,14 @@ for (const list of ["Presentations", "ProtectedViewWindows"])
       expect(running(result).length).toBe(1);
     },
   );
-say(
-  "a file that is no whole picture is a fault",
-  { world: { picture: "iVBORw0KGgo=" } },
-  (result) => {
+for (const [what, picture] of [
+  ["that ends early", "iVBORw0KGgo="],
+  ["whose points can't be unpacked", UNPACKABLE],
+] as const)
+  say(`a picture ${what} is a fault`, { world: { picture } }, (result) => {
     expect(result.code).toBe(1);
     expect(result.report).toContain("no picture of slide-01.png, slide-02.png");
-  },
-);
+  });
 say(
   "somebody's deck in the PowerPoint of the check keeps it open",
   {
@@ -787,18 +849,75 @@ for (const words of [
       expect(result.report).toContain("nobody knows whether it noticed");
     },
   );
-test("the words after the path of a damaged deck count too", () => {
-  for (const where of [
-    "C:\\a folder\\one-slide-is-cut.pptx",
-    "'\\\\server\\a folder\\one-slide-is-cut.pptx'",
-    "one-slide-is-cut.pptx",
-  ])
-    expect(
-      isAboutContent([
-        `PowerPoint found a problem with content in ${where}. PowerPoint can attempt to repair the presentation.`,
-      ]),
-    ).toBe(true);
-});
+const CUT = "C:\\a folder\\one-slide-is-cut.pptx";
+for (const [what, body] of [
+  ["with its name", [DAMAGE]],
+  ["with its path", [DAMAGE.replace("one-slide-is-cut.pptx", CUT)]],
+  [
+    "with its path in quotes",
+    [DAMAGE.replace("one-slide-is-cut.pptx", `"${CUT}"`)],
+  ],
+  ["in several texts", DAMAGE.split(/(?<=with |pptx\.) /)],
+  ["in lines", [DAMAGE.replaceAll(" can ", "\ncan\n")]],
+  ["read from a picture", ["(in its picture) Microsoft PowerPoint " + DAMAGE]],
+  [
+    "in Danish",
+    [
+      "PowerPoint fandt et problem med indhold i one-slide-is-cut.pptx. PowerPoint kan forsøge at reparere præsentationen.",
+    ],
+  ],
+] as const)
+  test(`an offer to repair this deck counts ${what}`, () => {
+    expect(isAboutContent(body, CUT)).toBe(true);
+  });
+for (const [what, body] of [
+  ["of another deck", [DAMAGE.replace("one-slide-is-cut", "other")]],
+  [
+    "of a deck with that name in another folder",
+    [DAMAGE.replace("one-slide-is-cut.pptx", CUT.replace("a folder", "mine"))],
+  ],
+  [
+    "in the name of a folder, in two texts",
+    [
+      "Unable to open and repair C:\\Temp\\office-blood-",
+      "problem with content here\\one-slide-is-cut.pptx",
+    ],
+  ],
+  [
+    "in the name of a folder, word for word",
+    [`Access denied to C:\\${DAMAGE}\\one-slide-is-cut.pptx`],
+  ],
+  ["without the repair", [DAMAGE.replace(/ PowerPoint can .*/, "")]],
+] as const)
+  test(`an offer ${what} doesn't count`, () => {
+    expect(isAboutContent(body, CUT)).toBe(false);
+  });
+say(
+  "another PowerPoint that offers a repair doesn't show that the damage was noticed",
+  {
+    world: { damage: ["This file is locked for editing."] },
+    on: `if ($event -eq 'clicked' -and $deck -eq 'on') { $p = New-Process 'POWERPNT'; $p.dialogs += [pscustomobject]@{ window = 78; title = 'Microsoft PowerPoint'; words = @('${DAMAGE}') } }`,
+  },
+  (result) => {
+    expect(result.code).toBe(3);
+    expect(result.report).toContain("locked for editing");
+    expect(result.report).toContain("isn't shown to be the check's says: ");
+    expect(result.report).toContain("nobody knows whether it noticed");
+    expect(result.log.join()).not.toContain("closed the dialog 78");
+    expect(running(result).length).toBe(1);
+  },
+);
+say(
+  "a dialog of another PowerPoint doesn't take the place of its own, which comes later",
+  {
+    world: { damage: [] },
+    on: `if ($event -eq 'clicked' -and $deck -eq 'on') { $own = @(Get-Alive 'POWERPNT')[0]; $own.dialogs = @(); $p = New-Process 'POWERPNT'; $p.dialogs += [pscustomobject]@{ window = 78; title = 'PowerPoint'; words = @('Save?') }; $World.late = $World.clock + 9000 } elseif ($event -eq 'wait' -and $World.late -gt 0 -and $World.clock -ge $World.late) { $World.late = 0; @(Get-Alive 'POWERPNT')[0].dialogs += [pscustomobject]@{ window = 77; title = 'PowerPoint'; words = @('${DAMAGE}') } }`,
+  },
+  (result) => {
+    expect(result.code, result.report).toBe(0);
+    expect(running(result).length).toBe(1);
+  },
+);
 say(
   "a dialog without words decides nothing, and stays open",
   { world: { damage: [] } },
@@ -1048,6 +1167,47 @@ for (const [what, change, fault] of [
     "macros that only a relation names",
     edit(MAIN_RELS, "</Relationships>", VBA),
     "has macros",
+  ],
+  [
+    "macros that only a list of relations with another spelling names",
+    (parts) =>
+      parts.set(
+        "ppt/slides/_rels/slide1.xml.RELS",
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${VBA.replace("charts/", "../charts/")}`,
+      ),
+    "isn't a plain list of relations",
+  ],
+  [
+    "a list of relations that lies elsewhere",
+    (parts) =>
+      parts.set("ppt/slide1.xml.rels", String(parts.get("_rels/.rels"))),
+    "isn't a plain list of relations",
+  ],
+  [
+    "a list of relations that only its type names",
+    all(
+      (parts) => parts.set("ppt/slide1.xml", String(parts.get("_rels/.rels"))),
+      edit(
+        TYPES,
+        "</Types>",
+        '<Override PartName="/ppt/slide1.xml" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>',
+      ),
+    ),
+    "isn't a plain list of relations",
+  ],
+  [
+    "a relation inside of a relation",
+    edit(
+      MAIN_RELS,
+      "/></Relationships>",
+      `>${VBA.replace("</Relationships>", "")}</Relationship></Relationships>`,
+    ),
+    "has something inside",
+  ],
+  [
+    "a relation with an attribute that nobody knows",
+    edit(MAIN_RELS, 'Id="rId2"', 'Id="rId2" xml:base="/ppt/"'),
+    "has the unknown attribute",
   ],
   [
     "macros that a relation in UTF-16 names",

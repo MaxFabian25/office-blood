@@ -105,7 +105,7 @@ function New-ChartObject($process, $deck, $chart, [int] $number) {
     Send-Event 'activate' $this.deck.path $this.number
     if ($this.chart.fails) { throw (New-Object Runtime.InteropServices.COMException 'Method Activate of ChartData failed', $this.chart.fails) }
     $excel = @(Get-Alive 'EXCEL' | Where-Object { $_.command -eq $World.reuse })[0]
-    if (-not $excel) { $excel = New-Process 'EXCEL' '-Embedding' }
+    if (-not $excel) { $excel = New-Process 'EXCEL' '"EXCEL.EXE" -Embedding' }
     $World.next += 1
     $book = [pscustomobject]@{ key = $World.next; name = 'Chart in Microsoft PowerPoint'; saved = $true; sheet = $this.chart.sheet; cells = $this.chart.cells; chart = $this.number; deck = $this.deck.path }
     $excel.books += $book

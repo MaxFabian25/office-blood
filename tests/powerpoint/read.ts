@@ -60,6 +60,8 @@ const SHEETS = new Set([
 
 const words = (text: string) => text.trim().split(/\s+/);
 /** Every type that one of the 27 decks has, or a workbook in one. Another one may hold anything, also macros. */
+const RELATION_LIST =
+  "application/vnd.openxmlformats-package.relationships+xml";
 const OFFICE_TYPES = "application/vnd.openxmlformats-officedocument.";
 const TYPES = new Set([
   ...words(
@@ -185,7 +187,10 @@ class Archive {
     const types = this.root("[Content_Types].xml");
     if (types.space !== `${PACKAGE}/content-types` || types.name !== "Types")
       throw new Error("The list of types is another document");
-    for (const x of listed(types, "Default", "Override")) {
+    for (const x of listed(types, {
+      Default: ["Extension", "ContentType"],
+      Override: ["PartName", "ContentType"],
+    })) {
       const type = attribute(x, "ContentType");
       if (!TYPES.has(type)) throw new Error(`Nobody knows the type ${type}`);
       if (VBA_TYPE.test(type)) this.hasMacros = true;
@@ -203,7 +208,9 @@ class Archive {
       if (name !== "[Content_Types].xml" && this.typeOf(name) === undefined)
         throw new Error(`${name} has no type`);
       if (holdsMacros(bytes)) this.hasMacros = true;
-      if (name.endsWith(".rels")) this.#relate(name);
+      // Office doesn't look at the case of a name, and finds relations by their name or their type.
+      if (/\.rels$/i.test(name) || this.typeOf(name) === RELATION_LIST)
+        this.#relate(name);
       else if (this.typeOf(name)?.endsWith("xml") === true) this.root(name);
     }
     const isStrict = new Set<boolean>();
@@ -244,8 +251,10 @@ class Archive {
   }
 
   #relate(name: string) {
-    const [, folder = "", file = ""] =
-      /^(.*?)_rels\/([^/]*)\.rels$/.exec(name) ?? [];
+    const [whole, folder = "", file = ""] =
+      /^((?:.*\/)?)_rels\/([^/]*)\.rels$/.exec(name) ?? [];
+    if (whole === undefined || this.typeOf(name) !== RELATION_LIST)
+      throw new Error(`${name} isn't a plain list of relations`);
     const source = folder + file;
     if (source !== "" && !this.parts.has(source))
       throw new Error(`${name} belongs to no part`);
@@ -256,7 +265,9 @@ class Archive {
     )
       throw new Error(`${name} is another document`);
     const found = new Map<string, Relation>();
-    for (const x of listed(root, "Relationship")) {
+    for (const x of listed(root, {
+      Relationship: ["Id", "Type", "Target", "TargetMode"],
+    })) {
       const [id, type, target] = [
         attribute(x, "Id"),
         attribute(x, "Type"),

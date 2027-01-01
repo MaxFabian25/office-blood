@@ -236,15 +236,24 @@ export const elements = (element: Element): ReadonlyArray<Element> =>
     (x): x is Element => typeof x !== "string" && !x.ignorable.has(x.space),
   );
 
-/** The elements of a list in which nothing may be ignored, such as the one of the types. */
+/**
+ * The entries of a list in which nothing may be ignored, such as the one of the types. An entry has only these attributes, and nothing inside.
+ */
 export function listed(
   element: Element,
-  ...names: ReadonlyArray<string>
+  entries: Readonly<Record<string, ReadonlyArray<string>>>,
 ): ReadonlyArray<Element> {
-  only(element, ...names);
+  only(element, ...Object.keys(entries));
   const all = element.inside.filter((x) => typeof x !== "string");
   if (all.length !== elements(element).length)
     throw new Error(`<${element.name}> has an element that may be ignored`);
+  for (const x of all) {
+    if (x.inside.some((y) => typeof y !== "string" || !ONLY_SPACE.test(y)))
+      throw new Error(`<${x.name}> has something inside`);
+    for (const key of x.attributes.keys())
+      if (entries[x.name]?.includes(key) !== true)
+        throw new Error(`<${x.name}> has the unknown attribute ${key}`);
+  }
   return all;
 }
 

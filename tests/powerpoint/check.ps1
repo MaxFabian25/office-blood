@@ -8,6 +8,7 @@ Each line of the answer has the name of this opening, and is written before the 
 answer still names everything that may be open:
   open / shut  a deck, a workbook or a program that may be open from now on, and that it is closed for certain
   own          a process that belongs to this check, by its ID and its exact start
+  picture      a picture of a slide is whole, with its SHA-256. Only such a file is deleted later
   quit / gone  such a process was asked to quit, and has ended
   fault, note  a sentence for the report
   end          nothing more comes
@@ -280,10 +281,11 @@ function Test-Chart($shape, $wanted) {
   if ($null -eq $book) { throw "`"Edit Data`" of chart $($wanted.number) gave no workbook" }
   $excel = Ask $book 'Application'
   $process = Find-Process (Ask $excel 'Hwnd') 'EXCEL'
-  # Its own is the Excel that came with this "Edit Data" and has its workbook, and no second one that came at the same time.
+  # Its own is the Excel that came with this "Edit Data" and has its workbook, and no second one that came at the same time. Windows starts
+  # it for a program with -Embedding, and one that a person opened has none, also when PowerPoint puts the workbook there.
   $new = @(Get-Programs 'EXCEL' | Where-Object { -not (Test-In $_ $before) })
   # One whose start couldn't be read before is no new one, but may look like it.
-  if (-not (Test-In $process $Mine) -and $new.Count -eq 1 -and (Test-Same $new[0] $process) -and (Test-New $process $before)) {
+  if (-not (Test-In $process $Mine) -and $new.Count -eq 1 -and (Test-Same $new[0] $process) -and (Test-New $process $before) -and (Get-CommandLine $process.id) -match '(?i)\s[-/]Embedding\b') {
     [void]$Mine.Add($process)
     Say-Own $process
   }
@@ -410,7 +412,13 @@ function Invoke-Program {
     $slides = Read-Count (Ask $shown 'Count') 'The deck'
     Say @{ kind = 'slides'; count = $slides }
     Doing 'a picture of each slide'
-    for ($i = 1; $i -le $slides; $i++) { $shown.Item($i).Export((Join-Path $folder ('slide-{0:00}.png' -f $i)), 'PNG') }
+    for ($i = 1; $i -le $slides; $i++) {
+      $name = 'slide-{0:00}.png' -f $i
+      $file = Join-Path $folder $name
+      if (Test-Path -LiteralPath $file) { throw "$name is there already, and isn't the check's" }
+      $shown.Item($i).Export($file, 'PNG')
+      if (Test-Path -LiteralPath $file -PathType Leaf) { Say @{ kind = 'picture'; name = $name; sha = (Get-Hash $file) } }
+    }
     Doing 'which charts there are'
     $charts = @(for ($i = 1; $i -le $slides; $i++) { Get-Charts (Ask-List $shown.Item($i) 'Shapes' 'A slide') $i })
     $seen = @($charts | ForEach-Object { @{ slide = $_.slide; name = $_.name } })
@@ -432,17 +440,18 @@ function Invoke-Program {
   }
 }
 
-# Every word of the dialogs over a PowerPoint, also those that came or changed later.
+# Every word of the dialogs over a PowerPoint, also those that came or changed later, and whether that PowerPoint is the check's.
 $Dialogs = [ordered]@{}
 function Read-Dialogs($processes) {
   foreach ($process in $processes) {
     foreach ($dialog in @(Get-Dialogs $process.id)) {
       if (-not $dialog) { continue }
-      $key = "$($dialog.window)"
+      $isOwn = Test-In $process $Mine
+      $key = "$($process.id)-$($dialog.window)-$isOwn"
       $isNew = -not $Dialogs.Contains($key)
       if ($isNew) { $Dialogs[$key] = New-Object Collections.ArrayList }
       foreach ($word in @($dialog.title) + @($dialog.words)) { if ($word -and -not $Dialogs[$key].Contains($word)) { [void]$Dialogs[$key].Add($word); $isNew = $true } }
-      if ($isNew) { Say @{ kind = 'dialog'; window = $key; title = [string] $dialog.title; words = @($Dialogs[$key]); isRead = (@($dialog.words | Where-Object { $_ }).Count -gt 0) } }
+      if ($isNew) { Say @{ kind = 'dialog'; window = $key; isOwn = $isOwn; title = [string] $dialog.title; words = @($Dialogs[$key]); isRead = (@($dialog.words | Where-Object { $_ }).Count -gt 0) } }
       $dialog
     }
   }
@@ -464,7 +473,8 @@ function Invoke-DoubleClick {
     Wait-Moment 500
     $now = @(Get-Programs 'POWERPNT')
     foreach ($one in $now) { if ((Test-Same $one $started) -and -not (Test-In $one $Mine)) { [void]$Mine.Add($one); Say-Own $one } }
-    if (@(Read-Dialogs $now).Count -gt 0) { $seen = 'dialog'; break }
+    [void]@(Read-Dialogs $now)
+    if (@(Read-Dialogs @($now | Where-Object { Test-In $_ $Mine })).Count -gt 0) { $seen = 'dialog'; break }
     try {
       $app = Get-RunningPowerPoint $spec.deck
       if ($app -and (Find-Deck $app)) { $seen = 'deck' }

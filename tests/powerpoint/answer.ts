@@ -50,8 +50,11 @@ const Line = Schema.Union([
     /** Whether the chart had no series at first. */
     again: Schema.optionalKey(Schema.Boolean),
   }),
+  line("picture", { name: Schema.String, sha: Schema.String }),
   line("dialog", {
     window: Schema.String,
+    /** Whether it came from the PowerPoint that this opening started. */
+    isOwn: Schema.Boolean,
     title: Schema.String,
     words: Values,
     isRead: Schema.Boolean,
