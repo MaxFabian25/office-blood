@@ -125,7 +125,7 @@ What PowerPoint does was measured with PowerPoint for Windows 16.0.20625, by tak
 - **IDs cross as texts.** The key of an ID says which file it belongs to, so `Deck.shape_id` refuses one from another file.
 - **What the types of Blood rule out, the kernel refuses in words,** such as a negative width or a cell `7B`. It is a `RequestRefusal`.
 - **The sentences are those of the two packages.** `NAMES` in `call.blood` puts the TypeScript name in place of a Blood one, and a test finds a name that is missing there.
-- **The module is built for size with `--opt s`,** 2.95 MB or 1.10 MB with gzip. `-O3` was a quarter larger and no faster beyond the noise on a sheet with 838,000 cells, and `--opt z` took about half as long again.
+- **The module is built for size with `--opt s`,** 3.11 MB or 1.15 MB with gzip. `-O3` was a quarter larger and no faster beyond the noise on a sheet with 838,000 cells, and `--opt z` took about half as long again.
 - **A Worker takes files up to 16 MB** instead of 20 as in Blood, because JavaScript holds the old file and the new one beside the module.
 
 ## Files from strangers
@@ -188,7 +188,7 @@ These are the ones that PowerPoint opens and this package refuses:
 
 All steps are written and tested. On 30 December 2026, PowerPoint for Mac 16.118.1 opened 27 changed and new decks without a repair and showed the changes. "Edit Data" opened the workbooks of a new, a changed and a copied chart with the numbers of the chart. On 1 January 2027, PowerPoint for Windows 16.0.20625 opened nine of them without a repair and showed the changes, and "Edit Data" opened the workbooks of 20 new, changed and copied charts with the numbers of the chart. In one of 16 openings of one deck by a script, a changed chart came back from "Edit Data" without its series, although its workbook was right. The cause isn't known.
 
-For slides from another deck, PowerPoint for Windows got 520 results on 1 January 2027, 130 for each look with all slides of the other deck and with half of them. It opened 509 and refused 11. In ten of those it refused the first deck before the change too, and in one the deck that the slides came from. It refused two results with a planted fault. In a later sample, the letters in 76 of 78 text boxes had the size, font and colour that they had before, times the scale of the slide. The other two are in a deck whose slide master gives titles and lists no size, which `LetterSize` names. LibreOffice opened 40 results, and the old pages of all of them stayed the same.
+For slides from another deck, PowerPoint for Windows got all 1,820 results on 1 January 2027, one for each public deck and each look. It opened 1,781 and refused 39. For each of those, it refused one of the two decks before the change too. Two results with a planted fault were refused as well. In a sample, the letters in 76 of 78 text boxes had the size, font and colour that they had before, times the scale of the slide. The other two are in a deck whose slide master gives titles and lists no size, which `LetterSize` names. LibreOffice opened 40 results, and the old pages of all of them stayed the same.
 
 | Step                    | What it adds                                                                 |
 | ----------------------- | ---------------------------------------------------------------------------- |

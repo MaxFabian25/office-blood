@@ -134,7 +134,7 @@ A file of 1 MB can unpack to 1 GB, and a few of its bytes can ask for a million 
 
 A call that needs more ends with `TOO_LARGE`, and the sentence names the limit that allows more. `Deck.fill` on all slides of a very large deck can meet the first of them. Filling one slide after the other works then, because each call has a budget of its own.
 
-**The seconds depend on the computer.** Our tests make hostile decks of up to 1 MB, which have each thing as often as the limits allow. The slowest call on any of them took 2.5 seconds of processor time, and the largest held 465 MB of memory, on an Intel Core Ultra 7 155H under Linux.
+**The seconds depend on the computer.** Our tests make hostile decks of up to 1 MB, which have each thing as often as the limits allow. The slowest call on any of them took 2.6 seconds of processor time, and the largest held 465 MB of memory, on an Intel Core Ultra 7 155H under Linux.
 
 None of 907 public decks comes near a limit. `Limits` has a value for each, and `Limits.worker` has smaller ones for a host with 128 MB. The other limits of [the base](../opc/README.md#limits) for a file apply too.
 

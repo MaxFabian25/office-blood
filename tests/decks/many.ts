@@ -669,8 +669,8 @@ export const LINKED: ReadonlyArray<Many> = [
     name: "letters in four slides",
     make: spread(`<a:p><a:r><a:t>${"abcdefg ".repeat(1250)}</a:t></a:r></a:p>`),
     most: 120_000_000 / 10_035,
-    // A deck that took them has them twice, and all its XML has a limit.
-    mostChanged: 6_000,
+    // A deck that took them twice has them three times, and all its XML has a limit.
+    mostChanged: 4_000,
   },
   {
     name: "relations of five slides",
