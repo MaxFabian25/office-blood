@@ -113,6 +113,11 @@ const ROWS: ReadonlyArray<
     /^tests\/npm\/(?:browser|node|worker)\.ts$/,
     () => ["tests/npm-package.test.ts"],
   ],
+  // open.ts starts these.
+  [
+    /^tests\/powerpoint\/(?:stand-ins\/)?\w+\.ps1$/,
+    () => ["tests/powerpoint-open.test.ts"],
+  ],
   // Someone starts these by hand.
   [
     /^tests\/calamine\/|^tests\/powerpoint\/README\.md$|^tests\/(?:excel|decks)\/(?:sdk\/|\w+\.(?:py|ps1)$)/,

@@ -1,0 +1,325 @@
+/** The program that opens the release decks in PowerPoint, with stand-ins for Windows, PowerPoint and Excel. */
+import { expect, test } from "bun:test";
+import * as path from "node:path";
+import { deflateSync } from "node:zlib";
+import { isAboutContent, isPicture } from "./powerpoint/open.ts";
+import { DAMAGE, nameOf, open, PICTURE, program } from "./powerpoint/run.ts";
+
+const clicked = (...numbers: ReadonlyArray<string>) => [
+  ...numbers.map((number) => `double-clicked ${nameOf(number)}`),
+  "double-clicked one-slide-is-cut.pptx",
+];
+
+test.concurrent(
+  "each deck is opened, and everything stays open and where it is",
+  async () => {
+    const numbers = ["01", "06", "15", "18", "24", "27"];
+    const { code, out, log, processes, files, isSame, isCopySame } = await open(
+      {
+        only: numbers,
+      },
+    );
+    expect(code, out).toBe(0);
+    // The stand-in logs each Close, Quit and Save too.
+    expect(log).toEqual(clicked(...numbers));
+    expect(processes.map(({ name }) => name)).toEqual(["POWERPNT", "EXCEL"]);
+    expect(processes[0]?.decks.length).toBe(6);
+    expect(processes[0]?.dialogs.length).toBe(1);
+    // 5 charts of deck 06, 4 of deck 15 and 2 of deck 27.
+    expect(processes[1]?.books).toBe(11);
+    for (const number of numbers) {
+      expect(out).toContain(`## ${nameOf(number)}: good`);
+      expect(isSame(number)).toBe(true);
+      expect(isCopySame(number)).toBe(true);
+      for (const name of ["slide-01.png", "slide-02.png"])
+        expect(files.has(path.join(number, name))).toBe(true);
+    }
+    expect(out).toContain("## a deck with a damaged slide: good");
+    expect(out).toContain(
+      'Of 6 charts, 4 agree in the file, in PowerPoint and under "Edit Data", and 2 have their workbook outside of the deck.',
+    );
+    expect(out.split("fails with 0xB0D7019E").length).toBe(4);
+    expect(out).toContain("This is open now: POWERPNT with the ID");
+    expect(files.get("report.md")?.toString()).toContain("# What PowerPoint");
+  },
+);
+
+test.concurrent.each(["POWERPNT", "EXCEL"] as const)(
+  "nothing is opened or written while a %s runs",
+  async (name) => {
+    const { code, out, log, files } = await open({
+      world: { processes: [program(7, name)] },
+    });
+    expect(code).toBe(2);
+    expect(out).toContain(`This is open: ${name} with the ID 7`);
+    expect(log).toEqual([]);
+    expect(files.size).toBe(0);
+  },
+);
+
+test.concurrent(
+  "nothing is opened when Excel starts right after the first look",
+  async () => {
+    const { code, out, log } = await open({
+      on: "if ($event -eq 'list') { $World.clock++; if ($World.clock -eq 1002) { [void](New-Process 'EXCEL') }; Save-World }",
+    });
+    expect(code).toBe(1);
+    expect(out).toContain("came before the first deck, so nothing was opened");
+    expect(log).toEqual([]);
+  },
+);
+
+test.concurrent(
+  "nothing is opened when Windows doesn't say what runs",
+  async () => {
+    const { code, out, log } = await open({ world: { noList: true } });
+    expect(code).toBe(2);
+    expect(out).toContain("Windows gave no list of processes");
+    expect(log).toEqual([]);
+  },
+);
+
+test.concurrent.each(["clicked-on", "exported", "ask-powerpoint"])(
+  "a change that somebody saves into a copy stays (%s)",
+  async (moment) => {
+    const save = "[IO.File]::WriteAllText($script:saved, 'mine')";
+    const { code, out, files } = await open({
+      on:
+        moment === "clicked-on"
+          ? `if ($event -eq 'click' -and $deck -eq '24') { $script:saved = $path }; if ($event -eq 'click' -and $deck -eq 'on') { ${save} }`
+          : `if ($event -eq '${moment}' -and $deck -eq '24') { $script:saved = $path; ${save} }`,
+    });
+    expect(code).toBe(1);
+    expect(files.get(path.join("24", nameOf("24")))?.toString()).toBe("mine");
+    expect(out).toContain("Its copy was changed and saved");
+  },
+);
+
+test.concurrent.each(["export", "exported"])(
+  "somebody's file with the name of a picture stays (%s)",
+  async (moment) => {
+    const { code, out, files } = await open({
+      on: `if ($event -eq '${moment}') { [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $path) 'slide-01.png'), 'mine') }`,
+    });
+    expect(code).toBe(1);
+    expect(files.get(path.join("24", "slide-01.png"))?.toString()).toBe("mine");
+    expect(out).toContain("There is no picture of slide 1");
+    expect(out).toContain("Slide 1 has no whole picture");
+  },
+);
+
+test.concurrent(
+  "an Excel that somebody starts stays open with the chart's workbook in it",
+  async () => {
+    const { code, out, log, processes } = await open({
+      only: ["27"],
+      on: "if ($event -eq 'activate' -and $chart -eq 1) { $e = New-Process 'EXCEL'; $e.books = 3 }",
+    });
+    expect(code, out).toBe(0);
+    expect(log).toEqual(clicked("27"));
+    expect(processes[1]?.books).toBe(5);
+  },
+);
+
+test.concurrent(
+  "an offer to repair from another PowerPoint doesn't show that the damage was noticed",
+  async () => {
+    const { code, out } = await open({
+      world: { damage: [] },
+      on: `if ($event -eq 'click' -and $deck -eq 'on') { $p = New-Process 'POWERPNT'; $p.dialogs += [pscustomobject]@{ window = 5; title = 'x'; words = @('${DAMAGE}') }; Save-World }`,
+    });
+    expect(code).toBe(3);
+    expect(out).toContain("over a PowerPoint that has none of these decks");
+    expect(out).toContain("No dialog offers to repair this deck");
+  },
+);
+
+test.concurrent(
+  "it is a fault when PowerPoint says nothing about the damaged deck",
+  async () => {
+    const { code, out } = await open({ world: { damage: [] } });
+    expect(code).toBe(1);
+    expect(out).toContain("PowerPoint showed neither the deck nor a dialog");
+  },
+);
+
+test.concurrent(
+  "it is a fault when PowerPoint shows the damaged deck",
+  async () => {
+    const { code, out } = await open({
+      world: { damage: [] },
+      on: "if ($event -eq 'click' -and $deck -eq 'on') { $World.processes[0].decks += [pscustomobject]@{ path = $path } }",
+    });
+    expect(code).toBe(1);
+    expect(out).toContain("wouldn't notice a damaged deck");
+  },
+);
+
+test("the offer has to name this deck, and no folder", () => {
+  const deck = String.raw`C:\Temp\damaged\one-slide-is-cut.pptx`;
+  expect(isAboutContent([DAMAGE], deck)).toBe(true);
+  expect(isAboutContent([DAMAGE.replace("one-", "two-")], deck)).toBe(false);
+  expect(
+    isAboutContent(
+      [`Locked: C:\\a\\${DAMAGE.replace("one-", "x\\one-")}`],
+      deck,
+    ),
+  ).toBe(false);
+  expect(isAboutContent(["This file is locked for editing."], deck)).toBe(
+    false,
+  );
+});
+
+test.concurrent(
+  "a dialog over a good deck is a fault with its words, and the later decks aren't opened",
+  async () => {
+    const { code, out, log } = await open({
+      only: ["24", "27"],
+      on: "if ($event -eq 'dialogs' -and @($World.processes[0].dialogs).Count -eq 0) { $World.processes[0].dialogs += [pscustomobject]@{ window = 5; title = 'Microsoft PowerPoint'; words = @('Repair it?') } }",
+    });
+    expect(code).toBe(1);
+    expect(out).toContain(
+      'A dialog came up, "Microsoft PowerPoint": Repair it?',
+    );
+    expect(log).toEqual([`double-clicked ${nameOf("24")}`]);
+    expect(out).toContain(
+      "PowerPoint didn't open it, because the program stopped",
+    );
+    expect(out).toContain(
+      "It wasn't opened, because the program stopped before",
+    );
+  },
+);
+
+test.concurrent("a deck that doesn't come up is a fault", async () => {
+  const { code, out } = await open({
+    on: "if ($event -eq 'click' -and $deck -eq '24') { $World.skip = $true }",
+  });
+  expect(code).toBe(1);
+  expect(out).toContain("PowerPoint showed neither the deck nor a dialog");
+});
+
+test.concurrent(
+  "another number in PowerPoint or under Edit Data is a fault",
+  async () => {
+    const cell = await open({
+      only: ["27"],
+      shown: (text) =>
+        text.replaceAll('"B2":"number:3.5"', '"B2":"number:3.25"'),
+    });
+    expect(cell.code).toBe(1);
+    expect(cell.out).toContain(
+      'the file has 3.5, and B2 under "Edit Data" has 3.25',
+    );
+    expect(cell.out).not.toContain("and PowerPoint has");
+    const series = await open({
+      only: ["27"],
+      shown: (text) =>
+        text.replaceAll('"values":["number:3.5"', '"values":["number:3.25"'),
+    });
+    expect(series.code).toBe(1);
+    expect(series.out).toContain("the file has 3.5, and PowerPoint has 3.25");
+  },
+);
+
+test.concurrent(
+  "a chart without series is asked again after 2 seconds, and the report says so",
+  async () => {
+    const { code, out } = await open({
+      only: ["27"],
+      world: { noSeries: true },
+      on: "if ($event -eq 'wait') { $World.noSeries = $chart -ne 0 -or @(Get-Alive 'EXCEL').Count -eq 0 }",
+    });
+    expect(code, out).toBe(0);
+    expect(out).toContain("was asked again after 2 seconds");
+    const never = await open({ only: ["27"], world: { noSeries: true } });
+    expect(never.code).toBe(1);
+    expect(never.out).toContain("PowerPoint shows 0 series");
+  },
+);
+
+test.concurrent.each(["Value2", "Worksheets", "Slides", "Presentations"])(
+  "it is a fault when Office doesn't answer about %s",
+  async (name) => {
+    const { code, out } = await open({ only: ["27"], world: { fail: [name] } });
+    expect(code).toBe(1);
+    expect(out).toContain(`${name} failed`);
+  },
+);
+
+test.concurrent("a deck that can't be written is a fault", async () => {
+  const { code, out } = await open({ world: { readOnly: -1 } });
+  expect(code).toBe(1);
+  expect(out).toContain("It can't be written");
+});
+
+test.concurrent(
+  "a PowerPoint that hangs stops the run, and the words of its dialog are in the report",
+  async () => {
+    const { code, out, log, processes } = await open({
+      only: ["24", "27"],
+      limit: 15,
+      on: "if ($event -eq 'export' -and $deck -eq '24') { $World.processes[0].dialogs += [pscustomobject]@{ window = 5; title = 'x'; words = @('Wait for me') }; Save-World; Start-Sleep 600 }",
+    });
+    expect(code).toBe(1);
+    expect(out).toContain(
+      "PowerPoint gave no answer when it was asked a picture of slide 1",
+    );
+    expect(out).toContain("Wait for me");
+    expect(out).toContain("Look for PowerPoint and Excel");
+    expect(log).toEqual([`double-clicked ${nameOf("24")}`]);
+    expect(processes.length).toBe(1);
+  },
+  90_000,
+);
+
+test.concurrent.each([
+  [{ key: "k", name: "VBAWarnings", value: 1 }],
+  [
+    { key: "k", name: "" },
+    { key: "k", name: "Path", value: "missing" },
+  ],
+  [
+    { key: "k", name: "" },
+    { key: "k", name: "Path", value: "TEMP" },
+  ],
+])("deck 18 isn't opened when its macros could run", async (...settings) => {
+  const { code, out, log } = await open({
+    only: ["18", "24"],
+    world: { settings },
+    // The folder of the decks is trusted in the last case.
+    on: "foreach ($one in $World.settings) { if ($one.value -eq 'TEMP') { $one.value = [IO.Path]::GetTempPath() } }",
+  });
+  expect(code).toBe(3);
+  expect(out).toContain("Not opened, because its macros could run");
+  expect(log).toEqual(clicked("24"));
+});
+
+test.concurrent("a missing deck is a fault", async () => {
+  const { code, out } = await open({ only: ["24", "27"], decks: ["24"] });
+  expect(code).toBe(1);
+  expect(out).toContain("It isn't in the folder");
+  expect(out).toContain(`## ${nameOf("24")}: good`);
+});
+
+test("a picture counts only when each of its lines can be read", () => {
+  const good = Buffer.from(PICTURE, "base64");
+  expect(isPicture(good)).toBe(true);
+  const chunk = (kind: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(kind), data]);
+    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(Number(Bun.hash.crc32(body)));
+    return Buffer.concat([size, body, sum]);
+  };
+  const withPoints = (...points: ReadonlyArray<number>) =>
+    Buffer.concat([
+      good.subarray(0, 33),
+      chunk("IDAT", deflateSync(Buffer.from(points))),
+      chunk("IEND", Buffer.alloc(0)),
+    ]);
+  expect(isPicture(withPoints(4, 255))).toBe(true);
+  expect(isPicture(withPoints(5, 255))).toBe(false);
+  expect(isPicture(withPoints(0, 255, 0, 255))).toBe(false);
+  expect(isPicture(good.subarray(0, -4))).toBe(false);
+});

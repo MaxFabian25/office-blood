@@ -25,6 +25,8 @@ interface Row {
     readonly count: number;
     /** Those whose workbook lies outside of the deck, so that "Edit Data" can't open it. */
     readonly outside?: number;
+    /** "Edit Data" fails for the charts that Microsoft's old template came with. */
+    readonly isOld?: true;
   };
 }
 
@@ -36,7 +38,7 @@ const ROWS: ReadonlyArray<Row> = [
     from: "FinanPerf_TP10167117.potx",
     make: ["gallery", "template"],
     look: "A template became a presentation. Slide 2 and the last slide are new, with notes, a slide number and a fade.",
-    charts: { count: 3 },
+    charts: { count: 3, isOld: true },
   },
   {
     name: "one-slide-for-each-layout",
