@@ -217,9 +217,10 @@ interface Place {
 }
 
 const roots: Array<string> = [];
+// Deleting them on a disk of Windows takes longer than the usual limit.
 afterAll(() => {
   for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
-});
+}, 120_000);
 /** Windows has to reach the folder too. */
 const base = () =>
   onWindows
@@ -434,7 +435,7 @@ for (const name of ["office.ps1", "host.json"])
     expect(world.log).toEqual([]);
   });
 check("stand-ins that lack a part of Office stop the check", async () => {
-  const { code, said, world } = await open({
+  const { code, said, world, kept } = await open({
     before: ({ standIns }) => {
       fs.appendFileSync(
         path.join(standIns, "office.ps1"),
@@ -445,6 +446,7 @@ check("stand-ins that lack a part of Office stop the check", async () => {
   expect(code).toBe(1);
   expect(said).toContain("has no Start-ByDoubleClick");
   expect(world.log).toEqual([]);
+  expect(kept).toEqual([]);
 });
 const EXCEL = {
   id: 7,
@@ -799,7 +801,7 @@ check(
   async () => {
     const { code, said, world } = await open({
       scenario: `if ($event -eq 'clicked' -and $count -eq 1) { $one = (Get-First 'PowerPoint'); $one.windows += New-Dialog 'Note' @('x') }
-if ($event -eq 'words' -and $count -eq 1) { throw 'no access' }`,
+if ($event -eq 'words' -and $count -le 5) { throw 'no access' }`,
     });
     expect(code).toBe(1);
     expect(said).toContain(`"Note", whose words can't be read (no access)`);
@@ -832,6 +834,14 @@ check("a check that doesn't notice the damaged deck is a fault", async () => {
   expect(said).toContain("opened the damaged deck as if nothing was wrong");
 });
 
+check("words that come a moment after their dialog are read", async () => {
+  const { code, said } = await open({
+    scenario: `if ($event -eq 'clicked' -and $count -eq 1) { (Get-First 'PowerPoint').windows += New-Dialog 'Note' @() }
+if ($event -eq 'words' -and $count -eq 2) { foreach ($window in (Get-First 'PowerPoint').windows) { if ($window.title -eq 'Note') { $window.words = @('Something is odd') } } }`,
+  });
+  expect(code).toBe(1);
+  expect(said).toContain(`"Note": Something is odd`);
+});
 for (const [what, one, words] of [
   [
     "Access is denied",
@@ -879,6 +889,29 @@ const unsafe: ReadonlyArray<readonly [string, Case]> = [
         settings: {
           [SECURITY]: { VBAWarnings: 4 },
           [POLICY]: { VBAWarnings: 1 },
+        },
+      },
+    },
+  ],
+  [
+    "1 for an Office of 32 bits",
+    {
+      world: {
+        settings: {
+          "HKEY_LOCAL_MACHINE\\Software\\WOW6432Node\\Microsoft\\Office\\16.0\\PowerPoint\\Security":
+            { VBAWarnings: 1 },
+        },
+      },
+    },
+  ],
+  [
+    "a trusted folder that nobody can find",
+    {
+      world: {
+        settings: {
+          [`${SECURITY}\\Trusted Locations\\Location1`]: {
+            Path: "%NOT_SET_ANYWHERE%\\decks",
+          },
         },
       },
     },

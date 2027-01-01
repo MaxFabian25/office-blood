@@ -296,8 +296,12 @@ async function perform(
     if (from === 0) {
       const began = read(at("start.json"), Start);
       if (began !== undefined && began.open.length > 0) return began;
-      if (began === undefined && !fs.existsSync(at("0", "record.json")))
-        throw new Error(`PowerShell didn't begin: ${errors()}`);
+      if (began === undefined && !fs.existsSync(at("0", "record.json"))) {
+        const why = errors();
+        // Nothing was opened, so nothing needs the copies.
+        fs.rmSync(work, { recursive: true, maxRetries: 10, retryDelay: 300 });
+        throw new Error(`PowerShell didn't begin: ${why}`);
+      }
     }
     for (const [n, step] of steps.entries()) {
       if (n < from) continue;

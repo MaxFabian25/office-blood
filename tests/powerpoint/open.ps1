@@ -222,7 +222,12 @@ function Find-Dialogs($program) {
     $dialog = @{ handle = "$($window.handle)"; title = [string]$window.title; words = @(); why = '' }
     $script:record.dialogs += $dialog
     Save-Record
-    try { $dialog.words = @(Read-Words $window.handle | ForEach-Object { [string]$_ }) } catch { $dialog.why = Get-Reason $_ }
+    # A window can be there a moment before its words.
+    foreach ($try in 1..5) {
+      try { $dialog.words = @(Read-Words $window.handle | ForEach-Object { [string]$_ }); $dialog.why = '' } catch { $dialog.why = Get-Reason $_ }
+      if ($dialog.words.Count -gt 0) { break }
+      Wait-Moment ($spec.pace.again / 4)
+    }
     Save-Record
     $dialog
   }
@@ -421,7 +426,9 @@ function Get-MacroRisk([string]$folder) {
         foreach ($key in @(Get-SettingKeys "$root\$part\Security\Trusted Locations")) {
           $place = Get-Settings $key
           if ($null -eq $place -or -not $place.ContainsKey('Path') -or "$($place['Path'])" -eq '') { continue }
-          $trusted = (Get-LongPath ([Environment]::ExpandEnvironmentVariables($place['Path']))).TrimEnd('\', '/') + '/'
+          $trusted = [Environment]::ExpandEnvironmentVariables($place['Path'])
+          if ($trusted -match '%' -or -not [IO.Path]::IsPathRooted($trusted)) { return "nobody can say where the trusted location $trusted is" }
+          $trusted = (Get-LongPath $trusted).TrimEnd('\', '/') + '/'
           $here = (Get-LongPath $folder).TrimEnd('\', '/') + '/'
           $trusted = $trusted.Replace('\', '/'); $here = $here.Replace('\', '/')
           if ([string]::Equals($here, $trusted, 'OrdinalIgnoreCase') -or ("$($place['AllowSubFolders'])" -notin '', '0' -and $here.StartsWith($trusted, 'OrdinalIgnoreCase'))) { return "$($place['Path']) is a trusted location" }
