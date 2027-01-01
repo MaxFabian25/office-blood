@@ -26,12 +26,16 @@ export type Mishap =
       readonly for?: number;
       /** It is in so many lists of windows that somebody asks for, and then it is gone. */
       readonly looks?: number;
+      /** Only the answer to this request has it, and it is gone for everybody who looks later. Its words can still be read. */
+      readonly onlyInAnswer?: true;
       /** Another PowerPoint shows it. */
       readonly elsewhere?: true;
     }
   | { readonly do: "hang" }
   /** The answer comes some milliseconds later. */
   | { readonly do: "slow"; readonly for: number }
+  /** The answer comes once somebody has read the words of a window. */
+  | { readonly do: "late" }
   | { readonly do: "fail"; readonly said: string; readonly code: string }
   /** PowerPoint ends, and another one gets its number. */
   | { readonly do: "replace" }
@@ -71,8 +75,9 @@ interface State {
   windows: Array<
     Look["windows"][number] & {
       readonly words: string;
-      readonly until: number;
+      until: number;
       looks?: number;
+      onlyInAnswer?: true;
     }
   >;
   hasMacros: boolean;
@@ -122,6 +127,8 @@ function serve(folder: string) {
     fs.readFileSync(path.join(folder, "plan.json"), "utf8"),
   );
   const stateFile = path.join(folder, "state.json");
+  /** Is there once somebody has read the words of a window. The other helper waits for it with a late answer. */
+  const wordsRead = path.join(folder, "words-read");
   const load = (): State => {
     if (fs.existsSync(stateFile))
       return parsed(fs.readFileSync(stateFile, "utf8"));
@@ -172,7 +179,13 @@ function serve(folder: string) {
     windows: state.windows
       .filter(({ until }) => until > Date.now())
       .map(
-        ({ words: _words, until: _until, looks: _looks, ...window }) => window,
+        ({
+          words: _words,
+          until: _until,
+          looks: _looks,
+          onlyInAnswer: _onlyInAnswer,
+          ...window
+        }) => window,
       ),
   });
 
@@ -194,6 +207,8 @@ function serve(folder: string) {
         const added = state.windows.at(-1);
         if (added !== undefined && mishap.looks !== undefined)
           added.looks = mishap.looks;
+        if (added !== undefined && mishap.onlyInAnswer === true)
+          added.onlyInAnswer = true;
         return undefined;
       }
       case "fail":
@@ -223,6 +238,7 @@ function serve(folder: string) {
         return undefined;
       case "hang":
       case "slow":
+      case "late":
       case "change":
         return undefined;
     }
@@ -243,6 +259,7 @@ function serve(folder: string) {
       case "names":
         return { words: [], why: null };
       case "words":
+        fs.writeFileSync(wordsRead, "");
         return {
           words: [
             state.windows.find(({ handle }) => handle === ask.handle)?.words ??
@@ -362,6 +379,10 @@ function serve(folder: string) {
         code: "0x80131500",
       };
     }
+    for (const x of state.windows) if (x.onlyInAnswer === true) x.until = 0;
+    // This goes before the state is saved, because nobody can see a new window earlier.
+    const isLate = planned.some((x) => x.do === "late");
+    if (isLate) fs.rmSync(wordsRead, { force: true });
     for (const x of planned)
       if (x.before !== true) given = happen(state, x, ask) ?? given;
     if (
@@ -381,6 +402,14 @@ function serve(folder: string) {
         text = text.replace(x.from, () => x.to);
       }
     if (planned.some((x) => x.do === "hang")) return;
+    if (isLate) {
+      const timer = setInterval(() => {
+        if (!fs.existsSync(wordsRead)) return;
+        clearInterval(timer);
+        console.log(text);
+      }, 2);
+      return;
+    }
     const wait = planned.find((x) => x.do === "slow")?.for;
     if (wait === undefined) console.log(text);
     else

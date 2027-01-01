@@ -403,7 +403,7 @@ for (const [what, before, number] of [
       plan: {
         mishaps: [
           { ...at, ...(before && { before }), ...DIALOG },
-          { ...at, do: "slow", for: 400 },
+          { ...at, do: "late" },
         ],
       },
     });
@@ -422,7 +422,7 @@ test("a dialog beside the offer is a fault of its own when Windows is slow", asy
     plan: {
       mishaps: [
         { ...at, ...DIALOG },
-        { ...at, do: "slow", for: 400 },
+        { ...at, do: "late" },
       ],
     },
   });
@@ -682,7 +682,7 @@ test("an offer to repair a deck that goes away before the next double-click is a
           nth: 1,
           before: true,
           ...bare("PowerPoint can attempt to repair 24-deck-from-nothing.pptx"),
-          for: 160,
+          onlyInAnswer: true,
         },
       ],
     },
@@ -697,15 +697,15 @@ test("two dialogs around a double-click that answers late are both kept", async 
     numbers: ["24", "27"],
     plan: {
       mishaps: [
-        { ...at, before: true, ...DIALOG, for: 25 },
+        { ...at, before: true, ...DIALOG, onlyInAnswer: true },
         { ...at, ...DIALOG, program: "POWERPNT", words: "Second dialog" },
-        { ...at, do: "slow", for: 400 },
+        { ...at, do: "late" },
       ],
     },
   });
   expect(code, whole).toBe(1);
-  expect(out).toContain("Second dialog");
   expect(about(out, nameOf("24"))).toContain("Cannot update links");
+  expect(about(out, nameOf("24"))).toContain("Second dialog");
 });
 
 // ---- Which PowerPoint it is
