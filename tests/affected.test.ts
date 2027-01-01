@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { Effect } from "effect";
-import { chooser } from "../scripts/affected.ts";
+import { chooser, inPart } from "../scripts/affected.ts";
 
 const affected = await Effect.runPromise(chooser);
 
@@ -58,6 +58,19 @@ test("a file that no rule knows runs everything but the daily test, and a compil
   expect(affected(["scripts/blood.ts"])).toEqual(
     [...every, "full sizes"].toSorted(),
   );
+});
+
+test("the two parts of a pull request run each test once", () => {
+  const all = affected(["scripts/blood.ts"]);
+  const [decks, others] = [inPart("decks", all), inPart("others", all)];
+  expect([...decks, ...others].toSorted()).toEqual([...all]);
+  // A name that no test has any more would leave its part empty without a word.
+  expect(decks).toEqual([
+    "full sizes",
+    "tests/deck-growth.test.ts",
+    "tests/deck-products.test.ts",
+  ]);
+  expect(inPart("all", all)).toEqual(all);
 });
 
 test("a helper runs the tests that import it, also through another one", () => {
