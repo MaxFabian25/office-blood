@@ -88,17 +88,15 @@ priv fn levels_of(t: PartXml, k: Known, list: Option<opc.Element>) -> Vec<LevelS
 }
 
 /// What a text has to say itself in a deck whose list says `there`, to look as one that says nothing looked in a deck whose list said
-/// `here`. On a slide that grows, the sizes grow too.
+/// `here`. On a slide that grows, `here` has grown already, and only what nobody said grows now.
 priv fn differences(here: LevelSays, there: LevelSays, grows: f64, pen: Pen) -> LevelSays {
     let out = LevelSays { lines: nothing_said(), letters: nothing_said() }
     for x in LINE_VALUES {
-        let (old, new) = (here.lines.value(x.0) ?? x.1.clone(), there.lines.value(x.0) ?? x.1.clone())
-        let old = if x.0 == "marL" || x.0 == "marR" || x.0 == "indent" || x.0 == "defTabSz" { grown(old, grows) } else { old }
+        let (old, new) = (here.lines.value(x.0) ?? if x.0 == "defTabSz" { grown(x.1, grows) } else { x.1.clone() }, there.lines.value(x.0) ?? x.1.clone())
         if old != new { out.lines.values.push((x.0.clone(), old)) }
     }
     for x in LETTER_VALUES {
-        let (old, new) = (here.letters.value(x.0) ?? x.1.clone(), there.letters.value(x.0) ?? x.1.clone())
-        let old = grown_letters(x.0, old, grows)
+        let (old, new) = (here.letters.value(x.0) ?? grown_letters(x.0, x.1, grows), there.letters.value(x.0) ?? x.1.clone())
         if old != new { out.letters.values.push((x.0.clone(), old)) }
     }
     for rank in 1..DEFAULT_LETTERS {
@@ -217,22 +215,10 @@ priv fn style_says(t: PartXml, k: Known, shape: opc.Element) -> StyleSays {
     StyleSays { color: first_child(t, font).is_some(), font: index == "minor" || index == "major" }
 }
 
-/// Writes into the list of a shape what its text would otherwise lose, for the levels that it uses. Where a paragraph says something for all
-/// of its letters, the letters get that, because it counted before the list and nobody has to know which one counts more now.
-priv fn keep_look(b: Budget, mut w: Work, body: opc.Element, wanted: Vec<LevelSays>, style: StyleSays, grows: f64) {
+/// Gives the levels of a list that are used what they lack, and says for each level what that was. Without a list, `new` gets the levels of one.
+priv fn fill_levels(b: Budget, mut w: Work, list: Option<opc.Element>, wanted: Vec<LevelSays>, is_used: Vec<bool>, style: StyleSays, mut new: Draft) -> Vec<LevelSays> {
     let k = w.t.known
-    let list = w.t.child(body, k.a, "lstStyle")
-    let paragraphs: Vec<(opc.Element, u64)> = []
-    let is_used = Vec.filled<bool>(LEVEL_COUNT, false)
-    let all = w.t.children(body)
-    while all.next() is .Some(e) {
-        if !w.t.is(e, k.a, "p") { continue }
-        let level = level_number(w.t, k, e)
-        is_used[level] = true
-        paragraphs.push((e, level))
-    }
     let needs: Vec<LevelSays> = []
-    let new = new_draft()
     for i in 0..LEVEL_COUNT {
         if !is_used[i] { needs.push(LevelSays { lines: nothing_said(), letters: nothing_said() }); continue }
         let level = level_in(w.t, k, list, i)
@@ -245,14 +231,32 @@ priv fn keep_look(b: Budget, mut w: Work, body: opc.Element, wanted: Vec<LevelSa
             if letters.is_none() && !need.letters.is_empty() { lines.inside.push(Said { rank: DEFAULT_LETTERS, xml: letters_xml("defRPr", "", need.letters) }) }
             add_to(b, mut w, level, lines, LINE_ELEMENTS)
         } else {
-            let at = list ?? body
             let content = "${inside_xml(need.lines)}${if need.letters.is_empty() { "" } else { letters_xml("defRPr", "", need.letters) }}"
-            let names = if list.is_some() { a_there(w.t.pen(at)) } else { "" }
+            let names = if list is .Some(list) { a_there(w.t.pen(list)) } else { "" }
             let xml = "<a:lvl${i + 1}pPr$names${values_xml(need.lines)}>$content</a:lvl${i + 1}pPr>"
             if list is .Some(list) { put_level(b, mut w, list, i, xml) } else { new.put(b, xml) }
         }
         needs.push(need)
     }
+    needs
+}
+
+/// Writes into the list of a shape what its text would otherwise lose, for the levels that it uses, or for `every` one. Where a paragraph says something for all
+/// of its letters, the letters get that, because it counted before the list and nobody has to know which one counts more now.
+priv fn keep_look(b: Budget, mut w: Work, body: opc.Element, wanted: Vec<LevelSays>, style: StyleSays, grows: f64, every: bool) {
+    let k = w.t.known
+    let list = w.t.child(body, k.a, "lstStyle")
+    let paragraphs: Vec<(opc.Element, u64)> = []
+    let is_used = Vec.filled<bool>(LEVEL_COUNT, every)
+    let all = w.t.children(body)
+    while all.next() is .Some(e) {
+        if !w.t.is(e, k.a, "p") { continue }
+        let level = level_number(w.t, k, e)
+        is_used[level] = true
+        paragraphs.push((e, level))
+    }
+    let new = new_draft()
+    let needs = fill_levels(b, mut w, list, wanted, is_used, style, mut new)
     if list.is_none() {
         let text = new.into_text()
         if !text.is_empty() {

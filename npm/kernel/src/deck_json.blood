@@ -337,6 +337,8 @@ pub enum Left {
     Action { action: str }
     TableStyle { name: str }
     Font { name: str }
+    NotesMaster
+    MissingPart { name: str }
 }
 
 @std.Json(rename_all: "camelCase", deny_unknown_fields)

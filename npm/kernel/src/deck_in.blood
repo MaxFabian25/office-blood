@@ -87,7 +87,8 @@ fn slide_in(d: Desk, r: OrText<SlideRef>) -> pptx_blood.SlideId fails { pptx_blo
 
 fn slide_of(s: Source, name: str, r: OrText<SlideRef>) -> pptx_blood.SlideId fails { pptx_blood.ChangeRefusal, Wrong } {
     match r {
-        .Text(id) => s.deck.slide_id(id)?,
+        // `slide_id` looks through all slides, and a list can name thousands. It is asked only for what it refuses.
+        .Text(id) => if s.numbers.get_cloned(id) is .Some(number) { s.slides[number.to_u64() - 1] } else { s.deck.slide_id(id)? },
         .Full(SlideRef { named, number }) => {
             let .Some(number) = number else { fail wrong("A slide of another deck is named by its ID or as {\"number\":1}.") }
             if named.is_some() { fail wrong("A slide of another deck has a \"number\" and no \"named\".") }

@@ -47,6 +47,10 @@ pub enum LeftBehind {
     TableStyle { name: str }
     /// A font that the other deck has in its file, and this one doesn't. Whoever lacks it sees another one.
     Font { name: str }
+    /// The look of the page for notes. The notes came, and this deck has a master for such pages already, so they take that one.
+    NotesMaster
+    /// A picture or another part that the other deck lacks already, by the name that its file gives. Its place stays empty.
+    MissingPart { name: str }
 }
 
 /// Takes slides from another deck, in the order of the list, and puts them behind the last one. Links among them stay, and so does a zoom on
@@ -112,6 +116,8 @@ priv struct Taking {
     sections: std.BTreeMap<u64, str>
     /// Which of the new slides shows the slide with which number in a zoom.
     zooms: Vec<(u64, u32)>
+    /// For the number of each slide there that comes, where it is first in `asked`.
+    coming: std.BTreeMap<u64, u32>
     shows: std.BTreeMap<u32, Vec<str>>
     growth: Option<(Growth, Growth)>
     /// What text boxes have to say themselves now, and the sizes alone.
@@ -122,6 +128,10 @@ priv struct Taking {
     /// The masters of this deck in their order. The first one gets the layouts that come without a master.
     masters: Vec<u32>
     notes_master: u32
+    /// The master for notes there, or `NOWHERE` when no notes come.
+    their_notes_master: u32
+    /// The lines at the foot of each master that somebody asked about, here (`true`) and there.
+    feet: std.BTreeMap<(bool, u32), Vec<PlaceKind>>
     page_ids: PageIds
     styles: TableStyles
 }
@@ -138,6 +148,7 @@ priv enum CopyKind {
     AdoptedLayout
     Master
     Notes
+    NotesMaster
     Chart
     /// The drawing of a SmartArt or the shapes in a chart.
     Drawing
@@ -156,25 +167,27 @@ priv const AS_SLIDE: u8 = 2
 
 priv fn take_all(mut d: Deck, from: Deck, asked: Vec<u32>, places: Vec<u32>, formatting: Formatting) -> Taken fails { FileRefusal, ChangeRefusal } {
     let before = d.opening
-    let w = start_taking(d, from, asked, formatting)?
+    // One budget for what is read there, and one for what is read and written here, however many slides come.
+    let (there, here) = (new_budget(from.limits), new_budget(d.limits))
+    let w = start_taking(d, from, there, here, asked, formatting)?
     // What nobody can read there is refused with its place there.
     for i in 0..asked.len() { if w.first[asked[i].to_u64()] == i.to_u32() { let _ = read_slide(from, new_budget(from.limits), SlideId { key: from.parts[asked[i].to_u64()].key, part: asked[i] })? } }
-    choose_layouts(d, from, mut w)?
-    plan_all(d, from, mut w)?
+    choose_layouts(d, from, there, mut w)?
+    plan_all(d, from, there, mut w)?
     name_missing(mut d, mut w)?
     bring_media(mut d, from, mut w)?
-    let masters = bring_pages(mut d, from, mut w)?
+    let masters = bring_pages(mut d, from, there, here, mut w)?
     let main = find_part(d, d.main) ?? 0
     let listed: Vec<(u32, str)> = []
     for m in masters { listed.push((m.1, relate(mut d, main, "slideMaster", m.0)?)) }
-    let notes = bring_notes_master(mut d, mut w)?
-    for i in 0..asked.len() { bring_slide(mut d, from, mut w, i, places[asked[i].to_u64()])? }
+    let notes = bring_notes_master(mut d, from, there, mut w)?
+    for i in 0..asked.len() { bring_slide(mut d, from, there, here, mut w, i, places[asked[i].to_u64()])? }
     connect_all(mut d, from, mut w)?
     let others = Waiting { all: [], plain: 0, opening: .Some(before) }
-    list_pages(mut d, w, masters, mut others)?
+    list_pages(mut d, here, w, masters, mut others)?
     for i in 0..asked.len() { try_taken(mut d, from, asked[i], w.new[i], places[asked[i].to_u64()])? }
-    keep_styles(mut d, w.styles, mut others)?
-    enter_all(mut d, w.new, w.numbers, listed, notes, others)?
+    keep_styles(mut d, here, w.styles, mut others)?
+    enter_all(mut d, here, w.new, w.numbers, listed, notes, others)?
     // Nothing is refused from here on.
     let way = if formatting is .KeepSource { AS_IT_WAS } else { ADOPTED }
     for i in 0..asked.len() { d.taken.insert(origin(from, asked[i], AS_SLIDE), w.new[i]) }
@@ -189,9 +202,8 @@ priv fn take_all(mut d: Deck, from: Deck, asked: Vec<u32>, places: Vec<u32>, for
 priv fn origin(from: Deck, part: u32, way: u8) -> Origin { Origin { key: from.parts[part.to_u64()].key, part, way } }
 
 /// Reads what both presentations say about their slides.
-priv fn start_taking(d: Deck, from: Deck, asked: Vec<u32>, formatting: Formatting) -> Taking fails { FileRefusal } {
+priv fn start_taking(d: Deck, from: Deck, other: Budget, b: Budget, asked: Vec<u32>, formatting: Formatting) -> Taking fails { FileRefusal } {
     let k = d.known
-    let (b, other) = (new_budget(d.limits), new_budget(from.limits))
     let (here, there) = (xml_of(d, b, d.main)?, xml_of(from, other, from.main)?)
     let count = from.parts.len()
     let first = Vec.filled<u32>(count, NOWHERE)
@@ -201,24 +213,39 @@ priv fn start_taking(d: Deck, from: Deck, asked: Vec<u32>, formatting: Formattin
     for m in members_in(here, k) { numbers.push(m.1) }
     let grows = growth(slide_size(there, k), slide_size(here, k))
     let by = if grows is .Some(g) { g.0.letters } else { 1.0 }
-    let (old, new) = (levels_of(there, k, there.child(there.root(), k.p, "defaultTextStyle")), levels_of(here, k, here.child(here.root(), k.p, "defaultTextStyle")))
+    let (old, new) = (if by == 1.0 { default_levels(there, k) } else { default_levels(grown_defaults(from, other, by)?, k) }, default_levels(here, k))
     let all = [differences(old[i], new[i], by, own_pen(d)) for i in 0..LEVEL_COUNT]
     let sizes = [size_alone(x) for x in all]
     let relations = relations_of(d, d.main)?
     let masters: Vec<u32> = []
     for id in masters_in(here, k) { if relations.by_id(id) is .Some(r) && r.target is .Part(name) && find_part(d, name) is .Some(part) { masters.push(part) } }
+    let coming = std.BTreeMap.new<u64, u32>()
+    for s in from.slides { if first[s.part.to_u64()] != NOWHERE { coming.insert(s.number.to_u64(), first[s.part.to_u64()]) } }
     let w = Taking {
         formatting, asked: asked.clone(), first, numbers: free_numbers(numbers, asked.len()), new: [], shared: Vec.filled<u32>(count, NOWHERE), seen: Vec.filled<u32>(count, NOWHERE), searches: 0, is_page: Vec.filled<bool>(count, false),
-        media: [], is_picture: Vec.filled<bool>(count, false), pages: [], own: [], brought: [], layouts: [], lost: std.BTreeMap.new<opc.PartName, opc.PartName>(), left: [], sections: section_names(there, k), zooms: [], shows: shows_of(from, there)?,
-        growth: grows, looks: if formatting is .KeepSource { all } else { sizes.clone() }, sizes, cells: Map.new<u32, Vec<Option<str>>>(), masters, notes_master: NOWHERE, page_ids: PageIds { next: 0, used: [] }, styles: no_styles(),
+        media: [], is_picture: Vec.filled<bool>(count, false), pages: [], own: [], brought: [], layouts: [], lost: std.BTreeMap.new<opc.PartName, opc.PartName>(), left: [], sections: section_names(there, k), zooms: [], coming, shows: shows_of(from, there)?,
+        growth: grows, looks: if formatting is .KeepSource { all } else { sizes.clone() }, sizes, cells: Map.new<u32, Vec<Option<str>>>(), masters, notes_master: NOWHERE, their_notes_master: NOWHERE, feet: std.BTreeMap.new<(bool, u32), Vec<PlaceKind>>(), page_ids: PageIds { next: 0, used: [] }, styles: no_styles(),
     }
     let have = [font.clone() for font in fonts_in(here, k)]
     have.sort()
-    for font in fonts_in(there, k) { let known: Option<u64> = try have.binary_search(font); if known.is_none() { w.left.push((.None, "", .Font { name: font.clone() })) } }
+    for font in fonts_in(there, k) { let known: Option<u64> = try have.binary_search(font); if known.is_none() { leave(other, mut w, .None, "", .Font { name: font.clone() }) } }
     settle(d, b)?
     settle(from, other)?
     if formatting is .UseDestination && w.masters.is_empty() { fail refuse_file(.MissingPart, d.main.text(), 0, "This deck has no slide master, so it has no look for slides from elsewhere.") }
     w
+}
+
+/// Names something that stays behind.
+priv fn leave(b: Budget, mut w: Taking, slide: Option<u64>, shape: str, move what: LeftBehind) { if b.look(ITEM) { w.left.push((slide, shape.clone(), what)) } }
+
+/// What a presentation says about the levels of a text that says nothing itself.
+priv fn default_levels(t: PartXml, k: Known) -> Vec<LevelSays> { levels_of(t, k, t.child(t.root(), k.p, "defaultTextStyle")) }
+
+/// The presentation of the other deck with that as large as it has to be here.
+priv fn grown_defaults(from: Deck, b: Budget, by: f64) -> PartXml from { b } fails { FileRefusal } {
+    let x = work_on_main(from, b, 0)?
+    if x.t.child(x.t.root(), from.known.p, "defaultTextStyle") is .Some(list) { for e in x.t.inside(list).listed() { grow_text(mut x, e, by) } }
+    read_back(from, b, x)?.0
 }
 
 priv fn section_names(t: PartXml, k: Known) -> std.BTreeMap<u64, str> {
@@ -274,17 +301,14 @@ priv fn fonts_in(t: PartXml, k: Known) -> Vec<str> {
 /// With the old look, each slide keeps its layout. With the new one, it gets one of the first master here: the one with the same name, or else one
 /// of the same kind, where each place that the slide fills is there for the same. Only layouts that were here before count, so the order of
 /// the slides changes nothing. Where none fits, the layout of the slide comes along and gets that master.
-priv fn choose_layouts(d: Deck, from: Deck, mut w: Taking) fails { FileRefusal } {
+priv fn choose_layouts(d: Deck, from: Deck, b: Budget, mut w: Taking) fails { FileRefusal } {
     let own: Vec<Option<u32>> = []
     for part in w.asked { own.push(part_for(from, relations_of(from, name_of(from, part))?, "slideLayout")) }
     if w.formatting is .KeepSource { w.layouts = [if x is .Some(part) { Option.Some(Chosen.Coming(part)) } else { .None } for x in own]; return }
-    let came: Set<u32> = Set.new<u32>()
-    for x in d.taken.entries_cloned() { if x.0.way == ADOPTED { let _ = came.insert(x.1) } }
-    let usable: Vec<u32> = [i.to_u32() for i in 0..d.layouts.len() if d.layouts[i].master == w.masters[0] && !came.contains(d.layouts[i].layout.id.part)]
+    let usable: Vec<u32> = [i.to_u32() for i in 0..d.layouts.len() if d.layouts[i].master == w.masters[0] && !d.layouts[i].came]
     let (by_name, by_kind) = (std.BTreeMap.new<str, Vec<u32>>(), std.BTreeMap.new<str, Vec<u32>>())
     for i in usable { add_under(mut by_name, d.layouts[i.to_u64()].layout.name, i); let kind = d.layouts[i.to_u64()].kind; if kind.len() > 0 && kind != "cust" { add_under(mut by_kind, kind, i) } }
     for i in 0..w.asked.len() {
-        let b = new_budget(from.limits)
         let t = xml_of(from, b, name_of(from, w.asked[i]))?
         let marks: Vec<Mark> = []
         let all = t.inside(t.root())
@@ -369,8 +393,7 @@ priv fn way_of(from: Deck, c: Copy, r: opc.Relation, mut has_layout: bool) -> Wa
     })
 }
 
-priv fn plan_all(d: Deck, from: Deck, mut w: Taking) fails { FileRefusal } {
-    let b = new_budget(from.limits)
+priv fn plan_all(d: Deck, from: Deck, b: Budget, mut w: Taking) fails { FileRefusal } {
     let count: u64 = 0
     for part in w.asked {
         let found = reach(from, b, mut w, Copy { part, kind: .Slide })?
@@ -386,19 +409,29 @@ priv fn plan_all(d: Deck, from: Deck, mut w: Taking) fails { FileRefusal } {
         let found = reach(from, b, mut w, Copy { part, kind })?
         let old: Vec<u32> = []
         for c in found.parts { if d.taken.get_cloned(origin(from, c.part, way)) is .Some(here) { old.push(here) } }
-        // A master that got a layout since the last call comes anew, because the one here doesn't list it.
-        if old.len() == found.parts.len() { for i in 0..old.len() { w.shared[found.parts[i].part.to_u64()] = old[i] }; continue }
+        // A master that got a layout since the last call comes anew, because the one here doesn't list it. So does one with a link or a zoom to
+        // a slide, because that has to lead to one of the slides of this call.
+        let leads = found.leads
+        for c in found.parts { if !leads && part_says(from, b, c.part, b"ZmObj")? { leads = true } }
+        if !leads && old.len() == found.parts.len() { for i in 0..old.len() { w.shared[found.parts[i].part.to_u64()] = old[i] }; continue }
+        for c in found.parts { w.pages.push(c) }
+        need(mut w, found)
+    }
+    for parts in w.own { for c in parts { if w.their_notes_master == NOWHERE && c.kind is .Notes { w.their_notes_master = part_for(from, relations_of(from, name_of(from, c.part))?, "notesMaster") ?? NOWHERE } } }
+    if w.their_notes_master != NOWHERE && part_for(d, relations_of(d, d.main)?, "notesMaster").is_none() {
+        let found = reach(from, b, mut w, Copy { part: w.their_notes_master, kind: .NotesMaster })?
         for c in found.parts { w.pages.push(c) }
         need(mut w, found)
     }
     settle(from, b)?
 }
 
-priv struct Reached { parts: Vec<Copy>, media: Vec<u32>, missing: Vec<opc.PartName> }
+/// `leads` says that one of the parts leads to a slide.
+priv struct Reached { parts: Vec<Copy>, media: Vec<u32>, missing: Vec<opc.PartName>, leads: bool }
 
 /// The parts that come with one, itself first. A slide brings all of them for itself, and what belongs to a layout comes once.
 priv fn reach(from: Deck, b: Budget, mut w: Taking, start: Copy) -> Reached fails { FileRefusal } {
-    let out = Reached { parts: [start], media: [], missing: [] }
+    let out = Reached { parts: [start], media: [], missing: [], leads: false }
     let is_page = !(start.kind is .Slide)
     w.searches += 1
     w.seen[start.part.to_u64()] = w.searches
@@ -413,6 +446,7 @@ priv fn reach(from: Deck, b: Budget, mut w: Taking, start: Copy) -> Reached fail
             if !b.look(1) { break }
             let way = way_of(from, c, r, mut has_layout)
             if way is .Stays && r.target is .Missing(name) { out.missing.push(name.clone()) }
+            if way is .ToSlide(.Some(_)) { out.leads = true }
             if !(way is .Brings(_) | .Shows) { continue }
             let .Part(name) = r.target else { continue }
             let part = find_part(from, name) ?? NOWHERE
@@ -482,45 +516,57 @@ priv fn bring_media(mut d: Deck, from: Deck, mut w: Taking) fails { FileRefusal 
 }
 
 /// Adds the masters and layouts that come, and gives each new master with its number.
-priv fn bring_pages(mut d: Deck, from: Deck, mut w: Taking) -> Vec<(u32, u32)> fails { FileRefusal, ChangeRefusal } {
+priv fn bring_pages(mut d: Deck, from: Deck, there: Budget, here: Budget, mut w: Taking) -> Vec<(u32, u32)> fails { FileRefusal, ChangeRefusal } {
     let out: Vec<(u32, u32)> = []
-    if !w.pages.is_empty() { w.page_ids = page_ids(d, w.masters)? }
+    if !w.pages.is_empty() { w.page_ids = page_ids(d, here, w.masters)? }
     for c in w.pages.clone() {
-        let new = bring(mut d, from, mut w, c, .None)?
+        let new = bring(mut d, from, there, here, mut w, c, .None)?
         w.shared[c.part.to_u64()] = new
         if c.kind is .Master { out.push((new, next_page_id(mut w.page_ids))) }
     }
     out
 }
 
-/// Notes lead to the master for notes here. A deck without one gets it. Gives its relation then, for the presentation.
-priv fn bring_notes_master(mut d: Deck, mut w: Taking) -> Option<str> fails { FileRefusal } {
+/// Notes lead to the master for notes here. A deck without one gets the one of the other deck. Gives its relation then, for the presentation.
+priv fn bring_notes_master(mut d: Deck, from: Deck, there: Budget, mut w: Taking) -> Option<str> fails { FileRefusal } {
     let has_notes = false
     for parts in w.own { for c in parts { if c.kind is .Notes { has_notes = true } } }
     if !has_notes { return .None }
+    let theirs = w.their_notes_master
+    if part_for(d, relations_of(d, d.main)?, "notesMaster") is .Some(ours) {
+        w.notes_master = ours
+        // Masters aren't compared, so only the one that an earlier call brought is known to be theirs.
+        if w.formatting is .KeepSource && theirs != NOWHERE && d.taken.get_cloned(origin(from, theirs, AS_IT_WAS)) != .Some(ours) && d.taken.get_cloned(origin(from, theirs, ADOPTED)) != .Some(ours) { leave(there, mut w, .None, "", .NotesMaster) }
+        return .None
+    }
+    if theirs != NOWHERE {
+        w.notes_master = w.shared[theirs.to_u64()]
+        return .Some(relate(mut d, find_part(d, d.main) ?? 0, "notesMaster", w.notes_master)?)
+    }
     let (master, id) = notes_master(mut d)?
     w.notes_master = master
     id
 }
 
-priv fn bring_slide(mut d: Deck, from: Deck, mut w: Taking, i: u64, place: u32) fails { FileRefusal, ChangeRefusal } {
-    if w.sections.get_cloned(from.slides[place.to_u64()].number.to_u64()) is .Some(name) { w.left.push((.Some(i), "", .Section { name })) }
-    for name in w.shows.get_cloned(w.asked[i]) ?? [] { w.left.push((.Some(i), "", .CustomShow { name: name.clone() })) }
+priv fn bring_slide(mut d: Deck, from: Deck, there: Budget, here: Budget, mut w: Taking, i: u64, place: u32) fails { FileRefusal, ChangeRefusal } {
+    if w.sections.get_cloned(from.slides[place.to_u64()].number.to_u64()) is .Some(name) { leave(there, mut w, .Some(i), "", .Section { name: there.repeated(name) }) }
+    for name in w.shows.get_cloned(w.asked[i]) ?? [] { leave(there, mut w, .Some(i), "", .CustomShow { name: there.repeated(name) }) }
     let parts = w.own[i].clone()
-    let here: Vec<u32> = []
-    for c in parts { here.push(bring(mut d, from, mut w, c, .Some(i))?) }
-    w.new.push(here[0])
-    w.brought.push(here)
+    let new: Vec<u32> = []
+    for c in parts { new.push(bring(mut d, from, there, here, mut w, c, .Some(i))?) }
+    w.new.push(new[0])
+    w.brought.push(new)
 }
 
 /// Adds one part, in the form that it needs here.
-priv fn bring(mut d: Deck, from: Deck, mut w: Taking, c: Copy, slide: Option<u64>) -> u32 fails { FileRefusal, ChangeRefusal } {
+priv fn bring(mut d: Deck, from: Deck, there: Budget, here: Budget, mut w: Taking, c: Copy, slide: Option<u64>) -> u32 fails { FileRefusal, ChangeRefusal } {
     // What the package knows gets the plain type, because the one of the file can have something behind it.
     let kind = match c.kind {
         .Slide => "${TYPES}presentationml.slide+xml", .Layout | .AdoptedLayout => "${TYPES}presentationml.slideLayout+xml", .Master => "${TYPES}presentationml.slideMaster+xml", .Notes => "${TYPES}presentationml.notesSlide+xml",
+        .NotesMaster => "${TYPES}presentationml.notesMaster+xml",
         _ => type_of(from, c.part),
     }
-    let changed = brought_xml(d, from, mut w, c, slide)?
+    let changed = brought_xml(d, from, there, here, mut w, c, slide)?
     if changed is .Some(xml) { add_part(mut d, name_of(from, c.part).text(), kind, xml)? } else { copy_over(mut d, from, c.part, kind)? }
 }
 
@@ -582,9 +628,8 @@ priv struct PageIds { next: u64, used: Vec<u64> }
 
 /// PowerPoint gives a master or a layout without a number the next free one when it opens the deck, and calls the deck damaged when a new one has
 /// that number. So the new ones start as far above the highest as there are some without.
-priv fn page_ids(d: Deck, masters: Vec<u32>) -> PageIds fails { FileRefusal } {
+priv fn page_ids(d: Deck, b: Budget, masters: Vec<u32>) -> PageIds fails { FileRefusal } {
     let k = d.known
-    let b = new_budget(d.limits)
     let used: Vec<u64> = []
     let lacking: u64 = 0
     let ids = ids_in(xml_of(d, b, d.main)?, k, "sldMasterIdLst")
@@ -631,22 +676,20 @@ priv fn next_page_id(mut ids: PageIds) -> u32 {
 // ---- Entering the deck
 
 /// Makes the new layouts known, and adds what opening the deck takes now. The layouts without a master go into the list of the first one.
-priv fn list_pages(mut d: Deck, w: Taking, masters: Vec<(u32, u32)>, mut others: Waiting) fails { FileRefusal } {
+priv fn list_pages(mut d: Deck, b: Budget, w: Taking, masters: Vec<(u32, u32)>, mut others: Waiting) fails { FileRefusal } {
     if w.pages.is_empty() { return }
-    let b = new_budget(d.limits)
     let start = b.left()
     for m in masters { list_layouts_of(mut d, b, name_of(d, m.0))? }
-    for p in w.pages { if p.kind is .Layout | .AdoptedLayout { add_layout(mut d, b, w.shared[p.part.to_u64()], if p.kind is .Layout { NOWHERE } else { w.masters[0] })? } }
+    for p in w.pages { if p.kind is .Layout | .AdoptedLayout { add_layout(mut d, b, w.shared[p.part.to_u64()], if p.kind is .Layout { NOWHERE } else { w.masters[0] })?; d.layouts[d.layouts.len() - 1].came = p.kind is .AdoptedLayout } }
     settle(d, b)?
     let end = b.left()
     d.opening = Spent { steps: d.opening.steps.saturating_add(start.steps - end.steps), bytes: d.opening.bytes.saturating_add(start.bytes - end.bytes) }
-    if w.formatting is .UseDestination { list_adopted(mut d, w, mut others)? }
+    for p in w.pages { if p.kind is .AdoptedLayout { return list_adopted(mut d, b, w, mut others)? } }
 }
 
-priv fn list_adopted(mut d: Deck, w: Taking, mut others: Waiting) fails { FileRefusal } {
+priv fn list_adopted(mut d: Deck, b: Budget, w: Taking, mut others: Waiting) fails { FileRefusal } {
     let k = d.known
     let master = w.masters[0]
-    let b = new_budget(d.limits)
     let x = work_on(d, b, SlideId { key: 0, part: master }, 0)?
     let old = opening_cost(d, x.t)
     let list = x.t.child(x.t.root(), k.p, "sldLayoutIdLst")
@@ -701,9 +744,8 @@ priv fn try_taken(mut d: Deck, from: Deck, old: u32, new: u32, place: u32) fails
 }
 
 /// Puts the new slides behind the last one, into the last section, and lists the new masters. This is the only change to what was there.
-priv fn enter_all(mut d: Deck, parts: Vec<u32>, numbers: Vec<u32>, masters: Vec<(u32, str)>, notes: Option<str>, move others: Waiting) fails { FileRefusal } {
+priv fn enter_all(mut d: Deck, b: Budget, parts: Vec<u32>, numbers: Vec<u32>, masters: Vec<(u32, str)>, notes: Option<str>, move others: Waiting) fails { FileRefusal } {
     let k = d.known
-    let b = new_budget(d.limits)
     let w = work_on_main(d, b, 0)?
     let root = w.t.root()
     if !masters.is_empty() {

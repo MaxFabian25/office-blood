@@ -84,8 +84,8 @@ priv enum Shown { Slide(u32), Section(u64, u64) }
 @derive(Copy, Eq) priv enum Role { Slide, Layout(u32), Used, Shared, Other }
 
 /// A layout, and how a slide names each of its places. `kind` is the kind that the file gives it, such as `titleOnly`, and `master` the part
-/// of the master that lists it, or `NOWHERE`.
-priv struct KnownLayout { layout: Layout, marks: Vec<Mark>, kind: str, master: u32 }
+/// of the master that lists it, or `NOWHERE`. `came` says that it came with a slide of another deck and got a master of this one.
+priv struct KnownLayout { layout: Layout, marks: Vec<Mark>, kind: str, master: u32, came: bool = false }
 
 /// Stands for a part that isn't there.
 priv const NOWHERE: u32 = 0xffffffff

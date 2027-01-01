@@ -83,16 +83,21 @@ fn joined(move first: Vec<u8>, move second: Vec<u8>) -> (Vec<u8>, Vec<pptx_blood
 | `.KeepSource`     | "Keep Source Formatting" | The slides look as they did. Their slide master comes along with all of its layouts and its theme, and later calls for the same file use it again. |
 | `.UseDestination` | "Use Destination Theme"  | The slides take on the colours and fonts of this deck. Each gets the layout here that fits its own, or brings its own under the first master.      |
 
-| Comes along                                                                       | Stays behind, and `Taken.left` names it                                |
-| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Charts with their workbooks, tables with their style, SmartArt, sounds and videos | Comments, because people wrote them about the other deck               |
-| Notes. They get the notes master of this deck, or bring theirs when it has none   | Sections and custom shows. The new slides are in the last section here |
-| Links and zooms between slides that come together                                 | A link or a zoom to any other slide. The words or the picture stay     |
-| A picture, which this deck then has once even if it had the same one before       | A click that starts a macro, and the fonts that the other deck embeds  |
+| Comes along                                                                 | Stays behind, and `Taken.left` names it                                |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Charts with their workbooks, tables with their style, and SmartArt          | Comments, because people wrote them about the other deck               |
+| Notes. They bring their notes master when this deck has none                | With `.KeepSource`, the notes master when this deck has one already    |
+| Videos, sounds and files inside the slide                                   | Sections and custom shows. The new slides are in the last section here |
+| Links and zooms between slides that come together                           | A link or a zoom to any other slide. The words or the picture stay     |
+| A picture, which this deck then has once even if it had the same one before | A click that starts a macro, and the fonts that the other deck embeds  |
+| A layout that leads to one of the slides, once for each call                | A picture that the other deck lacks already. Its place stays empty     |
 
 - **A slide of another size gets larger or smaller evenly** and stands in the middle, as in PowerPoint. The pictures and shapes of a master that comes along are stretched to the new size. Movements in an animation keep their old length.
-- **Letters keep their look where the two decks differ.** A text box takes what it doesn't say from the presentation, which stays behind, so the slide says it itself from then on.
-- **A master comes again when the two files began with the same template** and you chose `.KeepSource`, because the call doesn't compare masters.
+- **Sizes stop at the limits of PowerPoint,** which are 1 and 4,000 points for letters and 1,584 points for the room between paragraphs.
+- **Letters keep their look where the two decks differ.** A text box takes what it doesn't say from the presentation, which stays behind, so the slide says it itself from then on. For footers, dates and slide numbers, the slide master that comes along says it.
+- **A master without text styles of its own** gets those that PowerPoint has built in, which don't grow with the slide.
+- **A master comes again when the two files began with the same template** and you chose `.KeepSource`, because the call doesn't compare masters. It also comes again in each call when one of its layouts has a link or a zoom to a slide.
+- **The limits count for the whole call.** A list of many large slides can need more than `Limits.elements` allows, and then the call is refused. Take them in several calls, or allow more.
 
 ### What is refused
 

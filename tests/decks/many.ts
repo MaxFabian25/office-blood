@@ -129,6 +129,8 @@ const READ_AGAIN = Object.entries(DECK).reduce(
 );
 /** A new slide gets a shape for each place of its layout, and reading it looks through all places for each one. With 5,600, nobody could read it. */
 const PLACES_OF_LAYOUT = 4000;
+/** With more of them, taking all slides at once would look through more than `Limits.elements`. The first slide of the model is a large one. */
+const SLIDES_OF_CALL = 1000;
 /** `Limits.repeated`. */
 const REPEATED = 67_108_864;
 
@@ -180,7 +182,9 @@ export const ELEMENTS: ReadonlyArray<Many> = SPOTS.flatMap((element) => {
       room(element, addedBy(element)),
       element.name === "p:sp" && element.part.startsWith("ppt/slideLayouts/")
         ? PLACES_OF_LAYOUT
-        : Infinity,
+        : element.name === "p:sldId"
+          ? SLIDES_OF_CALL
+          : Infinity,
     ),
   }));
 });

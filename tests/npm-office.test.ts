@@ -367,7 +367,11 @@ test("slides come from another deck, and what stays behind is named", async () =
       ),
     );
     // The first two links had their slide until it was deleted.
-    expect(made.left.filter(({ what }) => what.type !== "section")).toEqual([
+    expect(
+      made.left.filter(
+        ({ what }) => what.type !== "section" && what.type !== "notesMaster",
+      ),
+    ).toEqual([
       {
         change: 1,
         slide: 2,
@@ -405,6 +409,30 @@ test("slides come from another deck, and what stays behind is named", async () =
   );
   const after = await run((office) => office.readDeck(empty.file));
   expect(after.slides.length).toBe(slides.length);
+  // The same deck with other pages for notes, and without its pictures.
+  const notes = "ppt/notesMasters/notesMaster1.xml";
+  const changed = readZip(Buffer.from(deck)).filter(
+    ({ name }) => !name.startsWith("ppt/media/"),
+  );
+  const poorer = writeZip(
+    changed.map((entry) => ({
+      name: entry.name,
+      data:
+        entry.name === notes
+          ? entry.bytes().toString().replace('hdr="0"', 'hdr="1"')
+          : entry.bytes(),
+    })),
+  );
+  const { left } = await run((office) =>
+    office.changeDeck(
+      deck,
+      [{ type: "takeSlides", from: "poorer", formatting: "keepSource" }],
+      { decks: { poorer } },
+    ),
+  );
+  expect(new Set(left.map(({ what }) => what.type))).toEqual(
+    new Set(["notesMaster", "missingPart", "section"]),
+  );
   const unread = await refusal((office) =>
     office.changeDeck(deck, [], { decks: { "last year": book } }),
   );

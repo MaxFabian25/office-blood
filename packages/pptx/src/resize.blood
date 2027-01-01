@@ -24,19 +24,23 @@ priv fn growth(from: (f64, f64), to: (f64, f64)) -> Option<(Growth, Growth)> {
 priv const MOST: f64 = 27273042316900.0
 priv const MOST_MARGIN: f64 = 51206400.0
 
+/// The largest letters and the largest room above a line, in hundredths of a point.
+priv const MOST_LETTERS: f64 = 400000.0
+priv const MOST_SPACE: f64 = 158400.0
+
 priv fn rounded(n: f64, least: f64, most: f64) -> i64 { let n = if n < least { least } else if n > most { most } else { n }; if n < 0.0 { -(0.5 - n).to_i64() } else { (n + 0.5).to_i64() } }
 
 /// A length, larger or smaller. What is no length stays.
 priv fn grown(text: str, by: f64) -> str { if by == 1.0 { text.clone() } else if parse_length(text) is .Some(n) { "${rounded(n.emu.to_f64() * by, -MOST_MARGIN, MOST_MARGIN)}" } else { text.clone() } }
 
-/// The same in hundredths of a point. PowerPoint takes letters of 1 to 4,000 points.
-priv fn grown_points(text: str, by: f64, least: f64) -> str {
+/// The same in hundredths of a point, as far as the standard goes for it.
+priv fn grown_points(text: str, by: f64, least: f64, most: f64) -> str {
     let n: Option<i64> = try std.num.parse_i64(text.trim())
-    if by != 1.0 && n is .Some(n) { "${rounded(n.to_f64() * by, least, 400000.0)}" } else { text.clone() }
+    if by != 1.0 && n is .Some(n) { "${rounded(n.to_f64() * by, least, most)}" } else { text.clone() }
 }
 
 /// A value of letters, of which only the size and the room between them grow.
-priv fn grown_letters(name: str, value: str, by: f64) -> str { if name == "sz" { grown_points(value, by, 100.0) } else if name == "spc" { grown_points(value, by, -400000.0) } else { value.clone() } }
+priv fn grown_letters(name: str, value: str, by: f64) -> str { if name == "sz" { grown_points(value, by, 100.0, MOST_LETTERS) } else if name == "spc" { grown_points(value, by, -MOST_LETTERS, MOST_LETTERS) } else { value.clone() } }
 
 /// What kind of part grows.
 @derive(Copy, Eq)
@@ -70,18 +74,27 @@ priv fn resize(b: Budget, mut w: Work, g: Growth, kind: Sized, cells: Vec<Option
         let name = as_text(w.t.name(e))
         if w.t.space(e) != k.a { if kind == .Drawing && name == "txBody" { fill_margins(mut w, e, g.letters) }; continue }
         match name {
-            "rPr" | "defRPr" | "endParaRPr" => for name in ["sz", "spc"] { if plain(w.t, e, name) is .Some(old) { w.cuts.set_attribute(w.t, e, name, grown_letters(name, old, g.letters)) } },
-            "pPr" | "defPPr" | "lvl1pPr" | "lvl2pPr" | "lvl3pPr" | "lvl4pPr" | "lvl5pPr" | "lvl6pPr" | "lvl7pPr" | "lvl8pPr" | "lvl9pPr" => grow(mut w, e, ["marL", "marR", "indent", "defTabSz"], g.letters),
-            "spcPts" | "buSzPts" => if plain(w.t, e, "val") is .Some(old) { w.cuts.set_attribute(w.t, e, "val", grown_points(old, g.letters, 0.0)) },
-            "tab" => grow(mut w, e, ["pos"], g.letters),
             "bodyPr" => grow(mut w, e, ["lIns", "tIns", "rIns", "bIns", "spcCol"], g.letters),
             "gridCol" => grow(mut w, e, ["w"], g.x),
             "tr" => grow(mut w, e, ["h"], g.y),
             "tc" => grow_cell(b, mut w, e, g.letters, cells),
             "xfrm" => if kind is .Drawing { stretch(mut w, e, g, false) } else if w.t.place(e).0 >= group_end && !is_of_group(w.t, k, e) { move_frame(mut w, e, g) },
             "off" | "ext" => if kind is .Drawing && w.t.parent(e) is .Some(around) && w.t.space(around) != k.a { grow(mut w, e, ["x", "y", "cx", "cy"], g.x) },
-            _ => {},
+            _ => grow_text(mut w, e, g.letters),
         }
+    }
+}
+
+/// Makes what one element says about letters and paragraphs larger or smaller.
+priv fn grow_text(mut w: Work, e: opc.Element, by: f64) {
+    if w.t.space(e) != w.t.known.a { return }
+    match as_text(w.t.name(e)) {
+        "rPr" | "defRPr" | "endParaRPr" => for name in ["sz", "spc"] { if plain(w.t, e, name) is .Some(old) { w.cuts.set_attribute(w.t, e, name, grown_letters(name, old, by)) } },
+        "pPr" | "defPPr" | "lvl1pPr" | "lvl2pPr" | "lvl3pPr" | "lvl4pPr" | "lvl5pPr" | "lvl6pPr" | "lvl7pPr" | "lvl8pPr" | "lvl9pPr" => grow(mut w, e, ["marL", "marR", "indent", "defTabSz"], by),
+        "spcPts" => if plain(w.t, e, "val") is .Some(old) { w.cuts.set_attribute(w.t, e, "val", grown_points(old, by, 0.0, MOST_SPACE)) },
+        "buSzPts" => if plain(w.t, e, "val") is .Some(old) { w.cuts.set_attribute(w.t, e, "val", grown_points(old, by, 100.0, MOST_LETTERS)) },
+        "tab" => grow(mut w, e, ["pos"], by),
+        _ => {},
     }
 }
 

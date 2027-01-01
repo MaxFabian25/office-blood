@@ -31,7 +31,7 @@ fn told(from: Deck, what: LeftBehind) -> str {
     match what {
         .Link { to: .Some(slide) } => { let all = from.slides(); let at: u64 = 0; while at < all.len() && all[at] != slide { at += 1 }; "link to ${at + 1}" },
         .Link { to: .None } => "link to nothing", .Zoom => "zoom", .Comments { count } => "$count comments", .Section { name } => "section $name", .CustomShow { name } => "show $name", .Action { action } => "action $action",
-        .TableStyle { name } => "table style $name", .Font { name } => "font $name",
+        .TableStyle { name } => "table style $name", .Font { name } => "font $name", .NotesMaster => "notes master", .MissingPart { name } => "missing $name",
     }
 }
 
@@ -478,4 +478,176 @@ test "what the layout costs beside its slide counts before the slide comes" {
     let least = least_for(saved(move d).file, 13)
     let (kept, refused, wrong) = each_limit(here, there, { n => Limits { elements: n, ..Limits {} } }, [least + n - 30 for n in 0..60u64])
     assert wrong == "" && kept > 0 && refused > 0
+}
+
+// ---- What a whole call takes
+
+test "the limits of a call count for all of its slides together" {
+    let runs = "<a:p>${"<a:r><a:t>x</a:t></a:r>".repeat(100)}</a:p>"
+    let there = deck_file(Made { pages: [Page { shapes: sp("A$i", runs) } for i in 0..30] })
+    for look in LOOKS {
+        for (elements, takes_all) in [(3000u64, false), (60000, true)] {
+            let limits = Limits { elements, ..Limits {} }
+            let d = Deck.open(one_file(), limits)?
+            assert take(mut d, Deck.open(there.clone(), limits)?, [0], look) == ""
+            let said = take(mut d, Deck.open(there.clone(), limits)?, [i for i in 0..30u64], look)
+            assert if takes_all { said == "" } else { said.starts_with("TOO_LARGE") }
+        }
+    }
+    // The name of a section is given back once for each slide, so it counts each time.
+    let named = Made { pages: [Page {}], after: "<p:extLst><p:ext uri=\"{521415D9-36F7-43E2-AB2F-B90AF26B5E84}\"><p14:sectionLst xmlns:p14=\"http://schemas.microsoft.com/office/powerpoint/2010/main\"><p14:section name=\"${"n".repeat(3000)}\" id=\"{1}\"><p14:sldIdLst><p14:sldId id=\"256\"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst>" }
+    let limits = Limits { repeated: 20000, ..Limits {} }
+    let d = Deck.open(one_file(), limits)?
+    assert take(mut d, Deck.open(deck_file(named), limits)?, [0, 0], .UseDestination) == ""
+    assert take(mut d, Deck.open(deck_file(named), limits)?, [0 for _ in 0..30u64], .UseDestination).starts_with("TOO_LARGE")
+}
+
+test "a layout that leads to a slide comes again, so that it leads to the one of its call" {
+    let plain = deck_file(Made { pages: [Page {}, Page {}], layouts: [("L", to_slide("Next", "rId2"))] })
+    let there = swapped_relations(plain, "ppt/slideLayouts/_rels/slideLayout1.xml.rels", "</Relationships>", "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"../slides/slide2.xml\"/></Relationships>")
+    let zoomed = deck_file(Made { pages: [Page {}, Page {}], layouts: [("L", with_zoom(257, "<mc:Fallback>${sp("Old", p("old form"))}</mc:Fallback>"))] })
+    for look in LOOKS {
+        let (d, from) = (open_file(deck_file(Made { pages: [Page {}], layouts: [("Other", "")] })), open_file(there))
+        assert take(mut d, from, [0], look) == "" && take(mut d, from, [0, 1], look) == "" && take(mut d, from, [1, 0], look) == ""
+        let file = saved(move d).file
+        assert !part_text(file, "ppt/slideLayouts/${layout_name(file, 2)}").contains("hlinkClick")
+        assert target(file, "ppt/slideLayouts/_rels/${layout_name(file, 3)}.rels", "rId2").ends_with("slide4.xml") && target(file, "ppt/slideLayouts/_rels/${layout_name(file, 5)}.rels", "rId2").ends_with("slide5.xml")
+        let (d, from) = (open_file(deck_file(Made { pages: [Page {}], layouts: [("Other", "")] })), open_file(zoomed))
+        assert take(mut d, from, [0], look) == "" && take(mut d, from, [0, 1], look) == ""
+        let file = saved(move d).file
+        assert part_text(file, "ppt/slideLayouts/${layout_name(file, 2)}").contains("old form") && !part_text(file, "ppt/slideLayouts/${layout_name(file, 2)}").contains("sldZm") && part_text(file, "ppt/slideLayouts/${layout_name(file, 3)}").contains("sldId=\"259\"")
+    }
+}
+
+/// The name of the layout of a slide, without its folder.
+fn layout_name(file: Vec<u8>, slide: u64) -> str { let all = target(file, "ppt/slides/_rels/slide$slide.xml.rels", "rId1").split("/"); all[all.len() - 1].clone() }
+
+/// The deck with this in place of something in its master for notes.
+fn with_notes_master(file: Vec<u8>, old: str, new: str) -> Vec<u8> { let name = "ppt/notesMasters/notesMaster1.xml"; with_part(file, name, part_text(file, name).replace(old, new)) }
+
+test "notes bring their master, or take the one that is here and say so" {
+    let there = with_notes_master(with_notes(), "<p:notesStyle/>", "<p:notesStyle><a:lvl1pPr><a:defRPr sz=\"3200\"/></a:lvl1pPr></p:notesStyle>")
+    for look in LOOKS {
+        // A deck whose master has no theme could make none itself.
+        for here in [one_file(), two_pages()] {
+            let (d, from) = (open_file(here), open_file(there))
+            assert take(mut d, from, [0], look) == "" && d.take_slides(from, [from.slides()[0]], .KeepSource)?.left == []
+            let a = saved(move d)
+            assert part_text(a.file, "ppt/notesMasters/notesMaster1.xml").contains("sz=\"3200\"") && !has(a.file, "ppt/notesMasters/notesMaster2.xml")
+            assert part_text(a.file, MAIN).contains("notesMasterIdLst") && target(a.file, "ppt/notesMasters/_rels/notesMaster1.xml.rels", "rId1").contains("theme")
+            assert slide_of(a.deck, count_slides(here)).notes is .Some(text) && text.words() == "Say hello"
+        }
+        let j = joined(with_notes(), there, [0], look)
+        assert j.left == if look == .KeepSource { ": notes master\n" } else { "" }
+        assert !part_text(j.after.file, "ppt/notesMasters/notesMaster1.xml").contains("3200")
+    }
+}
+
+fn count_slides(file: Vec<u8>) -> u64 { open_file(file).slides().len() }
+
+test "a list of relations that another program left behind stays as it was" {
+    let package = opc.Package.open(one_file(), opc.Limits {})?
+    let parts: Vec<(str, Vec<u8>)> = [("[Content_Types].xml", types_of(package))]
+    for part in package.parts() { parts.push((part.text(), package.bytes(part)?)) }
+    parts.push((SLIDE_2_LEADS, std.bytes.of_str("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"https://left.example/\" TargetMode=\"External\"/></Relationships>")))
+    let here = archive_of(parts)
+    for look in LOOKS {
+        let j = joined(here, two_pages(), [0], look)
+        assert has(j.after.file, "ppt/slides/slide3.xml") && !has(j.after.file, SLIDE_2) && part_text(j.after.file, SLIDE_2_LEADS).contains("https://left.example/")
+    }
+}
+
+test "a click that leads to no slide is taken away and named, in any capitals" {
+    let click = "<p:sp><p:nvSpPr><p:cNvPr id=\"7\" name=\"C\"><a:hlinkClick r:id=\"ID\" action=\"ACTION\"/></p:cNvPr><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/></p:sp>"
+    for (action, id, left) in [("ppaction://hlinksldjump", "rId9", "2 C: link to nothing\n"), ("ppaction://HLINKSLDJUMP", "", "2 C: link to nothing\n"), ("ppaction://hlinksldjump", "rId2", "2 C: link to nothing\n"), ("PPACTION://macro?name=X", "", "2 C: action PPACTION://macro?name=X\n"), ("ppaction://CustomShow?id=1", "", "2 C: action ppaction://CustomShow?id=1\n"), ("ppaction://hlinkshowjump?jump=nextslide", "", "")] {
+        for look in LOOKS {
+            let j = joined(one_file(), deck_file(Made { pages: [Page { shapes: click.replace("ACTION", action).replace("ID", id), links: [("hyperlink", "https://a.example/")] }] }), [0], look)
+            assert j.left == left && part_text(j.after.file, SLIDE_2).contains("hlinkClick") == left.is_empty()
+        }
+    }
+}
+
+test "a part that the other deck lacks is named" {
+    for look in LOOKS { assert joined(one_file(), with_missing(), [0], look).left == "2 : missing ppt/media/gone9.png\n" }
+}
+
+test "each size stays within what the standard takes for it" {
+    let text = "<a:p><a:pPr><a:spcBef><a:spcPts val=\"100000\"/></a:spcBef><a:spcAft><a:spcPts val=\"1\"/></a:spcAft><a:buSzPts val=\"100\"/></a:pPr><a:r><a:rPr sz=\"300000\" spc=\"-300000\"/><a:t>x</a:t></a:r><a:r><a:rPr sz=\"100\"/><a:t>y</a:t></a:r></a:p>"
+    let there = sized(one(sp("A", text)), 1000, 1000, "")
+    for look in LOOKS {
+        let large = part_between(joined(sized(one(""), 2000, 2000, ""), there, [0], look).after.file, SLIDE_2, "<a:p>", "</a:p>")
+        assert large.contains("<a:spcBef><a:spcPts val=\"158400\"/>") && large.contains("<a:spcAft><a:spcPts val=\"2\"/>") && large.contains("<a:buSzPts val=\"200\"/>") && large.contains("sz=\"400000\" spc=\"-400000\"") && large.contains("sz=\"200\"")
+        let small = part_between(joined(sized(one(""), 500, 500, ""), there, [0], look).after.file, SLIDE_2, "<a:p>", "</a:p>")
+        assert small.contains("<a:spcBef><a:spcPts val=\"50000\"/>") && small.contains("<a:buSzPts val=\"100\"/>") && small.contains("sz=\"150000\" spc=\"-150000\"") && small.contains("sz=\"100\"")
+    }
+}
+
+test "what a text takes from the presentation grows with its slide" {
+    let level = "<a:lvl1pPr marL=\"100\"><a:lnSpc><a:spcPts val=\"1200\"/></a:lnSpc><a:spcBef><a:spcPts val=\"600\"/></a:spcBef><a:buSzPts val=\"900\"/><a:tabLst><a:tab pos=\"50\" algn=\"l\"/></a:tabLst><a:defRPr sz=\"1000\" spc=\"10\"/></a:lvl1pPr>"
+    let there = sized(one(sp("A", p("x"))), 1000, 1000, level)
+    let list = part_between(joined(sized(one(""), 2000, 2000, ""), there, [0], .KeepSource).after.file, SLIDE_2, "<a:lstStyle>", "</a:lstStyle>")
+    for x in ["marL=\"200\"", "val=\"2400\"", "val=\"1200\"", "val=\"1800\"", "pos=\"100\"", "sz=\"2000\"", "spc=\"20\"", "defTabSz=\"1828800\""] { assert list.contains(x) }
+}
+
+// ---- Places that take something from the presentation
+
+const MASTER: str = "ppt/slideMasters/slideMaster1.xml"
+
+/// A place with words, as a slide, a layout and a master have it.
+fn place_for(kind: str, number: str) -> str { "<p:sp><p:nvSpPr><p:cNvPr id=\"5\" name=\"$kind\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"$kind\"${if number.is_empty() { "" } else { " idx=\"$number\"" }}/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${p("x")}</p:txBody></p:sp>" }
+
+/// A deck with these places on its slide, its layout and its master, whose presentation says 14 points and a font of its own.
+fn with_foot(on_slide: str, on_layout: str, on_master: str, styles: str) -> Vec<u8> {
+    let file = sized(Made { pages: [Page { shapes: on_slide.clone() }], layouts: [("L", on_layout.clone())] }, 1000, 1000, "$SMALL<a:lvl2pPr><a:defRPr sz=\"1300\"/></a:lvl2pPr>")
+    with_part(file, MASTER, part_text(file, MASTER).replace("</p:spTree>", "$on_master</p:spTree>").replace("</p:sldMaster>", "$styles</p:sldMaster>"))
+}
+
+test "a master that comes says what its footer took from the presentation" {
+    let styles = "<p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz=\"4000\"/></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr/></a:lvl1pPr></p:bodyStyle><p:otherStyle/></p:txStyles>"
+    let all = "${place_for("title", "")}${place_for("body", "1")}${place_for("ftr", "11")}"
+    let there = with_foot(all, all, all.replace("<a:lstStyle/>", "<a:lstStyle><a:lvl1pPr><a:defRPr b=\"1\"/></a:lvl1pPr></a:lstStyle>"), styles)
+    let file = joined(sized(one(""), 1000, 1000, ""), there, [0], .KeepSource).after.file
+    let master = part_text(file, "ppt/slideMasters/slideMaster2.xml")
+    // PowerPoint never asks the presentation for titles and words.
+    assert master.contains(styles)
+    // The place at the foot has no style on a master, so it says it itself. What it said before stays.
+    let foot = part_between_of(master, "name=\"ftr\"", "</p:sp>")
+    assert foot.contains("sz=\"1400\"") && foot.contains("<a:lvl2pPr><a:defRPr sz=\"1300\"/></a:lvl2pPr>") && foot.contains("b=\"1\"") && foot.contains("Mine") && foot.contains("<a:lvl1pPr>") && !part_between_of(master, "name=\"body\"", "</p:sp>").contains("Mine")
+    // The slide and its layout follow the master, as before.
+    for part in [SLIDE_2, "ppt/slideLayouts/slideLayout3.xml"] { assert !part_text(file, part).contains("Mine") }
+    assert part_text(file, SLIDE_2) == part_text(there, SLIDE)
+    // Two decks that say the same need nothing.
+    let same = part_text(joined(sized(one(""), 1000, 1000, "$SMALL<a:lvl2pPr><a:defRPr sz=\"1300\"/></a:lvl2pPr>"), there, [0], .KeepSource).after.file, "ppt/slideMasters/slideMaster2.xml")
+    assert !same.contains("Mine") && same.contains(styles)
+}
+
+test "letters grow with the slide where the master says no size" {
+    let styles = "<p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz=\"4000\"/></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr defTabSz=\"100\"><a:defRPr b=\"1\"/></a:lvl1pPr></p:bodyStyle></p:txStyles>"
+    let there = with_foot(place_for("body", "1"), place_for("body", "1"), place_for("body", "1"), styles)
+    let master = part_text(joined(sized(one(""), 2000, 2000, ""), there, [0], .KeepSource).after.file, "ppt/slideMasters/slideMaster2.xml")
+    let (title, body) = (part_between_of(master, "<p:titleStyle>", "</p:titleStyle>"), part_between_of(master, "<p:bodyStyle>", "</p:bodyStyle>"))
+    assert title.contains("<a:lvl1pPr defTabSz=\"1828800\"><a:defRPr sz=\"8000\"/></a:lvl1pPr><a:lvl2pPr defTabSz=\"1828800\"><a:defRPr sz=\"3600\"/></a:lvl2pPr>")
+    assert body.contains("defTabSz=\"200\"") && body.contains("sz=\"3600\"") && body.contains("b=\"1\"") && body.contains("<a:lvl9pPr")
+    // One without styles stays without.
+    let none = joined(sized(one(""), 2000, 2000, ""), with_foot(place_for("body", "1"), "", "", ""), [0], .KeepSource).after.file
+    assert !part_text(none, "ppt/slideMasters/slideMaster2.xml").contains("txStyles")
+}
+
+test "a place at the foot that nothing stands behind says itself how it looks" {
+    let big = "4294967295"
+    for (on_slide, on_layout, on_master, says) in [("11", true, true, false), ("77", true, true, true), ("", true, true, true), ("11", false, true, true), (big.clone(), false, true, false), (big, true, false, true)] {
+        let there = with_foot(place_for("ftr", on_slide), if on_layout { place_for("ftr", "11") } else { "" }, if on_master { place_for("ftr", "3") } else { "" }, "")
+        let old = joined(sized(one(""), 1000, 1000, ""), there, [0], .KeepSource).after.file
+        assert part_text(old, SLIDE_2).contains("Mine") == says
+        // The layout says it when its master has no such place.
+        assert part_text(old, "ppt/slideLayouts/slideLayout3.xml").contains("Mine") == (on_layout && !on_master)
+        // With the new look, only the size is kept, and a place that the layout here has follows it.
+        let here = with_foot("", if on_layout { place_for("ftr", "11") } else { "" }, if on_master { place_for("ftr", "3") } else { "" }, "").clone()
+        let here = in_main(here, "$SMALL<a:lvl2pPr><a:defRPr sz=\"1300\"/></a:lvl2pPr>", "")
+        let new = part_text(joined(here, there, [0], .UseDestination).after.file, SLIDE_2)
+        assert new.contains("sz=\"1400\"") == says && !new.contains("Mine")
+    }
+    // A place for words never asks the presentation.
+    let there = with_foot(place_for("body", "77"), "", "", "")
+    assert !part_text(joined(sized(one(""), 1000, 1000, ""), there, [0], .KeepSource).after.file, SLIDE_2).contains("Mine")
 }

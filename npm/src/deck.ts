@@ -577,6 +577,10 @@ export const LeftThing = Union([
   Struct({ type: type("tableStyle"), name: Words }),
   /** A font that the other deck has in its file. */
   Struct({ type: type("font"), name: Words }),
+  /** The look of the page for notes, because the deck has one already. */
+  Struct({ type: type("notesMaster") }),
+  /** A picture or another part that the other deck lacks already. */
+  Struct({ type: type("missingPart"), name: Words }),
 ]);
 export type LeftThing = typeof LeftThing.Type;
 

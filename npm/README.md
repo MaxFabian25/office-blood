@@ -154,7 +154,7 @@ await writeFile(
 ```
 
 - **Without `slides`, all of them come.** A slide is named by its number or by the ID that `readDeck` gives for the other deck.
-- **`left` names what didn't come along:** comments, sections, custom shows, fonts inside the file, macros behind a click, and links to slides that stayed behind. Notes, charts with their workbooks, pictures and videos come.
+- **`left` names what didn't come along:** comments, sections, custom shows, fonts inside the file, macros behind a click, and links to slides that stayed behind. It also names pictures that the other deck lacks already, and says when notes take the notes master of this deck. Notes, charts with their workbooks, pictures and videos come.
 - **An error can be about either deck.** The `change` says which call of `takeSlides` it was. When another deck can't be opened at all, the `message` has its name.
 - **All decks of a call count together** for the limit of one file, so with `base: "worker"` they have 16 MB in all.
 

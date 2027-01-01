@@ -115,5 +115,6 @@ fn left_out(s: Source, what: pptx_blood.LeftBehind) -> Left {
         .Link { to } => .Link { to: if to is .Some(slide) { s.numbers.get_cloned(slide.text()) } else { .None } },
         .Zoom => .Zoom, .Comments { count } => .Comments { count }, .Section { name } => .Section { name: name.clone() }, .CustomShow { name } => .CustomShow { name: name.clone() },
         .Action { action } => .Action { action: action.clone() }, .TableStyle { name } => .TableStyle { name: name.clone() }, .Font { name } => .Font { name: name.clone() },
+        .NotesMaster => .NotesMaster, .MissingPart { name } => .MissingPart { name: name.clone() },
     }
 }

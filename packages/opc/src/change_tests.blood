@@ -792,6 +792,12 @@ fn new_book(swapped: bool) -> Vec<u8> fails { opc.Refused } {
     change.finish()?
 }
 
+test "a free name is none for which another program left relations" {
+    let left = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>"
+    let change = opc.Change.of(open(file_of([item("xl/_rels/x1.xml.rels", left), item("xl/_rels/x2.xml.rels", left)]))?)
+    assert change.free_name(named("xl/x1.xml"))?.text() == "xl/x3.xml"
+}
+
 test "a new part doesn't get the name that an entry can be taken for" {
     let change = opc.Change.of(open(file_of([item("xl/./IMAGE3.png", "three"), item("xl/image2.png", "two"), item("xl//image1.png", "one")]))?)
     assert change.free_name(named("xl/image1.png"))?.text() == "xl/image4.png"

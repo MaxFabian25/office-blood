@@ -403,7 +403,7 @@ pub fn Change.contains(c: Change, part: PartName) -> bool {
 /// ```
 pub fn Change.free_name(c: Change, like: PartName) -> PartName fails { Refused } {
     check_kept(like)?
-    if is_free(c, like) { return like.clone() }
+    if is_unused(c, like) { return like.clone() }
     let all: [u8] = like.text
     let extension = like.extension()
     let end = if extension.len() > 0 { all.len - extension.len() - 1 } else { all.len }
@@ -414,12 +414,15 @@ pub fn Change.free_name(c: Change, like: PartName) -> PartName fails { Refused }
     loop {
         n += 1
         let name = PartName.parse("${like.text[0..start]}$n${like.text[end..all.len]}") ?? fail refuse(.TooLarge, like.text, 0, "The name ${short(like.text)} is too long for another one like it.")
-        if is_free(c, name) { return name }
+        if is_unused(c, name) { return name }
     }
 }
 
 /// Whether a new part can have a name. An entry that is no part can be taken for one with that name.
 priv fn is_free(c: Change, name: PartName) -> bool { !c.contains(name) && !is_look_alike(c.package.directory, name) }
+
+/// The same for a name that nobody asked for. A new part would take the place of relations that another program left for a part of that name.
+priv fn is_unused(c: Change, name: PartName) -> bool { is_free(c, name) && !has_old_list(c, name) }
 
 /// The type of a part, with the changes so far. `.None` when it has none, or when there is no such part.
 ///
