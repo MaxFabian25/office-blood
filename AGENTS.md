@@ -127,10 +127,10 @@ A pull request runs only the tests that its change can affect. `scripts/affected
 
 ## What the compiler doesn't tell you
 
-These hold for Blood 0.0.28. Check them again when you update the version and the checksums in `scripts/blood.ts`.
+These hold for Blood 0.0.28, and small programs showed the second, the fourth and the last one again for 0.0.30. Check them again when you update the version and the checksums in `scripts/blood.ts`.
 
 - **It accepts some unsafe programs.** `blood test --guard` puts a page without access behind each block of memory, and the tests with damaged files run that way too.
-- **It can give a wrong answer without a word.** In `f(p, g(mut p))`, `f` can receive `p` after `g` changed it. Copy `p` before the call.
+- **It can give a wrong answer without a word.** In `f(p, g(mut p))`, `f` receives `p` after `g` changed it when `p` owns a buffer, such as a `Vec` or a `str`. Copy `p` before the call.
 - **`check` can pass where `build` refuses.** Build before you call a change done.
 - **Integer overflow and an index out of range end the program,** in release builds too. Check a bound before the sum. `@overflow(wrap)` is only on loops whose numbers can't overflow.
 - **A module for `wasm32` is nearly twice as large with `--dev`,** and a quarter larger with `BLOOD_CPU=generic`. `scripts/build.ts` avoids both.

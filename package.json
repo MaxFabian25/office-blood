@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@types/bun": "1.5.0",
-    "effect-config": "github:MaxFabian25/effect-config#b9afa0d88eaaace46d40e044809b7ddf9853dc6d",
+    "effect-config": "github:MaxFabian25/effect-config#3837ad9370f38f8dd50e0d5b7db5619ccb67c06e",
     "workerd": "1.20261217.1"
   }
 }
