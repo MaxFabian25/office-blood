@@ -146,6 +146,12 @@ class Run {
   #office: Process | undefined;
   /** Whether Windows has stopped saying when that PowerPoint was started. */
   #isHidden = false;
+  /** What PowerPoint or a dialog said last. */
+  #words = "";
+  /** The name of the damaged deck, from just before its double-click. */
+  #damaged: string | undefined;
+  /** The window that offers to repair it. */
+  #offer = "";
   /** The last deck that was clicked. A dialog before the next click belongs to it. */
   #last: Row = this.whole;
 
@@ -154,12 +160,49 @@ class Run {
     this.folder = folder;
   }
 
-  /** What stands on the screen, or the end of the run when Windows doesn't say. */
-  async #look(row: Row): Promise<Look> {
+  /**
+   * Writes each window that asks somebody something into a row, and ends the run. Every list of windows comes here first, so that none is lost
+   * when the list was only asked for something else. Once the damaged deck is clicked, its own offer is given back and nothing ends.
+   */
+  async #account(row: Row, look: Look): Promise<string | undefined> {
+    let offer: string | undefined;
+    let isAsked = false;
+    const isOver = this.#damaged !== undefined && row.isClicked;
+    for (const window of look.windows) {
+      if (window.kind === "other" || this.#reported.has(keyOf(window)))
+        continue;
+      const words = await this.eyes.words(window);
+      if (words !== "") this.#words = words;
+      const isOffer = offersRepair(words);
+      // PowerPoint also has a bare window while a deck opens, and that asks nothing.
+      if (window.kind === "bare" && !isOffer) continue;
+      const text = this.#describe(window, look, words);
+      if (
+        isOffer &&
+        this.#damaged !== undefined &&
+        window.process === this.#office?.id &&
+        plain(words).includes(this.#damaged)
+      ) {
+        offer = text;
+        this.#offer = keyOf(window);
+        continue;
+      }
+      this.#reported.add(keyOf(window));
+      (isOver ? this.whole : row).faults.push(text);
+      isAsked = true;
+    }
+    if (isAsked && !isOver) throw new Stop();
+    return offer;
+  }
+
+  /** What stands on the screen, or the end of the run when Windows doesn't say or somebody has to answer a dialog. */
+  async #look(row: Row): Promise<Look & { readonly offer?: string }> {
     try {
       const end = performance.now() + seconds(5);
       for (;;) {
-        const look = await this.eyes.look();
+        const seen = await this.eyes.look();
+        const offer = await this.#account(row, seen);
+        const look = offer === undefined ? seen : { ...seen, offer };
         const office = this.#office;
         if (office === undefined) return look;
         const now = look.processes.find(({ id }) => id === office.id);
@@ -187,9 +230,8 @@ class Run {
   }
 
   /** The program of a window, its title and its words. */
-  async #describe(window: Window, look: Look, known?: string) {
+  #describe(window: Window, look: Look, words: string) {
     const program = look.processes.find(({ id }) => id === window.process);
-    const words = known ?? (await this.eyes.words(window));
     const title = window.title === "" ? "without a title" : `"${window.title}"`;
     return `${program === undefined ? "A program" : programOf(program)} (process ${String(window.process)}) shows a window ${title}${words === "" ? ", and its words can't be read" : `: ${words}`}`;
   }
@@ -199,17 +241,10 @@ class Run {
     for (const window of windows) {
       if (this.#reported.has(keyOf(window))) continue;
       this.#reported.add(keyOf(window));
-      row.faults.push(await this.#describe(window, look));
+      row.faults.push(
+        this.#describe(window, look, await this.eyes.words(window)),
+      );
     }
-  }
-
-  /** No dialog may be open. While a deck opens, PowerPoint has a bare window, and that is none. */
-  async #settle(row: Row) {
-    const look = await this.#look(row);
-    const dialogs = look.windows.filter(({ kind }) => kind === "dialog");
-    if (dialogs.length === 0) return look;
-    await this.#report(row, dialogs, look);
-    throw new Stop();
   }
 
   /** Waits for an answer and looks for dialogs meanwhile, because PowerPoint gives none while one is open. */
@@ -243,8 +278,7 @@ class Run {
         );
         throw new Stop();
       }
-      // A dialog counts from the first look, also when it goes away by itself.
-      await this.#settle(row);
+      await this.#look(row);
     }
   }
 
@@ -255,7 +289,7 @@ class Run {
     asked: Promise<Outcome<A>>,
   ) {
     const outcome = await this.#during(row, what, limit, asked);
-    await this.#settle(row);
+    await this.#look(row);
     return outcome;
   }
 
@@ -263,17 +297,39 @@ class Run {
   async #click(row: Row, file: string, macros: boolean): Promise<boolean> {
     const end = performance.now() + seconds(30);
     for (;;) {
-      const outcome = await this.#during(
-        row,
-        "The double-click",
-        120,
-        this.#hands.ask("click", {
-          path: windowsPath(this.folder, file),
-          sum: row.files.get(file) ?? "",
-          macros,
-          first: this.#last === this.whole,
-        }),
-      );
+      const asked = this.#hands.ask("click", {
+        path: windowsPath(this.folder, file),
+        sum: row.files.get(file) ?? "",
+        macros,
+        first: this.#last === this.whole,
+      });
+      const during = new Row(row.name);
+      let outcome: Awaited<typeof asked>;
+      try {
+        outcome = await this.#during(during, "The double-click", 120, asked);
+      } catch (cause) {
+        // Only the answer says whether a dialog was there before the double-click, and so which deck it belongs to.
+        const late = await Promise.race([
+          asked.catch(() => undefined),
+          sleep(10),
+        ]);
+        const answer =
+          late !== undefined && "value" in late ? late.value : undefined;
+        if (answer?.why === "running") throw new Running();
+        const isBefore = answer?.clicked === false;
+        if (answer?.clicked === true) {
+          row.isClicked = true;
+          this.#last = row;
+        }
+        const isOver = this.#damaged !== undefined && row.isClicked;
+        (isBefore ? this.#last : isOver ? this.whole : row).faults.push(
+          ...during.faults,
+        );
+        row.unchecked.push(...during.unchecked);
+        if (isOver) return true;
+        throw cause;
+      }
+      row.unchecked.push(...during.unchecked);
       if ("said" in outcome) {
         row.faults.push(`It wasn't opened: ${outcome.said}`);
         return false;
@@ -310,28 +366,20 @@ class Run {
 
   async #wait({ row, deck }: Job) {
     const end = performance.now() + seconds(120);
-    let last = "";
+    this.#words = "";
     let named: number | undefined;
     for (;;) {
       // PowerPoint answers nobody while it offers a repair, so the look comes first.
-      const look = await this.#settle(row);
-      for (const window of look.windows)
-        if (window.kind === "bare") {
-          const words = await this.eyes.words(window);
-          if (words !== "") last = words;
-          if (!offersRepair(words)) continue;
-          this.#reported.add(keyOf(window));
-          row.faults.push(await this.#describe(window, look, words));
-          throw new Stop();
-        }
+      await this.#look(row);
       const state = await this.#act(
         row,
         "Waiting for the deck",
         60,
         this.#hands.ask("state", { path: windowsPath(this.folder, deck.file) }),
       );
-      if ("said" in state) last = state.said;
+      if ("said" in state) this.#words = state.said;
       else if (state.value.open) {
+        await this.#account(row, state.value.look);
         // The window of a deck gets its title a little later, and only that says which PowerPoint it is.
         named ??= performance.now() + seconds(10);
         if (
@@ -339,10 +387,10 @@ class Run {
           performance.now() > named
         )
           return state.value;
-      } else last = state.value.said ?? last;
+      } else this.#words = state.value.said ?? this.#words;
       if (performance.now() > end) {
         row.faults.push(
-          `PowerPoint didn't open it within 120 seconds${last === "" ? "" : `. The last words were: ${last}`}`,
+          `PowerPoint didn't open it within 120 seconds${this.#words === "" ? "" : `. The last words were: ${this.#words}`}`,
         );
         throw new Stop();
       }
@@ -552,39 +600,35 @@ class Run {
       );
       return;
     }
-    if (!(await this.#click(row, file, false))) return;
-    const end = performance.now() + seconds(90);
     const name = plain(path.parse(file).name);
-    const words = new Map<string, string>();
+    this.#damaged = name;
+    if (!(await this.#click(row, file, false))) return;
+    this.#words = "";
+    const end = performance.now() + seconds(90);
     while (performance.now() < end) {
-      const look = await this.#look(row);
-      for (const window of look.windows) {
-        const isOffice = window.process === office.id;
-        if (window.kind === "other") {
-          if (!isOffice || !plain(window.title).startsWith(name)) continue;
-          row.faults.push("PowerPoint opened it without a word");
-          return;
-        }
-        if (this.#reported.has(keyOf(window))) continue;
-        const said = isOffice ? await this.eyes.words(window) : "";
-        if (isOffice) words.set(keyOf(window), said);
-        if (!offersRepair(said) || !plain(said).includes(name)) {
-          if (window.kind === "dialog")
-            await this.#report(this.whole, [window], look);
-          continue;
-        }
-        this.#reported.add(keyOf(window));
-        // Reading the words took a while, and another PowerPoint can have the number by now.
+      const { windows, offer } = await this.#look(row);
+      if (offer !== undefined) {
+        // Reading the words took a while. By now another PowerPoint can have the number, or a dialog can be there.
         await this.#look(row);
-        row.notes.push(
-          `PowerPoint noticed the damage. ${await this.#describe(window, look, said)}`,
-        );
+        this.#reported.add(this.#offer);
+        row.notes.push(`PowerPoint noticed the damage. ${offer}`);
+        return;
+      }
+      if (
+        windows.some(
+          ({ kind, process, title }) =>
+            kind === "other" &&
+            process === office.id &&
+            plain(title).startsWith(name),
+        )
+      ) {
+        row.faults.push("PowerPoint opened it without a word");
         return;
       }
       await sleep(1);
     }
     row.faults.push(
-      `PowerPoint didn't offer to repair it within 90 seconds${words.size === 0 ? "" : `. It showed: ${[...words.values()].join(" | ")}`}`,
+      `PowerPoint didn't offer to repair it within 90 seconds${this.#words === "" ? "" : `. The last words were: ${this.#words}`}`,
     );
   }
 

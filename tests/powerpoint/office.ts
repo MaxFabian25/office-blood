@@ -85,6 +85,7 @@ const SCHEMAS = {
       /** The slide and the number of the frame of each chart. */
       charts: Schema.Array(Schema.Tuple([Schema.Finite, Schema.Finite])),
       readonly: Schema.Boolean,
+      look: Look,
       process: Schema.NullOr(Process),
     }),
     Schema.Struct({

@@ -249,16 +249,23 @@ function Update-Doubt([string] $folder) {
 
 function Invoke-DoubleClick([string] $path, [string] $class) { [OfficeBlood.Shell]::DoubleClick($path, $class) }
 
-# Nothing may stand between the look and the double-click, so both are in one request.
+# As long as this is open, Windows lets nobody change, replace or move the file.
+function Open-Held([string] $path) { [IO.File]::Open($path, 'Open', 'Read', 'Read') }
+
+# Nothing may stand between the look and the double-click, so both are in one request. The file is let go right before the double-click, because
+# PowerPoint opens a file that somebody else holds as read-only.
 function Open-Deck($ask) {
   $class = if ($ask.path -like '*.pptm') { 'PowerPoint.ShowMacroEnabled.12' } else { 'PowerPoint.Show.12' }
   if (-not (Test-Path -LiteralPath $ask.path -PathType Leaf)) { return [ordered]@{ clicked = $false; why = 'file'; said = "Its copy isn't in the folder any more"; look = $null } }
-  if ((Get-FileHash -LiteralPath $ask.path -Algorithm SHA256).Hash -ne $ask.sum) { return [ordered]@{ clicked = $false; why = 'file'; said = 'Somebody changed its copy'; look = $null } }
-  Update-Doubt (Split-Path -Parent $ask.path)
-  if ($ask.macros -and $script:doubt) { return [ordered]@{ clicked = $false; why = 'macros'; said = $script:doubt; look = $null } }
-  $look = Get-Look
-  if ($ask.first -and $look.processes.Count -gt 0) { return [ordered]@{ clicked = $false; why = 'running'; said = $null; look = $look } }
-  if (@($look.windows | Where-Object { $_.kind -ne 'other' }).Count -gt 0) { return [ordered]@{ clicked = $false; why = 'windows'; said = $null; look = $look } }
+  $held = Open-Held $ask.path
+  try {
+    if ((Get-FileHash -InputStream $held -Algorithm SHA256).Hash -ne $ask.sum) { return [ordered]@{ clicked = $false; why = 'file'; said = 'Somebody changed its copy'; look = $null } }
+    Update-Doubt (Split-Path -Parent $ask.path)
+    if ($ask.macros -and $script:doubt) { return [ordered]@{ clicked = $false; why = 'macros'; said = $script:doubt; look = $null } }
+    $look = Get-Look
+    if ($ask.first -and $look.processes.Count -gt 0) { return [ordered]@{ clicked = $false; why = 'running'; said = $null; look = $look } }
+    if (@($look.windows | Where-Object { $_.kind -ne 'other' }).Count -gt 0) { return [ordered]@{ clicked = $false; why = 'windows'; said = $null; look = $look } }
+  } finally { $held.Dispose() }
   $code = Invoke-DoubleClick $ask.path $class
   if ($code -ne 0) { return [ordered]@{ clicked = $false; why = 'file'; said = "Windows didn't open it: $((New-Object ComponentModel.Win32Exception $code).Message)"; look = $null } }
   [ordered]@{ clicked = $true; why = $null; said = $null; look = $null }
@@ -294,7 +301,7 @@ function Get-State($ask) {
     $look = Get-Look
     $ids = @($look.windows | Where-Object { $caption -ne '' -and $_.class -eq 'PPTFrameClass' -and $_.title.StartsWith($caption, [StringComparison]::Ordinal) } | ForEach-Object { $_.process } | Select-Object -Unique)
     $process = if ($ids.Count -eq 1) { $look.processes | Where-Object { $_.id -eq $ids[0] } } else { $null }
-    [ordered]@{ open = $true; slides = [int]$deck.Slides.Count; width = [double]$deck.PageSetup.SlideWidth; height = [double]$deck.PageSetup.SlideHeight; charts = $charts; readonly = $deck.ReadOnly -ne 0; process = $process }
+    [ordered]@{ open = $true; slides = [int]$deck.Slides.Count; width = [double]$deck.PageSetup.SlideWidth; height = [double]$deck.PageSetup.SlideHeight; charts = $charts; readonly = $deck.ReadOnly -ne 0; look = $look; process = $process }
   } catch { [ordered]@{ open = $false; said = Get-Reason $_ } }
   finally { [OfficeBlood.Patience]::Limit = 60000 }
 }

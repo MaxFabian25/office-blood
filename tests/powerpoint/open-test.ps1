@@ -162,7 +162,8 @@ $clicks = New-Object Collections.ArrayList
 function Invoke-DoubleClick([string] $path, [string] $class) { [void]$clicks.Add("$class $path"); $script:clickCode }
 $clickCode = 0
 $settings = @{}
-function Get-FileHash { param([string] $LiteralPath, $Algorithm) @{ Hash = 'AB' } }
+function Open-Held([string] $path) { New-Object IO.MemoryStream }
+function Get-FileHash { param($InputStream, $Algorithm) @{ Hash = 'AB' } }
 function New-Click([string] $file, [bool] $macros, [bool] $first, [string] $sum = 'ab') { [pscustomobject]@{ path = "$folder\$file"; sum = $sum; macros = $macros; first = $first } }
 Assert-Same 'a click' $true (Open-Deck (New-Click '24.pptx' $false $true)).clicked
 Assert-Same 'a click on a deck with macros' $true (Open-Deck (New-Click '18.pptm' $true $false)).clicked
@@ -183,6 +184,31 @@ $settings = @{}
 Assert-Same 'macros that could run before' 'macros' (Open-Deck (New-Click '18.pptm' $true $false)).why
 Assert-Same 'nothing was clicked' 0 $clicks.Count
 foreach ($name in 'Test-Path', 'Get-Item', 'Get-ChildItem', 'Get-FileHash') { Remove-Item "function:$name" }
+
+# A save while it looks at the windows, with a real file.
+. "$PSScriptRoot\open.ps1"
+function Get-SecurityKeys { }
+$copy = Join-Path ([IO.Path]::GetTempPath()) "office-blood-test-$([guid]::NewGuid().ToString('N')).pptx"
+[IO.File]::WriteAllText($copy, 'checked')
+function Get-Look {
+  $script:saved = try { [IO.File]::WriteAllText($copy, 'saved'); $true } catch { $false }
+  [ordered]@{ processes = @(); windows = @() }
+}
+function Invoke-DoubleClick([string] $path, [string] $class) {
+  # PowerPoint has to be able to write to it.
+  $file = [IO.File]::Open($path, 'Open', 'ReadWrite', 'None')
+  $script:given = (New-Object IO.StreamReader $file).ReadToEnd()
+  $file.Dispose()
+  0
+}
+$sum = (Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash.ToLowerInvariant()
+Assert-Same 'a click with a real file' $true (Open-Deck ([pscustomobject]@{ path = $copy; sum = $sum; macros = $false; first = $true })).clicked
+Assert-Same 'a save between the check and the click' @($false, 'checked') @($saved, $given)
+[IO.File]::WriteAllText($copy, 'changed')
+Assert-Same 'a save before the check' 'Somebody changed its copy' (Open-Deck ([pscustomobject]@{ path = $copy; sum = $sum; macros = $false; first = $true })).said
+Assert-Same 'what somebody saved' 'changed' ([IO.File]::ReadAllText($copy))
+Remove-Item -LiteralPath $copy
+. "$PSScriptRoot\open.ps1"
 
 # ---- PowerPoint
 

@@ -24,7 +24,7 @@ It starts only when neither PowerPoint nor Excel runs, and changes nothing other
 - **The charts.** It compares the file, PowerPoint, and the cells behind "Edit Data". A chart whose workbook lies outside of the deck is counted apart.
 - **Dialogs.** A dialog of PowerPoint or Excel, or an offer to repair a deck, ends the run, because PowerPoint opens nothing else before somebody has answered. Its words stand with the deck that was open, also when it went away by itself.
 - **A damaged deck.** It comes last, and PowerPoint has to offer to repair it. Without that, nobody would know whether the program sees such an offer.
-- **Its own files.** A copy that somebody changed stays closed. At the end it looks at each copy and picture once more, and one that is gone or changed is a fault. It never puts back what somebody saved there.
+- **Its own files.** A copy that somebody changed before its double-click stays closed. Windows lets nobody save into it from that check until just before the double-click, and then PowerPoint needs it free. At the end the program looks at each copy and picture once more, and one that is gone or still changed is a fault. It never puts back what somebody saved there.
 
 The results are printed, and stand in `report.md` in that folder.
 

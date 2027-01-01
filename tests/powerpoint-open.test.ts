@@ -392,6 +392,45 @@ test("a dialog just before the damaged deck ends a run with one deck with 1", as
   expect(about(out, nameOf("24"))).toContain("Cannot update links");
 });
 
+for (const [what, before, number] of [
+  ["before the double-click", true, "24"],
+  ["after the double-click", undefined, "27"],
+] as const)
+  test(`a dialog ${what} stands with the right deck when Windows is slow`, async () => {
+    const at = { at: "click", deck: "27" } as const;
+    const { code, out, whole } = await open({
+      numbers: ["24", "27"],
+      plan: {
+        mishaps: [
+          { ...at, ...(before && { before }), ...DIALOG },
+          { ...at, do: "slow", for: 400 },
+        ],
+      },
+    });
+    expect(code, whole).toBe(1);
+    expect(about(out, nameOf(number))).toContain("Cannot update links");
+    expect(out.split("Cannot update links").length).toBe(2);
+    expect(about(out, nameOf("27")).includes("It wasn't opened")).toBe(
+      before === true,
+    );
+  });
+
+test("a dialog beside the offer is a fault of its own when Windows is slow", async () => {
+  const at = { at: "click", deck: "Damaged" } as const;
+  const { code, out } = await open({
+    numbers: ["24"],
+    plan: {
+      mishaps: [
+        { ...at, ...DIALOG },
+        { ...at, do: "slow", for: 400 },
+      ],
+    },
+  });
+  expect(code).toBe(1);
+  expect(about(out, "Damaged")).toContain("noticed the damage");
+  expect(about(out, "The run")).toContain("Cannot update links");
+});
+
 for (const [what, mishaps] of [
   [
     "while a dialog is open",
@@ -496,7 +535,7 @@ test("a deck that PowerPoint wants to repair is a fault, and ends the run", asyn
   expect(about(out, nameOf("24"))).toContain("It wasn't opened");
 });
 
-test("an offer that keeps PowerPoint from answering is in the report", async () => {
+test("an offer that keeps PowerPoint from answering ends the run", async () => {
   const { code, out, whole } = await open({
     numbers: ["24"],
     plan: {
@@ -507,7 +546,6 @@ test("an offer that keeps PowerPoint from answering is in the report", async () 
     },
   });
   expect(code, whole).toBe(1);
-  expect(about(out, nameOf("24"))).toContain("no answer within");
   expect(about(out, nameOf("24"))).toContain("attempt to repair 24-");
 }, 60_000);
 
@@ -590,6 +628,48 @@ test("a dialog of Excel beside the offer is a fault of its own", async () => {
   expect(about(out, "Damaged")).toContain("noticed the damage");
   expect(about(out, "The run")).toContain("Cannot update links");
 });
+
+for (const [what, mishaps, name] of [
+  [
+    "while the words of the offer are read",
+    [{ at: "words", nth: 1, ...DIALOG, looks: 1 }],
+    "The run",
+  ],
+  [
+    "right after the offer",
+    [{ at: "click", deck: "Damaged", ...DIALOG, looks: 1 }],
+    "The run",
+  ],
+  [
+    "while the start of PowerPoint is asked again",
+    [
+      { at: "picture", nth: 1, do: "hide" },
+      { at: "picture", nth: 1, ...DIALOG, looks: 1 },
+    ],
+    nameOf("24"),
+  ],
+  [
+    "only in the list that comes with the deck",
+    [
+      {
+        at: "state",
+        nth: 1,
+        do: "change",
+        from: '"windows":[',
+        to: '"windows":[{"handle":"5","process":8,"kind":"dialog","title":"Excel","class":"NUIDialog"},',
+      },
+    ],
+    nameOf("24"),
+  ],
+] satisfies ReadonlyArray<readonly [string, Plan["mishaps"], string]>)
+  test(`a dialog that is seen ${what} and goes away is a fault`, async () => {
+    const { code, out, whole } = await open({
+      numbers: ["24"],
+      plan: { mishaps },
+    });
+    expect(code, whole).toBe(1);
+    expect(about(out, name)).toContain("(process 8) shows a window");
+  });
 
 // ---- Which PowerPoint it is
 

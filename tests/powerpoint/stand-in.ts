@@ -24,6 +24,8 @@ export type Mishap =
       /** "NAME" becomes the file of the request. */
       readonly words: string;
       readonly for?: number;
+      /** It is in so many lists of windows that somebody asks for, and then it is gone. */
+      readonly looks?: number;
       /** Another PowerPoint shows it. */
       readonly elsewhere?: true;
     }
@@ -67,7 +69,11 @@ export interface Plan {
 interface State {
   processes: Array<{ name: string; id: number; start: string | null }>;
   windows: Array<
-    Look["windows"][number] & { readonly words: string; readonly until: number }
+    Look["windows"][number] & {
+      readonly words: string;
+      readonly until: number;
+      looks?: number;
+    }
   >;
   hasMacros: boolean;
   isBlind: boolean;
@@ -151,7 +157,9 @@ function serve(folder: string) {
     until = Number.MAX_SAFE_INTEGER,
   ) =>
     state.windows.push({
-      handle: String(1000 + state.windows.length),
+      handle: String(
+        1 + Math.max(1000, ...state.windows.map((x) => Number(x.handle))),
+      ),
       process,
       kind,
       title,
@@ -163,7 +171,9 @@ function serve(folder: string) {
     processes: state.processes,
     windows: state.windows
       .filter(({ until }) => until > Date.now())
-      .map(({ words: _words, until: _until, ...window }) => window),
+      .map(
+        ({ words: _words, until: _until, looks: _looks, ...window }) => window,
+      ),
   });
 
   function happen(state: State, mishap: Mishap, ask: Ask): Answer | undefined {
@@ -181,6 +191,9 @@ function serve(folder: string) {
           mishap.words.replace("NAME", path.basename(deck)),
           mishap.for === undefined ? undefined : Date.now() + mishap.for,
         );
+        const added = state.windows.at(-1);
+        if (added !== undefined && mishap.looks !== undefined)
+          added.looks = mishap.looks;
         return undefined;
       }
       case "fail":
@@ -221,7 +234,12 @@ function serve(folder: string) {
         return { temp: path.join(folder, "temp") };
       case "look":
         if (state.isBlind) throw new Error("Access is denied");
-        return lookOf(state);
+        {
+          const look = lookOf(state);
+          for (const x of state.windows) if (x.looks !== undefined) x.looks--;
+          state.windows = state.windows.filter(({ looks }) => looks !== 0);
+          return look;
+        }
       case "names":
         return { words: [], why: null };
       case "words":
@@ -282,6 +300,7 @@ function serve(folder: string) {
           height: 405,
           charts: Array.from({ length: count }, (_, i) => [2, i + 1]),
           readonly: false,
+          look: lookOf(state),
           process: state.processes.find(({ id }) => id === 7) ?? null,
         };
       }
@@ -325,6 +344,7 @@ function serve(folder: string) {
     const ask: Ask = parsed(line);
     const deck = "path" in ask ? path.basename(ask.path) : "";
     const state = load();
+    const isCounted = state.windows.some(({ looks }) => looks !== undefined);
     const planned = (plan.mishaps ?? []).filter((x, i) => {
       if (x.at !== ask.do || !deck.startsWith(x.deck ?? "")) return false;
       const count = (counts.get(String(i)) ?? 0) + 1;
@@ -346,6 +366,7 @@ function serve(folder: string) {
       if (x.before !== true) given = happen(state, x, ask) ?? given;
     if (
       planned.length > 0 ||
+      (isCounted && ask.do === "look") ||
       !["hello", "look", "words", "names"].includes(ask.do)
     )
       save(state);
