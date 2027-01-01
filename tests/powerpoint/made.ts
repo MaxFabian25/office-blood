@@ -1,4 +1,4 @@
-/** Small decks with the names and the charts of the real ones, and a computer without Office that shows them. */
+/** Small decks with the names and the charts of the real ones. */
 import { workbook } from "../decks/workbook.ts";
 import type { Rows } from "../decks/workbook.ts";
 import { readZip, writeZip } from "../zip.ts";
@@ -13,7 +13,7 @@ const CHART = `${OPEN}/drawingml/2006/chart`;
 const TYPE = "application/vnd.openxmlformats-officedocument.";
 
 /** The workbook behind each chart. Its second month has no number for North. */
-export const ROWS: Rows = [
+const ROWS: Rows = [
   ["Month", "North", "South"],
   ["Jan", 3.5, 1.25],
   ["Feb", "", 4],
@@ -136,40 +136,3 @@ export function madeDeck(number: string, change?: Change) {
     bytes: writeZip([...parts].map(([name, data]) => ({ name, data }))),
   };
 }
-
-const plain = (value: string | number | undefined) =>
-  value === undefined || value === ""
-    ? "nothing"
-    : typeof value === "number"
-      ? `number:${String(value)}`
-      : `text:${value}`;
-
-/** What the PowerPoint without Office shows of each deck. It comes from the numbers above, and not from the program under test. */
-export const SHOWN = Object.fromEntries(
-  DECKS.map(({ file, charts }) => [
-    file,
-    {
-      slides: 2,
-      charts: Array.from({ length: charts?.count ?? 0 }, (_, i) => ({
-        slide: 2,
-        name: `Chart ${String(i + 1)}`,
-        sheet: "S1",
-        // 0xB0D7019E as PowerPoint gives it, with a sign.
-        fails: charts?.isOld === true ? 0xb0d7019e - 2 ** 32 : 0,
-        cells: Object.fromEntries(
-          ROWS.flatMap((row, r) =>
-            row.map((value, c) => [
-              `${"ABC"[c] ?? ""}${String(r + 1)}`,
-              plain(value),
-            ]),
-          ),
-        ),
-        series: [1, 2].map((c) => ({
-          name: plain(ROWS[0]?.[c]),
-          categories: ROWS.slice(1).map((row) => plain(row[0])),
-          values: ROWS.slice(1).map((row) => plain(row[c])),
-        })),
-      })),
-    },
-  ]),
-);

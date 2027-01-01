@@ -113,11 +113,6 @@ const ROWS: ReadonlyArray<
     /^tests\/npm\/(?:browser|node|worker)\.ts$/,
     () => ["tests/npm-package.test.ts"],
   ],
-  // The test starts the check by its path, and that gives two scripts to PowerShell.
-  [
-    /^tests\/powerpoint\/.*\.(?:ps1|ts)$/,
-    () => ["tests/affected.test.ts", "tests/powerpoint.test.ts"],
-  ],
   // Someone starts these by hand.
   [
     /^tests\/calamine\/|^tests\/powerpoint\/README\.md$|^tests\/(?:excel|decks)\/(?:sdk\/|\w+\.(?:py|ps1)$)/,
