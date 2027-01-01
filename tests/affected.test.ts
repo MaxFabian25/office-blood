@@ -74,6 +74,17 @@ test("a helper runs the tests that import it, also through another one", () => {
   ]);
 });
 
+test("PowerPoint's check runs for a change of its scripts, and of a package that makes its decks", () => {
+  for (const file of [
+    "tests/powerpoint/check.ps1",
+    "tests/powerpoint/office.ps1",
+    "tests/powerpoint/stand-ins/office.ps1",
+    "tests/powerpoint/check.ts",
+    "packages/pptx/src/deck.blood",
+  ])
+    expect(affected([file]), file).toContain("tests/powerpoint.test.ts");
+});
+
 test("every file that affects no other test is one that nobody runs here", () => {
   const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
     .split("\0")
@@ -101,6 +112,5 @@ test("every file that affects no other test is one that nobody runs here", () =>
     "tests/excel/written.ts",
     "tests/modules.d.ts",
     "tests/powerpoint/README.md",
-    "tests/powerpoint/decks.ts",
   ]);
 });
