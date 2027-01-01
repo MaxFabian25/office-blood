@@ -8,10 +8,7 @@
   },
   "daily": ["full sizes"],
   "parts": {
-    "decks": [
-      "tests/deck-growth.test.ts",
-      "tests/deck-products.test.ts",
-      "full sizes"
-    ]
+    "deck-growth": ["tests/deck-growth.test.ts"],
+    "deck-products": ["tests/deck-products.test.ts", "full sizes"]
   }
 }

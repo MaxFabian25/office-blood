@@ -25,8 +25,8 @@ jobs:
       fail-fast: false
       matrix:
         target: [linux-x64, linux-arm64, macos-arm64]
-        # A pull request shares its tests between two machines of each system. `.effect-tests.json` says which ones are in `decks`, and `rest` has all others.
-        part: ${{ fromJSON(github.event_name == 'pull_request' && '["decks", "rest"]' || '["all"]') }}
+        # A pull request shares its tests between three machines of each system. `.effect-tests.json` names those of two, and `rest` has all others.
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["deck-growth", "deck-products", "rest"]' || '["all"]') }}
         include:
           - target: linux-x64
             runner: ubuntu-24.04
@@ -67,7 +67,7 @@ jobs:
           key: blood-store-${{ matrix.target }}-${{ hashFiles('scripts/blood.ts') }}-${{ hashFiles('**/*.blood') }}
           restore-keys: blood-store-${{ matrix.target }}-${{ hashFiles('scripts/blood.ts') }}-
       - run: bun run check && bun run format:check
-        if: matrix.part != 'decks'
+        if: matrix.part == 'rest' || matrix.part == 'all'
         env:
           BLOOD_DB: ${{ runner.temp }}/blood-store
       # A pull request runs what its change can affect, and every other run everything, also the slow tests with their largest files.
