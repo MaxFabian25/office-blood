@@ -192,7 +192,8 @@ priv fn keep_looks(d: Deck, from: Deck, b: Budget, here: Budget, mut w: Taking, 
 priv const NO_NUMBER: u64 = 4294967295
 
 /// Whether a place takes its letters from a master. All do but the lines at the foot, for which a master has no style: one on a slide needs its
-/// number on the layout, and one on a layout its kind on the master.
+/// number on the layout, and one on a layout its kind on the master. A place without any text counts too: behind one, PowerPoint shows its own
+/// letters and never what the presentation says.
 priv fn has_behind(d: Deck, from: Deck, b: Budget, here: Budget, mut w: Taking, c: Copy, slide: Option<u64>, mark: Mark) -> bool fails { FileRefusal } {
     if !(mark.kind is .Date | .Footer | .SlideNumber) { return true }
     if c.kind is .Master { return false }

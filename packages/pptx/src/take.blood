@@ -171,7 +171,8 @@ priv fn take_all(mut d: Deck, from: Deck, asked: Vec<u32>, places: Vec<u32>, for
     let (there, here) = (new_budget(from.limits), new_budget(d.limits))
     let w = start_taking(d, from, there, here, asked, formatting)?
     // What nobody can read there is refused with its place there.
-    for i in 0..asked.len() { if w.first[asked[i].to_u64()] == i.to_u32() { let _ = read_slide(from, new_budget(from.limits), SlideId { key: from.parts[asked[i].to_u64()].key, part: asked[i] })? } }
+    for i in 0..asked.len() { if w.first[asked[i].to_u64()] == i.to_u32() { read_alone(from, there, SlideId { key: from.parts[asked[i].to_u64()].key, part: asked[i] })? } }
+    settle(from, there)?
     choose_layouts(d, from, there, mut w)?
     plan_all(d, from, there, mut w)?
     name_missing(mut d, mut w)?
@@ -185,7 +186,8 @@ priv fn take_all(mut d: Deck, from: Deck, asked: Vec<u32>, places: Vec<u32>, for
     connect_all(mut d, from, mut w)?
     let others = Waiting { all: [], plain: 0, opening: .Some(before) }
     list_pages(mut d, here, w, masters, mut others)?
-    for i in 0..asked.len() { try_taken(mut d, from, asked[i], w.new[i], places[asked[i].to_u64()])? }
+    for i in 0..asked.len() { try_taken(mut d, here, from, asked[i], w.new[i], places[asked[i].to_u64()])? }
+    settle(d, here)?
     keep_styles(mut d, here, w.styles, mut others)?
     enter_all(mut d, here, w.new, w.numbers, listed, notes, others)?
     // Nothing is refused from here on.
@@ -733,10 +735,20 @@ priv fn order_layouts(mut d: Deck, masters: Vec<u32>) {
     for i in 0..d.layouts.len() { d.parts[d.layouts[i].layout.id.part.to_u64()].role = .Layout(i.to_u32()) }
 }
 
+/// Reads a slide as somebody who reads it alone would, and takes what that cost from the call. Notes and charts count here, which often come
+/// along without anybody looking into them again.
+priv fn read_alone(d: Deck, call: Budget, slide: SlideId) fails { FileRefusal } {
+    let alone = new_budget(d.limits)
+    let start = alone.left()
+    let _ = read_slide(d, alone, slide)?
+    let end = alone.left()
+    let _ = call.spend(Spent { steps: start.steps - end.steps, bytes: start.bytes - end.bytes })
+}
+
 /// Reads a new slide as whoever has the finished deck would, with the limits of this one.
-priv fn try_taken(mut d: Deck, from: Deck, old: u32, new: u32, place: u32) fails { FileRefusal } {
+priv fn try_taken(mut d: Deck, b: Budget, from: Deck, old: u32, new: u32, place: u32) fails { FileRefusal } {
     for r in relations_of(d, name_of(d, new))?.all() { if (r.is("notesSlide") || r.is("chart")) && r.target is .Part(name) && find_part(d, name) is .Some(part) { d.parts[part.to_u64()].role = .Used } }
-    let done = try read_slide(d, new_budget(d.limits), SlideId { key: 0, part: new })
+    let done = try read_alone(d, b, SlideId { key: 0, part: new })
     if done is .Err(refused) {
         if refused.code != .TooLarge { fail refused }
         fail refuse_file(.TooLarge, name_of(from, old).text(), 0, "Nobody could read slide ${place + 1} of the other deck in this one. ${refused.message}")

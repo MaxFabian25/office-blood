@@ -141,10 +141,12 @@ test "a chart comes with its workbook, and each copy of its slide has its own" {
     assert a.changed.filter { part => part.ends_with(".xlsx") }.len() == 2
 }
 
+/// Without a theme, a master gives nothing to make a master for notes from.
+fn a_theme() -> Extra { Extra { name: "ppt/theme/theme1.xml", content: "application/vnd.openxmlformats-officedocument.theme+xml", xml: "<a:theme $NAMES/>", from: "ppt/slideMasters/slideMaster1.xml", kind: "theme" } }
+
 /// A deck with a theme and notes on its slide.
 fn with_notes() -> Vec<u8> {
-    let theme = Extra { name: "ppt/theme/theme1.xml", content: "application/vnd.openxmlformats-officedocument.theme+xml", xml: "<a:theme $NAMES/>", from: "ppt/slideMasters/slideMaster1.xml", kind: "theme" }
-    after(Made { pages: [Page { shapes: sp("A", p("x")) }], parts: [theme] }, [.Notes(Text.plain("Say hello"))]).file
+    after(Made { pages: [Page { shapes: sp("A", p("x")) }], parts: [a_theme()] }, [.Notes(Text.plain("Say hello"))]).file
 }
 
 test "notes come along and lead to the new slide" {
@@ -474,9 +476,9 @@ test "what the layout costs beside its slide counts before the slide comes" {
     let here = deck_file(Made { pages: [Page {}], layouts: [("L", places.clone())] })
     let d = open_file(here)
     assert take(mut d, open_file(there), [0], .KeepSource) == ""
-    // The fewest elements with which the slide can be read, in steps around it.
+    // From the fewest elements with which the slide can be read, which the call needs several times, in steps.
     let least = least_for(saved(move d).file, 13)
-    let (kept, refused, wrong) = each_limit(here, there, { n => Limits { elements: n, ..Limits {} } }, [least + n - 30 for n in 0..60u64])
+    let (kept, refused, wrong) = each_limit(here, there, { n => Limits { elements: n, ..Limits {} } }, [least * n / 20 for n in 19..120u64])
     assert wrong == "" && kept > 0 && refused > 0
 }
 
@@ -492,6 +494,23 @@ test "the limits of a call count for all of its slides together" {
             assert take(mut d, Deck.open(there.clone(), limits)?, [0], look) == ""
             let said = take(mut d, Deck.open(there.clone(), limits)?, [i for i in 0..30u64], look)
             assert if takes_all { said == "" } else { said.starts_with("TOO_LARGE") }
+        }
+    }
+    // Notes come as they are, and are read all the same.
+    let d = open_made(Made { pages: [Page {} for _ in 0..30], parts: [a_theme()] })
+    for s in d.slides() { d.set_notes(s, Text.plain("a\n".repeat(75)))? }
+    let noted = saved(move d).file
+    for look in LOOKS {
+        for (elements, takes_all) in [(3000u64, false), (60000, true)] {
+            let limits = Limits { elements, ..Limits {} }
+            let d = Deck.open(one_file(), limits)?
+            assert take(mut d, Deck.open(noted.clone(), limits)?, [0], look) == ""
+            let said = take(mut d, Deck.open(noted.clone(), limits)?, [i for i in 0..30u64], look)
+            assert if takes_all { said == "" } else { said.starts_with("TOO_LARGE") }
+            // Each of the two decks counts by its own limits.
+            let (d, other) = (Deck.open(one_file(), limits)?, open_file(one_file()))
+            assert take(mut d, open_file(noted), [i for i in 0..30u64], look).starts_with("TOO_LARGE") == !takes_all
+            assert take(mut other, Deck.open(noted.clone(), limits)?, [i for i in 0..30u64], look).starts_with("TOO_LARGE") == !takes_all
         }
     }
     // The name of a section is given back once for each slide, so it counts each time.
@@ -635,7 +654,7 @@ test "letters grow with the slide where the master says no size" {
 
 test "a place at the foot that nothing stands behind says itself how it looks" {
     let big = "4294967295"
-    for (on_slide, on_layout, on_master, says) in [("11", true, true, false), ("77", true, true, true), ("", true, true, true), ("11", false, true, true), (big.clone(), false, true, false), (big, true, false, true)] {
+    for (on_slide, on_layout, on_master, says) in [("11", true, true, false), ("77", true, true, true), ("", true, true, true), ("11", false, true, true), (big.clone(), false, true, false), (big.clone(), true, false, true)] {
         let there = with_foot(place_for("ftr", on_slide), if on_layout { place_for("ftr", "11") } else { "" }, if on_master { place_for("ftr", "3") } else { "" }, "")
         let old = joined(sized(one(""), 1000, 1000, ""), there, [0], .KeepSource).after.file
         assert part_text(old, SLIDE_2).contains("Mine") == says
@@ -646,6 +665,12 @@ test "a place at the foot that nothing stands behind says itself how it looks" {
         let here = in_main(here, "$SMALL<a:lvl2pPr><a:defRPr sz=\"1300\"/></a:lvl2pPr>", "")
         let new = part_text(joined(here, there, [0], .UseDestination).after.file, SLIDE_2)
         assert new.contains("sz=\"1400\"") == says && !new.contains("Mine")
+    }
+    // Where a place on the way has no text at all, PowerPoint never comes to the presentation, so the letters have nothing to lose.
+    let bare = "<p:sp><p:nvSpPr><p:cNvPr id=\"5\" name=\"ftr\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"ftr\" idx=\"11\"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>"
+    for (number, on_layout, on_master) in [("11", bare.clone(), ""), ("11", bare.clone(), place_for("ftr", "3")), ("11", place_for("ftr", "11"), bare.clone()), (big.clone(), "", bare.clone())] {
+        let file = joined(sized(one(""), 1000, 1000, ""), with_foot(place_for("ftr", number), on_layout, on_master, ""), [0], .KeepSource).after.file
+        for part in [SLIDE_2, "ppt/slideLayouts/slideLayout3.xml"] { assert !part_text(file, part).contains("Mine") }
     }
     // A place for words never asks the presentation.
     let there = with_foot(place_for("body", "77"), "", "", "")
