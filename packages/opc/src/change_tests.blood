@@ -792,6 +792,12 @@ fn new_book(swapped: bool) -> Vec<u8> fails { opc.Refused } {
     change.finish()?
 }
 
+test "a free name is none for which another program left relations" {
+    let left = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>"
+    let change = opc.Change.of(open(file_of([item("xl/_rels/x1.xml.rels", left), item("xl/_rels/x2.xml.rels", left)]))?)
+    assert change.free_name(named("xl/x1.xml"))?.text() == "xl/x3.xml"
+}
+
 test "a new part doesn't get the name that an entry can be taken for" {
     let change = opc.Change.of(open(file_of([item("xl/./IMAGE3.png", "three"), item("xl/image2.png", "two"), item("xl//image1.png", "one")]))?)
     assert change.free_name(named("xl/image1.png"))?.text() == "xl/image4.png"
@@ -841,4 +847,70 @@ test "a file can't get more parts than an archive holds" {
     more.remove(named("a/8.xml"))?
     more.add(named("c.xml"), "a/b", b"", .Stored)?
     assert open(more.finish()?)?.parts().len() == 65533
+}
+
+/// One thing that somebody does to a change: a part that comes or goes, other bytes for one, or a relation. What can't be done isn't. A trial
+/// touches only the parts that came since, and adds relations to the main part.
+fn any_step(mut change: opc.Change, mut dice: Dice, mut new: Vec<str>, is_trial: bool) {
+    let pool: Vec<str> = ["xl/a.xml", "xl/b.xml", "xl/c.png", "xl/d.xml"]
+    let (kind, first, second) = (dice.roll(5), dice.roll(4), dice.roll(4))
+    let (a, b) = (pool[first].clone(), pool[second].clone())
+    let is_mine = !is_trial || new.contains(a)
+    match kind {
+        0 | 1 => { let added: Option<()> = try change.add(named(a), if b == a { "a/b" } else { "image/png" }, a.repeat(dice.roll(9)), .Deflated); if added.is_some() { new.push(a.clone()) } },
+        2 => { let _ = try change.relate(if is_mine { named(a) } else { named("xl/workbook.xml") }, "image", named(b)) },
+        3 => if is_mine { let _ = try change.replace(named(a), b.repeat(dice.roll(9))) },
+        _ => if is_mine && !is_trial { let _ = try change.remove(named(a)) },
+    }
+}
+
+test "after going back, everything goes on as if nothing had been tried" {
+    let (finished, tried): (u64, u64) = (0, 0)
+    for seed in 0..300u64 {
+        let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+        let (plain, dice, other) = (change.clone(), Dice { state: seed }, Dice { state: seed + 1000 })
+        for _ in 0..4 {
+            let again = Dice { state: dice.state }
+            let (mine, same): (Vec<str>, Vec<str>) = ([], [])
+            for _ in 0..3 { any_step(mut change, mut dice, mut mine, false); any_step(mut plain, mut again, mut same, false) }
+            let before = change.mark([named("xl/workbook.xml")])
+            let new: Vec<str> = []
+            for _ in 0..5 { any_step(mut change, mut other, mut new, true) }
+            tried += new.len()
+            change.go_back(before)
+        }
+        let (a, b) = (try change.finish(), try plain.finish())
+        if b is .Ok(_) { finished += 1 }
+        assert a == b
+    }
+    assert finished > 50 && tried > 500
+}
+
+test "relations come from another file with their IDs, and what doesn't come is left out" {
+    let from = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    let (main, sheet, new) = (named("xl/workbook.xml"), named("xl/worksheets/sheet1.xml"), named("xl/new.xml"))
+    let link = from.relate_outside(sheet, "hyperlink", "https://example.com")?
+    let image = from.relate(sheet, "image", main)?
+    let to = opc.Change.of(open(file_of([]))?)
+    to.add(new, "a/b", b"", .Stored)?
+    let moved = std.BTreeMap.new<opc.PartName, opc.PartName>()
+    to.take_relations(from, sheet, new, moved, [])?
+    assert [r.id.clone() for r in to.relations(new)?.all()] == [link.clone()]
+    let second = named("xl/second.xml")
+    to.add(second, "a/b", b"", .Stored)?
+    moved.insert(main.clone(), new.clone())
+    to.take_relations(from, sheet, second, moved, [link.clone()])?
+    let all = to.relations(second)?.all().to_vec()
+    assert all.len() == 1 && all[0].id == image && all[0].target == .Part(new.clone())
+    assert refusal_of(try to.take_relations(from, named("xl/gone.xml"), second, moved, [])) == "This file has no part xl/gone.xml."
+}
+
+test "the checksum of a part is that of its bytes now" {
+    let change = opc.Change.of(open(file_of([item("xl/a.xml", "one"), item("xl/b.xml", "one"), item("xl/c.xml", "two")]))?)
+    let (a, b, c) = (named("xl/a.xml"), named("xl/b.xml"), named("xl/c.xml"))
+    assert change.checksum(a)? == change.checksum(b)? && change.checksum(a)? != change.checksum(c)?
+    change.replace(c, "one")?
+    change.add(named("xl/d.xml"), "a/b", b"one", .Deflated)?
+    assert change.checksum(c)? == change.checksum(a)? && change.checksum(named("xl/d.xml"))? == change.checksum(a)?
+    assert refusal_of(try change.checksum(named("xl/e.xml"))) == "This file has no part xl/e.xml."
 }

@@ -9,6 +9,15 @@ import * as path from "node:path";
 import { Schema } from "effect";
 import { judge } from "./rules.ts";
 
+/** What `checks deck` did to a deck. */
+export const Made = Schema.Struct({
+  note: Schema.String,
+  slide: Schema.Finite,
+  shape: Schema.String,
+  count: Schema.Finite,
+  changed: Schema.Array(Schema.String),
+});
+
 /** What `checks deck` says about each deck. */
 export const answerOf = Schema.decodeUnknownSync(
   Schema.fromJsonString(
@@ -16,17 +25,16 @@ export const answerOf = Schema.decodeUnknownSync(
       file: Schema.String,
       refused: Schema.String,
       us: Schema.Finite,
-      change: Schema.Struct({
-        note: Schema.String,
-        slide: Schema.Finite,
-        shape: Schema.String,
-        count: Schema.Finite,
-        changed: Schema.Array(Schema.String),
-      }),
+      change: Made,
     }),
   ),
   { onExcessProperty: "error" },
 );
+
+/**
+ * These put slides of another deck into each one, with the old look and with the new one. That other deck is in `shape`.
+ */
+export const TAKES: ReadonlyArray<string> = ["take", "adopt"];
 
 const count = (all: ReadonlyArray<string>) => {
   const out: Record<string, number> = {};
@@ -62,6 +70,7 @@ export function sweep(
       fs.readFileSync(r.file),
       fs.readFileSync(path.join(out, `${String(r.n)}.pptx`)),
       r.change.changed,
+      TAKES.includes(change) ? fs.readFileSync(r.change.shape) : undefined,
     ),
   }));
   fs.writeFileSync(`${out}.json`, JSON.stringify(judged, null, 1));

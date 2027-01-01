@@ -129,6 +129,8 @@ const READ_AGAIN = Object.entries(DECK).reduce(
 );
 /** A new slide gets a shape for each place of its layout, and reading it looks through all places for each one. With 5,600, nobody could read it. */
 const PLACES_OF_LAYOUT = 4000;
+/** With more of them, taking all slides at once would look through more than `Limits.elements`. The first slide of the model is a large one. */
+const SLIDES_OF_CALL = 1000;
 /** `Limits.repeated`. */
 const REPEATED = 67_108_864;
 
@@ -180,7 +182,9 @@ export const ELEMENTS: ReadonlyArray<Many> = SPOTS.flatMap((element) => {
       room(element, addedBy(element)),
       element.name === "p:sp" && element.part.startsWith("ppt/slideLayouts/")
         ? PLACES_OF_LAYOUT
-        : Infinity,
+        : element.name === "p:sldId"
+          ? SLIDES_OF_CALL
+          : Infinity,
     ),
   }));
 });
@@ -669,6 +673,8 @@ export const LINKED: ReadonlyArray<Many> = [
     name: "letters in four slides",
     make: spread(`<a:p><a:r><a:t>${"abcdefg ".repeat(1250)}</a:t></a:r></a:p>`),
     most: 120_000_000 / 10_035,
+    // Taking its slides makes the deck twice as large.
+    mostChanged: 60_000_000 / 10_035,
   },
   {
     name: "relations of five slides",
@@ -679,6 +685,8 @@ export const LINKED: ReadonlyArray<Many> = [
     name,
     make: grown(add),
     most: PARTS / (name.includes(" each") ? 2 : 1),
+    // Each slide that is taken gets a chart, a workbook and notes of its own, and the parts for their relations.
+    mostChanged: PARTS / (name.includes(" chart ") ? 2 : 1),
   })),
   ...Object.entries(RELATIONS).map(([name, add]) => ({
     name,

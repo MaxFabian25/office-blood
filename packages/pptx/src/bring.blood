@@ -1,0 +1,376 @@
+/// The XML of a part on its way to another deck: what can't come goes, and what would change gets what it needs to stay.
+namespace pptx_blood
+
+/// The XML of a part as it has to be here, or `.None` when it comes as it is. `slide` is the place of its slide among those that come.
+priv fn brought_xml(d: Deck, from: Deck, b: Budget, here: Budget, mut w: Taking, c: Copy, slide: Option<u64>) -> Option<Vec<u8>> fails { FileRefusal, ChangeRefusal } {
+    let name = name_of(from, c.part)
+    if !is_xml(name, .Some(type_of(from, c.part))) { return .None }
+    let relations = relations_of(from, name)?
+    // Where each relation leads, and the same when that doesn't come.
+    let has_layout = false
+    let ways: Vec<Way> = []
+    let gone: Vec<Option<Way>> = []
+    for r in relations.all() {
+        let way = way_of(from, c, r, mut has_layout)
+        ways.push(way)
+        if way is .Stays && r.target is .Missing(lost) { leave(b, mut w, slide, "", .MissingPart { name: b.repeated(lost.text()) }) }
+        gone.push(match way { .ToSlide(.Some(there)) => if w.first[there.to_u64()] == NOWHERE { .Some(way) } else { .None }, .ToSlide(.None) | .ToComments | .Nowhere => .Some(way), _ => .None })
+    }
+    let is_page = c.kind is .Slide | .Layout | .AdoptedLayout | .Master
+    let has_gone = [x for x in gone if x.is_some()].len() > 0
+    let has_action = part_says(from, b, c.part, b"action")?
+    let sized: Option<Sized> = match c.kind { .Slide => .Some(.Slide), .Layout | .AdoptedLayout => .Some(.Layout), .Master => .Some(.Master), .Drawing => .Some(.Drawing), .Chart | .Data => .Some(.Chart), .Notes | .NotesMaster | .Other => .None }
+    let grows = w.growth.is_some() && sized.is_some()
+    if !is_page && !has_gone && !has_action && !grows { settle(from, b)?; return .None }
+    let x = work_on(from, b, SlideId { key: 0, part: c.part }, if slide is .Some(i) { i.to_u32() + 1 } else { 0 })?
+    let hidden = if is_page && part_says(from, b, c.part, b"ZmObj")? { bring_zooms(from, b, mut w, mut x, slide)? } else { [] }
+    bring_links(from, b, mut w, mut x, relations, ways, gone, slide, hidden)
+    if is_page {
+        if c.kind is .Master { number_layouts(mut w, mut x) }
+        if c.kind is .Slide && (w.first[c.part.to_u64()].to_u64() != (slide ?? 0) || d.taken.contains(origin(from, c.part, AS_SLIDE))) { number_again(d, mut x, c.part, slide ?? 0) }
+        bring_styles(d, from, b, here, mut w, mut x, slide)?
+        keep_looks(d, from, b, here, mut w, mut x, c, slide)?
+    }
+    if w.growth is .Some(g) && sized is .Some(kind) { let cells = cells_for(d, from, b, here, mut w, c, relations)?; resize(b, mut x, if kind is .Layout | .Master { g.1 } else { g.0 }, kind, cells) }
+    let is_same = x.cuts.is_empty()
+    let now = if is_same { x.t } else { read_back(from, b, x)?.0 }
+    if has_gone {
+        for id in now.values_in(now.root(), now.known.r) {
+            if relations.place(id) is .Some(at) && gone[at].is_some() { settle(from, b)?; fail cannot_come(from, c, gone[at] ?? .Nowhere) }
+        }
+    }
+    settle(from, b)?
+    if is_same { .None } else { .Some(now.take()) }
+}
+
+priv fn cannot_come(from: Deck, c: Copy, way: Way) -> ChangeRefusal {
+    let what = match way { .ToSlide(_) => "another slide", .ToComments => "its comments", _ => "a part that belongs to the whole deck" }
+    refuse_change(.UsedElsewhere, .None, "", "${opc.short(name_of(from, c.part).text())} of the other deck uses $what in a way that this version doesn't know, so it can't come without that.")
+}
+
+// ---- Links
+
+/// Takes away what leads to slides that don't come, what needs a macro or a custom show, and what names the comments. `hidden` are the places that
+/// go anyway.
+priv fn bring_links(from: Deck, b: Budget, mut w: Taking, mut x: Work, relations: opc.Relations, ways: Vec<Way>, gone: Vec<Option<Way>>, slide: Option<u64>, hidden: Vec<(u64, u64)>) {
+    let k = x.t.known
+    let has_comments = false
+    for at in 0..gone.len() { if gone[at] is .Some(.ToComments) { has_comments = true } }
+    let shape = ""
+    let (next, end): (u64, u64) = (0, 0)
+    for e in x.t.inside(x.t.root()).listed() {
+        let (at, to) = x.t.place(e)
+        while next < hidden.len() && hidden[next].1 <= at { next += 1 }
+        if as_text(x.t.name(e)) == "cNvPr" { shape = plain(x.t, e, "name") ?? ""; continue }
+        if next < hidden.len() && hidden[next].0 <= at { continue }
+        if has_comments && at >= end && x.t.is(e, k.p, "ext") {
+            end = to
+            for id in x.t.values_in(e, k.r) { if relations.place(id) is .Some(r) && gone[r] is .Some(.ToComments) { x.cuts.remove(x.t, e); break } }
+            continue
+        }
+        if !x.t.is(e, k.a, "hlinkClick") && !x.t.is(e, k.a, "hlinkHover") && !x.t.is(e, k.a, "hlinkMouseOver") { continue }
+        let action = plain(x.t, e, "action") ?? ""
+        let kind = std.text.ascii_lower_str(action)
+        let leads = relations.place(x.t.attribute(e, k.r, "id") ?? "")
+        let what: Option<LeftBehind> = if kind.starts_with("ppaction://customshow") || kind.starts_with("ppaction://macro") { .Some(.Action { action: b.repeated(action) }) } else if leads is .Some(r) && gone[r] is .Some(.ToSlide(to)) {
+            .Some(.Link { to: if to is .Some(part) { .Some(SlideId { key: from.parts[part.to_u64()].key, part }) } else { .None } })
+        } else if kind.starts_with("ppaction://hlinksldjump") && !(leads is .Some(r) && ways[r] is .ToSlide(_)) { .Some(.Link { to: .None }) } else { .None }
+        let .Some(what) = what else { continue }
+        x.cuts.remove(x.t, e)
+        leave(b, mut w, slide, b.repeated(shape), what)
+    }
+    // The comments count once, whatever names them.
+    for at in 0..gone.len() { if gone[at] is .Some(.ToComments) && relations.all()[at].target is .Part(name) && count_comments(from, b, name) is .Some(count) && count > 0 { leave(b, mut w, slide, "", .Comments { count }) } }
+}
+
+/// How many comments a part has. Nobody needs it here, so one that can't be read counts as one.
+priv fn count_comments(from: Deck, b: Budget, part: opc.PartName) -> Option<u64> {
+    let t: Option<PartXml> = try xml_of(from, b, part)
+    let .Some(t) = t else { return .Some(1) }
+    let count: u64 = 0
+    let all = t.inside(t.root())
+    while all.next() is .Some(e) { if as_text(t.name(e)) == "cm" { count += 1 } }
+    .Some(count)
+}
+
+/// Gives a slide that comes again another ID than the first one has, as `Deck.copy_slide` does.
+priv fn number_again(d: Deck, mut x: Work, part: u32, slide: u64) {
+    let k = x.t.known
+    let .Some(list) = x.t.follow(x.t.root(), k.p, ["cSld", "extLst"]) else { return }
+    for e in x.t.inside(list).listed() { if x.t.is(e, k.p14, "creationId") { x.cuts.set_attribute(x.t, e, "val", "${std.hash.xxh64("$part $slide", d.made) % 0xfffffffe + 1}") } }
+}
+
+priv fn number_layouts(mut w: Taking, mut x: Work) {
+    let .Some(list) = x.t.child(x.t.root(), x.t.known.p, "sldLayoutIdLst") else { return }
+    for e in x.t.children(list).listed() { if x.t.is(e, x.t.known.p, "sldLayoutId") { x.cuts.set_attribute(x.t, e, "id", "${next_page_id(mut w.page_ids)}") } }
+}
+
+// ---- Zooms
+
+/// A zoom on a slide that comes gets the new number. Of every other one, the old form stays, which is a picture. Gives the places that go.
+priv fn bring_zooms(from: Deck, b: Budget, mut w: Taking, mut x: Work, slide: Option<u64>) -> Vec<(u64, u64)> fails { FileRefusal, ChangeRefusal } {
+    let k = x.t.known
+    let hidden: Vec<(u64, u64)> = []
+    let end: u64 = 0
+    let shape = ""
+    for e in x.t.inside(x.t.root()).listed() {
+        let at = x.t.place(e).0
+        if at < end { continue }
+        let name = as_text(x.t.name(e))
+        if name == "cNvPr" { shape = plain(x.t, e, "name") ?? "" }
+        if name != "sldZmObj" && name != "sectionZmObj" && name != "summaryZmObj" { continue }
+        if name == "sldZmObj" && number(plain(x.t, e, "sldId")) is .Some(n) && w.coming.get_cloned(n) is .Some(first) {
+            let to = first.to_u64()
+            if slide is .Some(i) && w.first[w.asked[i].to_u64()] == first { to = i }
+            let new = w.numbers[to]
+            x.cuts.set_attribute(x.t, e, "sldId", "$new")
+            if slide is .Some(i) { w.zooms.push((i, new)) }
+            continue
+        }
+        let both = form_around(x.t, k, e)
+        let old: Option<opc.Element> = if both is .Some(both) { x.t.child(both, k.mc, "Fallback") } else { .None }
+        settle(from, b)?
+        let .Some(old) = old else { fail refuse_change(.UsedElsewhere, .None, shape, "\"${opc.short(shape)}\" on ${opc.short(name_of(from, x.slide.part).text())} of the other deck is a zoom without an older form, so nothing would be left of it here. Take the slide that it shows along, or remove the zoom in PowerPoint.") }
+        let both = both ?? old
+        let ((start, stop), (open, close)) = (x.t.place(both), x.t.place_inside(old))
+        // What the tags around it declare goes onto each shape in it.
+        for shape in x.t.children(old).listed() {
+            let names = x.t.excerpt(shape, "", x.t.parent(both), []).names
+            if names.is_empty() { continue }
+            let new = new_draft()
+            new.put(b, names)
+            let behind = behind_name(x.t, shape)
+            x.cuts.replace(x.t, behind, behind, new)
+        }
+        x.cuts.cut(x.t, start, open)
+        x.cuts.cut(x.t, close, stop)
+        hidden.push((start, open))
+        hidden.push((close, stop))
+        end = stop
+        leave(b, mut w, slide, b.repeated(shape), .Zoom)
+    }
+    hidden
+}
+
+/// The element with two forms that a zoom is the new one of.
+priv fn form_around(t: PartXml, k: Known, e: opc.Element) -> Option<opc.Element> {
+    let at = t.parent(e)?
+    loop {
+        if t.is(at, k.mc, "AlternateContent") { return .Some(at) }
+        at = t.parent(at)?
+    }
+}
+
+// ---- Letters
+
+/// Gives the texts that take something from the presentation what it says differently here. A master that comes says it for the places that
+/// follow it, and a place that no master or layout stands behind says it itself.
+priv fn keep_looks(d: Deck, from: Deck, b: Budget, here: Budget, mut w: Taking, mut x: Work, c: Copy, slide: Option<u64>) fails { FileRefusal } {
+    let k = x.t.known
+    let by = if w.growth is .Some(g) { g.0.letters } else { 1.0 }
+    for e in x.t.inside(x.t.root()).listed() {
+        if !x.t.is(e, k.p, "sp") { continue }
+        let .Some(body) = x.t.child(e, k.p, "txBody") else { continue }
+        let mark = place_mark(x.t, k, e)
+        if mark is .Some(mark) && has_behind(d, from, b, here, mut w, c, slide, mark_of(x.t, mark))? { continue }
+        // Others can follow a place on a master or a layout on any level.
+        keep_look(b, mut x, body, w.looks, style_says(x.t, k, e), by, mark.is_some() && !(c.kind is .Slide))
+    }
+    if !(c.kind is .Master) { return }
+    // Titles and words never ask the presentation. What a style of the master doesn't say is 18 points for both, which has to grow too. A
+    // master without the styles has larger letters that PowerPoint keeps to itself, so they stay as they are.
+    let (Option.Some(styles), true) = (x.t.child(x.t.root(), k.p, "txStyles"), by != 1.0) else { return }
+    let unsaid = [LevelSays { lines: Says { values: [("defTabSz", grown("914400", by))], inside: [] }, letters: Says { values: [("sz", grown_letters("sz", "1800", by))], inside: [] } } for _ in 0..LEVEL_COUNT]
+    for name in ["titleStyle", "bodyStyle"] {
+        let .Some(list) = x.t.child(styles, k.p, name) else { continue }
+        let none = new_draft()
+        let _ = fill_levels(b, mut x, .Some(list), unsaid, Vec.filled<bool>(LEVEL_COUNT, true), StyleSays {}, mut none)
+    }
+}
+
+/// The number of a place that has none on the layout. Its look comes from the master.
+priv const NO_NUMBER: u64 = 4294967295
+
+/// Whether a place takes its letters from a master. All do but the lines at the foot, for which a master has no style: one on a slide needs its
+/// number on the layout, and one on a layout its kind on the master. A place without any text counts too: behind one, PowerPoint shows its own
+/// letters and never what the presentation says.
+priv fn has_behind(d: Deck, from: Deck, b: Budget, here: Budget, mut w: Taking, c: Copy, slide: Option<u64>, mark: Mark) -> bool fails { FileRefusal } {
+    if !(mark.kind is .Date | .Footer | .SlideNumber) { return true }
+    if c.kind is .Master { return false }
+    let chosen: Option<Chosen> = if slide is .Some(i) { w.layouts[i] } else { .Some(.Coming(c.part)) }
+    let .Some(chosen) = chosen else { return false }
+    let known: Option<KnownLayout> = match chosen {
+        .Here(part) => if d.parts[part.to_u64()].role is .Layout(at) { .Some(d.layouts[at.to_u64()].clone()) } else { .None },
+        .Coming(part) => if from.parts[part.to_u64()].role is .Layout(at) { .Some(from.layouts[at.to_u64()].clone()) } else { .None },
+    }
+    let .Some(known) = known else { return false }
+    if slide.is_some() && mark.number != NO_NUMBER {
+        if !b.walk(1 + known.marks.len()) { return false }
+        for m in known.marks { if m.number == mark.number { return true } }
+        return false
+    }
+    let (is_here, master) = if chosen is .Here(_) { (true, known.master) } else if w.formatting is .UseDestination { (true, w.masters[0]) } else { (false, known.master) }
+    if master == NOWHERE { return false }
+    if !w.feet.contains((is_here, master)) {
+        let t = if is_here { xml_of(d, here, name_of(d, master))? } else { xml_of(from, b, name_of(from, master))? }
+        let feet: Vec<PlaceKind> = []
+        let all = t.inside(t.root())
+        while all.next() is .Some(e) { if t.is(e, t.known.p, "ph") { let kind = kind_of_place(t, e); if kind is .Date | .Footer | .SlideNumber { feet.push(kind) } } }
+        w.feet.insert((is_here, master), feet)
+    }
+    (w.feet.get_cloned((is_here, master)) ?? []).contains(mark.kind)
+}
+
+/// The sizes that the letters in the cells of a part have to say now. With the new look they come from the master here, and with the old one
+/// only what its own master doesn't say is lacking, because the master grows too.
+priv fn cells_for(d: Deck, from: Deck, b: Budget, here: Budget, mut w: Taking, c: Copy, relations: opc.Relations) -> Vec<Option<str>> fails { FileRefusal } {
+    let none = Vec.filled<Option<str>>(LEVEL_COUNT, .None)
+    if c.kind is .Chart | .Data | .Drawing || !part_says(from, b, c.part, b"tbl")? { return none }
+    let by = if w.growth is .Some(g) { g.0.letters } else { 1.0 }
+    let is_new = w.formatting is .UseDestination
+    let master: u32 = NOWHERE
+    if !is_new {
+        if c.kind is .Master { master = c.part } else {
+            let layout: Option<u32> = if c.kind is .Slide { part_for(from, relations, "slideLayout") } else { .Some(c.part) }
+            if layout is .Some(layout) { master = part_for(from, relations_of(from, name_of(from, layout))?, "slideMaster") ?? NOWHERE }
+        }
+    }
+    if w.cells.lookup(master) is .Some(known) { return known.clone() }
+    let out: Vec<Option<str>> = []
+    if is_new {
+        for size in table_sizes(xml_of(d, here, name_of(d, w.masters[0]))?, d.known) { out.push(.Some(grown_points(size ?? "1800", by, 100.0, MOST_LETTERS))) }
+        settle(d, here)?
+    } else {
+        let sizes = if master == NOWHERE { none } else { table_sizes(xml_of(from, b, name_of(from, master))?, from.known) }
+        for size in sizes { out.push(if size.is_some() { .None } else { .Some(grown_points("1800", by, 100.0, MOST_LETTERS)) }) }
+    }
+    w.cells.insert(master, out.clone())
+    out
+}
+
+// ---- The styles of tables
+
+/// The styles that both decks know, and those that come. They are read when the first table names one.
+priv struct TableStyles {
+    is_read: bool
+    /// The styles of the other deck by their IDs in capitals, and how those of this one look.
+    theirs: std.BTreeMap<str, TableStyle>
+    ours: std.BTreeMap<str, str>
+    /// The part with those of this deck, and whether it has a place for new ones.
+    part: Option<u32>
+    has_place: bool
+    new: Vec<str>
+    found: std.BTreeMap<str, StyleHere>
+}
+
+/// `xml` is nothing when the style leads to a part, because its relation belongs to the other deck. `means` is the same for each way to
+/// spell it, without the ID.
+priv struct TableStyle { id: str, name: str, xml: str, means: str }
+
+/// What a style of the other deck is here.
+@derive(Eq)
+priv enum StyleHere { Same, Renamed(str), Lost(str) }
+
+priv fn no_styles() -> TableStyles { TableStyles { is_read: false, theirs: std.BTreeMap.new<str, TableStyle>(), ours: std.BTreeMap.new<str, str>(), part: .None, has_place: true, new: [], found: std.BTreeMap.new<str, StyleHere>() } }
+
+/// A table names its style by an ID, and the styles are in a part of the whole deck. One that this deck lacks comes along. One with the same ID
+/// and another look keeps the look of this deck or gets an ID of its own, as the caller chose.
+priv fn bring_styles(d: Deck, from: Deck, b: Budget, here: Budget, mut w: Taking, mut x: Work, slide: Option<u64>) fails { FileRefusal } {
+    let k = x.t.known
+    let shape = ""
+    for e in x.t.inside(x.t.root()).listed() {
+        if as_text(x.t.name(e)) == "cNvPr" { shape = plain(x.t, e, "name") ?? "" }
+        if !x.t.is(e, k.a, "tableStyleId") { continue }
+        match style_here(d, from, b, here, mut w, std.text.ascii_upper_str(x.t.text(e).trim()))? {
+            .Same => {},
+            .Renamed(id) => { let (open, close) = x.t.place_inside(e); let new = new_draft(); new.put(b, id); x.cuts.replace(x.t, open, close, new) },
+            .Lost(name) => leave(b, mut w, slide, b.repeated(shape), .TableStyle { name: b.repeated(name) }),
+        }
+    }
+}
+
+priv fn style_here(d: Deck, from: Deck, there: Budget, here: Budget, mut w: Taking, id: str) -> StyleHere fails { FileRefusal } {
+    if w.styles.found.get_cloned(id) is .Some(known) { return known }
+    if !w.styles.is_read { read_styles(d, from, there, here, mut w.styles)? }
+    let out: StyleHere = .Same
+    // PowerPoint knows its own styles without the file, so one that no part has stays as it is.
+    if w.styles.theirs.get_cloned(id) is .Some(TableStyle { name, xml, means, .. }) {
+        let ours = w.styles.ours.get_cloned(id)
+        if ours is .Some(ours) {
+            if ours != means && w.formatting is .KeepSource {
+                let (a, b) = (std.hash.xxh64(means, 0), std.hash.xxh64(means, 1))
+                let new = uuid_xml(std.Uuid { hi: a & 0xffffffffffff0fff | 0x4000, lo: b >> 2 | 0x8000000000000000 })
+                let has_place = w.styles.has_place && xml.len() > 0
+                out = if !has_place { .Lost(name) } else { .Renamed(new.clone()) }
+                if has_place && !w.styles.ours.contains(new) { add_style(mut w.styles, new, with_id(xml, id, new), means) }
+            }
+        } else if w.styles.has_place && xml.len() > 0 { add_style(mut w.styles, id, xml, means) } else { out = .Lost(name) }
+    }
+    w.styles.found.insert(id.clone(), out.clone())
+    out
+}
+
+priv fn add_style(mut s: TableStyles, id: str, xml: str, means: str) { s.ours.insert(id.clone(), means.clone()); s.new.push(xml.clone()) }
+
+/// The same style with another ID, which stands in its first tag.
+priv fn with_id(xml: str, id: str, new: str) -> str {
+    let at = std.text.ascii_upper_str(xml).find(id) ?? xml.len()
+    if at == xml.len() { xml.clone() } else { "${xml[0..at]}$new${xml[at + id.len()..xml.len()]}" }
+}
+
+priv fn read_styles(d: Deck, from: Deck, there: Budget, here: Budget, mut s: TableStyles) fails { FileRefusal } {
+    s.is_read = true
+    if part_for(from, relations_of(from, from.main)?, "tableStyles") is .Some(part) {
+        for x in styles_in(xml_of(from, there, name_of(from, part))?) { s.theirs.insert(x.id.clone(), x.clone()) }
+        settle(from, there)?
+    }
+    let relations = relations_of(d, d.main)?
+    s.part = part_for(d, relations, "tableStyles")
+    // A deck that says where its styles are, and doesn't have them there, can't get any.
+    s.has_place = s.part.is_some() || relations.first("tableStyles").is_none()
+    if s.part is .Some(part) {
+        for x in styles_in(xml_of(d, here, name_of(d, part))?) { s.ours.insert(x.id.clone(), x.means.clone()) }
+        settle(d, here)?
+    }
+}
+
+priv fn styles_in(t: PartXml) -> Vec<TableStyle> {
+    let k = t.known
+    let out: Vec<TableStyle> = []
+    let (a, _) = drawing_names(t.is_strict)
+    let all = t.children(t.root())
+    while all.next() is .Some(e) {
+        if !t.is(e, k.a, "tblStyle") { continue }
+        let copy = new_draft()
+        if t.values_in(e, k.r).is_empty() { copy.paste(t, t.excerpt(e, "", .None, [("a", a.clone())])) }
+        let xml = copy.into_text()
+        out.push(TableStyle { id: std.text.ascii_upper_str((plain(t, e, "styleId") ?? "").trim()), name: plain(t, e, "styleName") ?? "", means: t.meaning_of(e, "styleId") ?? xml.clone(), xml })
+    }
+    out
+}
+
+/// Adds the styles that come to the part for them, or makes one.
+priv fn keep_styles(mut d: Deck, b: Budget, s: TableStyles, mut others: Waiting) fails { FileRefusal } {
+    if s.new.is_empty() { return }
+    if s.part is .Some(part) {
+        let w = work_on(d, b, SlideId { key: 0, part }, 0)?
+        let names = a_there(w.t.pen(w.t.root()))
+        let x = new_draft()
+        for xml in s.new { x.put(b, declared_in(xml, names)) }
+        w.cuts.append(w.t, w.t.root(), x)
+        wait(mut d, mut others, finish_work(d, b, w)?)?
+        return
+    }
+    let free = part_name("ppt/tableStyles.xml")?
+    let name = if d.change.contains(free) || d.missing.contains(free) { new_name(mut d, free.text())? } else { free }
+    let x = new_draft()
+    let pen = own_pen(d)
+    let names = drawing_names(d.is_strict).1
+    // This is the style that PowerPoint gives to a new table.
+    x.put(b, "$DECLARATION<${pen.a}tblStyleLst$names def=\"{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}\">")
+    for xml in s.new { x.put(b, xml) }
+    x.put(b, "</${pen.a}tblStyleLst>")
+    let part = add_named(mut d, name, "${TYPES}presentationml.tableStyles+xml", new_xml(d, b, name, x)?.take(), d.packing)?
+    settle(d, b)?
+    let _ = relate(mut d, find_part(d, d.main) ?? 0, "tableStyles", part)?
+}

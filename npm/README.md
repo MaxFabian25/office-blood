@@ -30,12 +30,13 @@ await writeFile("offer for Blåbær.pptx", file);
 
 ## PowerPoint
 
-| Task                                                           | Call           |
-| -------------------------------------------------------------- | -------------- |
-| See the slides with their texts, tables, charts and notes      | `readDeck`     |
-| Get the pictures                                               | `readPictures` |
-| Change words, pictures, charts, notes, shapes and whole slides | `changeDeck`   |
-| Start a deck without a template                                | `makeDeck`     |
+| Task                                                           | Call                           |
+| -------------------------------------------------------------- | ------------------------------ |
+| See the slides with their texts, tables, charts and notes      | `readDeck`                     |
+| Get the pictures                                               | `readPictures`                 |
+| Change words, pictures, charts, notes, shapes and whole slides | `changeDeck`                   |
+| Start a deck without a template                                | `makeDeck`                     |
+| Take slides from another deck                                  | `changeDeck` with `takeSlides` |
 
 `readDeck` gives every slide and shape an ID, and a change names what it is about by that ID. The IDs hold for this file, so read the new file again before the next call. A change can also name a slide by its number, a shape by its name, or something that an earlier change of the same call made:
 
@@ -112,6 +113,50 @@ await writeFile(
 - **A string is a text without a look of its own.** `setText` keeps the look of the old words, and `setParagraphs` takes bold words, bullets and links.
 - **A picture comes as its bytes,** under the name that the changes use. It can be a PNG, JPEG, GIF or SVG.
 - **A chart and the workbook inside it get the same numbers,** so somebody can go on with it in PowerPoint.
+
+### Slides from another deck
+
+A call gets other decks as `decks`, and `takeSlides` puts their slides behind the last one. `formatting` is `keepSource` or `useDestination`, which PowerPoint calls "Keep Source Formatting" and "Use Destination Theme".
+
+```ts
+import { readFile, writeFile } from "node:fs/promises";
+import { Effect } from "effect";
+import { Office } from "office-blood";
+import { layer } from "office-blood/node";
+
+const report = await readFile("report.pptx");
+const offer = await readFile("offer.pptx");
+const program = Effect.gen(function* () {
+  const office = yield* Office;
+  const { file, left } = yield* office.changeDeck(
+    report,
+    [
+      {
+        type: "takeSlides",
+        from: "offer",
+        slides: [{ number: 1 }],
+        formatting: "useDestination",
+        as: ["offer"],
+      },
+      { type: "moveSlide", slide: { named: "offer" }, to: 1 },
+    ],
+    { decks: { offer } },
+  );
+  for (const { slide, shape, what } of left)
+    yield* Effect.log(slide, shape, what);
+  return file;
+});
+
+await writeFile(
+  "report with offer.pptx",
+  await Effect.runPromise(Effect.provide(program, layer())),
+);
+```
+
+- **Without `slides`, all of them come.** A slide is named by its number or by the ID that `readDeck` gives for the other deck.
+- **`left` names what didn't come along:** comments, sections, custom shows, fonts inside the file, macros behind a click, and links to slides that stayed behind. It also names pictures that the other deck lacks already, and says when notes take the notes master of this deck. Notes, charts with their workbooks, pictures and videos come.
+- **An error can be about either deck.** The `change` says which call of `takeSlides` it was. When another deck can't be opened at all, the `message` has its name.
+- **All decks of a call count together** for the limit of one file, so with `base: "worker"` they have 16 MB in all.
 
 ## Excel
 

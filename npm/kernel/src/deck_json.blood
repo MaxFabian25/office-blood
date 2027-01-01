@@ -312,6 +312,33 @@ pub enum DeckChange {
     MoveSlide { slide: OrText<SlideRef>, to: u32 }
     AddSlide { slide: NewSlide, @std.Json(rename: "as") as_name: Option<str> = .None }
     StartSection { slide: OrText<SlideRef>, name: str, id: Option<str> = .None }
+    /// Slides of the other deck that `from` names in the `decks` of the call, or all of them. `as_names` has a name for each.
+    TakeSlides { from: str, slides: Option<Vec<OrText<SlideRef>>> = .None, formatting: Formatting, @std.Json(rename: "as") as_names: Option<Vec<str>> = .None }
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Formatting { KeepSource, UseDestination }
+
+/// What didn't come along with slides from another deck. `change` is the place of the change, counted from 0. Each slide has the number that it
+/// has in the other deck.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+pub struct LeftBehind { change: u64, @std.Json(omit_empty) slide: Option<u32>, shape: str, what: Left }
+
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase")
+@derive(std.Json)
+pub enum Left {
+    Link { @std.Json(omit_empty) to: Option<u32> }
+    Zoom
+    Comments { count: u64 }
+    Section { name: str }
+    CustomShow { name: str }
+    Action { action: str }
+    TableStyle { name: str }
+    Font { name: str }
+    NotesMaster
+    MissingPart { name: str }
 }
 
 @std.Json(rename_all: "camelCase", deny_unknown_fields)

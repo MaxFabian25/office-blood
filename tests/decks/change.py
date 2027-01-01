@@ -68,6 +68,20 @@ def check(change, old, new, r):
         assert len(got) == done["count"] and all(g.startswith("Filled & <") and g.endswith("\nSecond line") for g in got), got
         assert after[-1].slide_layout.name == done["note"][:-1]
         return
+    if change in ("take", "adopt"):
+        assert len(after) == len(before) + done["count"]
+        assert [texts(s) for s in after[: len(before)]] == [texts(s) for s in before], "the slides that were there"
+        taken = after[len(before) :]
+        try:
+            source = list(Presentation(done["shape"]).slides)[at : at + done["count"]]
+        except Exception:
+            return "unseen"
+        assert [texts(s) for s in taken] == [texts(s) for s in source], "words"
+        assert [notes(s) for s in taken] == [notes(s) for s in source], "notes"
+        assert [len(charts(s)) for s in taken] == [len(charts(s)) for s in source], "charts"
+        found = [name for s in after for name in charts(s)]
+        assert len(found) == len(set(found)) or [x for s in before for x in charts(s)] != list(dict.fromkeys(x for s in before for x in charts(s))), "a shared chart"
+        return
     if change == "mix":
         assert len(after) == done["count"]
         return

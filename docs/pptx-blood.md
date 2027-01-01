@@ -8,6 +8,7 @@
 | ----------------------------- | ---------------------------------------------------------------------------------------- |
 | A program with data           | One slide for each region, in the company's own layout                                   |
 | Somebody who owns a template  | Fill in words, a logo and a chart, and keep the master, animations and notes as they are |
+| Somebody who joins decks      | Take slides from several decks into one, in the old look or in the new one               |
 | A program that reads          | Every text, table, note and chart number of a deck that people have changed              |
 | A program that makes its deck | Write its own decks, and read them back after people have edited them                    |
 
@@ -21,8 +22,6 @@ These are left out on purpose:
 | `.ppt`, `.odp` and passwords                                    | Other formats. The refusal says which one it is.                                     |
 | Running macros                                                  | They are kept byte for byte                                                          |
 | Counts in `docProps/app.xml`, such as the number of slides      | They describe the file as its last program saw it, and a change here leaves them old |
-
-Taking slides from another deck comes after the first version. A slide from elsewhere brings its layout, master and theme along, so somebody has to choose between the old look and the new one.
 
 ## The split
 
@@ -51,14 +50,15 @@ A value that only its maker can build rules out a wrong one.
 
 A `Tree` of `opc` holds only places: where each tag and value of a part starts and ends. A change notes which bytes go and what comes instead, and `Cuts` cuts them in. The new XML is read once more before the deck takes it, so nothing that can't be read gets in. A change to the list of slides, a new shape and a new transition are also looked for in what came out, and a change that nobody would find again isn't made. `finish` packs the changed parts again and copies every other record as it is.
 
-| Change                       | Old parts that change                                                                             |
-| ---------------------------- | ------------------------------------------------------------------------------------------------- |
-| A text, also over split runs | The slide                                                                                         |
-| A picture                    | The slide and its relations, and the list of types when the kind is new                           |
-| A chart's numbers            | The chart and its workbook                                                                        |
-| Delete a slide               | The presentation, its relations and the list of types, and other slides only if they linked to it |
-| Copy a slide                 | The same three                                                                                    |
-| Add a slide from a layout    | The same three                                                                                    |
+| Change                        | Old parts that change                                                                                                     |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| A text, also over split runs  | The slide                                                                                                                 |
+| A picture                     | The slide and its relations, and the list of types when the kind is new                                                   |
+| A chart's numbers             | The chart and its workbook                                                                                                |
+| Delete a slide                | The presentation, its relations and the list of types, and other slides only if they linked to it                         |
+| Copy a slide                  | The same three                                                                                                            |
+| Add a slide from a layout     | The same three                                                                                                            |
+| Take slides from another deck | The same three, and when they are needed the list of table styles, or the first master and its relations for a new layout |
 
 **A slide's own parts** are those that nothing reaches from the start of the file without passing through that slide. Deleting removes them, and copying copies them. Notes and charts are copied even when another slide shows them too, because a change to one slide would show on both.
 
@@ -86,16 +86,39 @@ A `Tree` of `opc` holds only places: where each tag and value of a part starts a
 - **What goes is decided at the end,** when it is known whether anything still leads to it. A part that nothing led to in the old file stays.
 - **An address keeps its end,** such as `#Sheet2!A1`, when relations are copied.
 
+## Slides from another deck
+
+`take.blood` finds out which parts come and adds them. `bring.blood` writes the XML of one part as it has to be here, `letters.blood` keeps the look of letters, and `resize.blood` changes sizes. The presentation changes last, so a refusal takes away new parts only.
+
+| Question                                                | Answer                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Which look?                                             | The caller says it each time, because neither is right for most. The names are those of PowerPoint's menu.                                                                                                                                                                                                                                                                                                                   |
+| Which layouts come with the old look?                   | All of the master's, as in PowerPoint, so that somebody can go on with any of them                                                                                                                                                                                                                                                                                                                                           |
+| Which layout does a slide get with the new look?        | One of the first master with the same name, or else of the same kind, when it has each place that the slide fills. Otherwise its own comes and gets that master. The order of the slides changes nothing in that.                                                                                                                                                                                                            |
+| When is a picture the same?                             | When its bytes are. The checksums in the archive find the candidates without unpacking them.                                                                                                                                                                                                                                                                                                                                 |
+| What about a picture that the other deck lacks?         | The relation still leads to nothing. No new part gets the name that it leads to, because it would show something that nobody put there.                                                                                                                                                                                                                                                                                      |
+| What does a text lose with its presentation?            | What `p:defaultTextStyle` says. Only the differences between the two decks go into the text, for the levels that it uses. In the cells of a table, only the size counts, and it comes from the master. Titles and words in their places never ask the presentation: what the styles of the master don't say has PowerPoint's own 18 points, which the master that comes along says itself when the slides change their size. |
+| Where does a footer get its letters?                    | From the place with its number on the layout, and then from the one of its kind on the master. Number 4294967295 goes to the master at once. A master has no text style for footers, dates and slide numbers, so what no place behind one says comes from the presentation, as for a text box. The master that comes along says it then, or else the place itself. PowerPoint showed this for each kind with each number.    |
+| When does a master come again?                          | When the one here lacks one of its layouts, or when a layout leads to a slide. Its link has to lead to a slide of this call.                                                                                                                                                                                                                                                                                                 |
+| Which notes master do notes get?                        | The one of this deck. Without one, the one of the other deck comes. A deck can have only one.                                                                                                                                                                                                                                                                                                                                |
+| Which names do new parts get?                           | None for which another program left a list of relations behind, because the new part would take its place.                                                                                                                                                                                                                                                                                                                   |
+| When do two decks say the same about letters or tables? | When the elements mean the same. Prefixes, the order of attributes and their quotation marks don't count.                                                                                                                                                                                                                                                                                                                    |
+| Which numbers do new masters and layouts get?           | Those above all that are taken. PowerPoint gives the next free ones to masters without a number when it opens the file, so these count as taken too. Otherwise it offers to repair the deck.                                                                                                                                                                                                                                 |
+| What does the taking deck allow?                        | Each new slide is read once with its limits, together with the layout behind it, before the call ends. The call pays for that reading too                                                                                                                                                                                                                                                                                    |
+| Two forms of the standard?                              | Refused. Every namespace has another name in the strict form, and nobody asked for a translation.                                                                                                                                                                                                                                                                                                                            |
+| Fonts inside the other deck?                            | Named. Their licence often allows them only in the deck that has them.                                                                                                                                                                                                                                                                                                                                                       |
+
 ## From TypeScript
 
 `npm/kernel` joins both packages into one WebAssembly module, `office.wasm`, and `npm/src` is the Effect service around it.
 
 - **A call is JSON, and files are bytes beside it.** One call carries a list of changes, because a deck can't stay open between two calls. The kernel makes all of them or gives no file back.
 - **Every call gets a new instance of the module.** The memory of an instance never shrinks, and one that has trapped can't be used again. A new one takes about 6 ms.
+- **Other decks come as files behind the pictures.** `takeSlides` names one of them, and the kernel opens each once for the whole call and lists its slides once.
 - **IDs cross as texts.** The key of an ID says which file it belongs to, so `Deck.shape_id` refuses one from another file.
 - **What the types of Blood rule out, the kernel refuses in words,** such as a negative width or a cell `7B`. It is a `RequestRefusal`.
 - **The sentences are those of the two packages.** `NAMES` in `call.blood` puts the TypeScript name in place of a Blood one, and a test finds a name that is missing there.
-- **The module is built for size with `--opt s`,** 2.95 MB or 1.10 MB with gzip. `-O3` was a quarter larger and no faster beyond the noise on a sheet with 838,000 cells, and `--opt z` took about half as long again.
+- **The module is built for size with `--opt s`,** 3.21 MB or 1.17 MB with gzip. `-O3` was a quarter larger and no faster beyond the noise on a sheet with 838,000 cells, and `--opt z` took about half as long again.
 - **A Worker takes files up to 16 MB** instead of 20 as in Blood, because JavaScript holds the old file and the new one beside the module.
 
 ## Files from strangers
@@ -167,3 +190,4 @@ All steps are written and tested. On 30 December 2026, PowerPoint for Mac 16.118
 | 5. Charts               | New numbers, also more or fewer rows, and new columns, bars, lines and pies  |
 | 6. Strangers            | Damaged and hostile decks end in an answer or a refusal, within the limits   |
 | 7. npm                  | The same from Bun, Node, a browser and a Worker, with typed errors           |
+| 8. Two decks            | Slides from another deck, in their old look or in the new one                |

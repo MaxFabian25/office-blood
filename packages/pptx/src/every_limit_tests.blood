@@ -36,7 +36,7 @@ fn any_call(mut d: Deck, mut dice: Dice, picture: MediaId, is_made: bool) -> str
             1 => { let _ = d.fill(.None, "a", "b ${"\n".repeat(n % 7)}")? },
             2 => d.set_notes(slide, Text.plain(words))?,
             3 => d.set_transition(slide, if n % 3 == 0 { .None } else { .Some(.Morph) })?,
-            4 | 12 => { let _ = d.copy_slide(slide)? },
+            4 => { let _ = d.copy_slide(slide)? },
             5 => d.move_slide(slide, (b % slides.len()).to_u32())?,
             6 => d.delete_slide(slide)?,
             7 => if d.layouts().len() > 0 {
@@ -45,7 +45,8 @@ fn any_call(mut d: Deck, mut dice: Dice, picture: MediaId, is_made: bool) -> str
             },
             8 => { let _ = d.add_shape(slide, new)? },
             9 => { let shapes = d.read(slide)?.shapes; if shapes.len() > 0 { d.remove_shape(shapes[b % shapes.len()].id)? } },
-            _ => d.start_section(slide, "part $n")?,
+            10 => d.start_section(slide, "part $n")?,
+            _ => { let from = open_made(full_made()); let _ = d.take_slides(from, if n % 2 == 0 { from.slides() } else { [from.slides()[0]] }, if a % 2 == 0 { .KeepSource } else { .UseDestination })? },
         }
         ""
     } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }

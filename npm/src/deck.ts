@@ -448,6 +448,16 @@ export type NewSlide = typeof NewSlide.Type;
 /** How a later change of the same call names what this one makes, as `{ named: "…" }`. */
 const as = may(Words);
 
+/**
+ * A slide of another deck, by its ID or its number there. Nothing that the call named is in that deck.
+ */
+export const SourceSlideRef = Union([Words, Struct({ number: Finite })]);
+export type SourceSlideRef = typeof SourceSlideRef.Type;
+
+/** What PowerPoint calls "Keep Source Formatting" and "Use Destination Theme". */
+export const Formatting = Literals(["keepSource", "useDestination"]);
+export type Formatting = typeof Formatting.Type;
+
 /** One change of a deck. Each sees the ones before it. */
 export const DeckChange = Union([
   /** New words with the look of the old ones. */
@@ -492,6 +502,17 @@ export const DeckChange = Union([
     slide: SlideRef,
     name: Words,
     id: may(Words),
+  }),
+  /**
+   * Puts slides of another deck behind the last one. `from` is its name in the `decks` of the call. Without `slides`, all of them come,
+   * and otherwise those in the list in its order. `as` has a name for each.
+   */
+  Struct({
+    type: type("takeSlides"),
+    from: Words,
+    slides: may(List(SourceSlideRef)),
+    formatting: Formatting,
+    as: may(List(Words)),
   }),
 ]);
 export type DeckChange = typeof DeckChange.Type;
@@ -540,11 +561,48 @@ export const DeckLook = Struct({
 });
 export type DeckLook = typeof DeckLook.Type;
 
+/** What can stay behind when slides come from another deck. A number is that of a slide in the other deck. */
+export const LeftThing = Union([
+  /** A link to a slide that didn't come. `to` isn't there when the other deck lacks that slide too. */
+  Struct({ type: type("link"), to: may(Finite) }),
+  /** A zoom on a slide that didn't come, or on a section. Its picture stays. */
+  Struct({ type: type("zoom") }),
+  Struct({ type: type("comments"), count: Finite }),
+  /** The section that the slide was in. */
+  Struct({ type: type("section"), name: Words }),
+  /** A custom show that the slide was part of. */
+  Struct({ type: type("customShow"), name: Words }),
+  /** A click that starts a macro or a custom show, as the file writes it. */
+  Struct({ type: type("action"), action: Words }),
+  Struct({ type: type("tableStyle"), name: Words }),
+  /** A font that the other deck has in its file. */
+  Struct({ type: type("font"), name: Words }),
+  /** The look of the page for notes, because the deck has one already. */
+  Struct({ type: type("notesMaster") }),
+  /** A picture or another part that the other deck lacks already. */
+  Struct({ type: type("missingPart"), name: Words }),
+]);
+export type LeftThing = typeof LeftThing.Type;
+
+/** Something that `takeSlides` couldn't bring along. */
+export const LeftBehind = Struct({
+  /** The place of that change in the list of the call, counted from 0. */
+  change: Finite,
+  /** The number of the slide in the other deck. It isn't there for what belongs to a layout or to the whole deck. */
+  slide: may(Finite),
+  /** The name of the shape that had it, or `""`. */
+  shape: Words,
+  what: LeftThing,
+});
+export type LeftBehind = typeof LeftBehind.Type;
+
 export const ChangedDeck = Struct({
   file: Schema.instanceOf(Uint8Array<ArrayBuffer>),
   /** The parts that aren't as they were, such as `ppt/slides/slide1.xml`. */
   changedParts: List(Words),
   /** How many words each `fill` replaced, in their order. */
   filled: List(Finite),
+  /** What didn't come along with slides from other decks. */
+  left: List(LeftBehind),
 });
 export type ChangedDeck = typeof ChangedDeck.Type;

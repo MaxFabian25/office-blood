@@ -132,6 +132,22 @@ class Deck {
       ),
     );
   }
+  /** The numbers of the masters and of their layouts, and `""` for one that has none. */
+  pages() {
+    const masters = this.relations(this.main)
+      .filter(({ kind }) => kind === "slideMaster")
+      .map(({ to }) => to);
+    return [this.main, ...new Set(masters)].flatMap((name) => {
+      const xml = this.text(name);
+      return prefixes(xml, PRESENTATION).flatMap((p) =>
+        [
+          ...xml.matchAll(
+            new RegExp(`<${p}sld(?:Master|Layout)Id\\s[^>]*>`, "g"),
+          ),
+        ].map(([tag]) => attribute(tag, "id")),
+      );
+    });
+  }
 }
 
 const twice = (all: ReadonlyArray<string>) =>
@@ -175,6 +191,8 @@ function faults(deck: Deck, parts: ReadonlySet<string>): ReadonlyArray<string> {
   if (members.length > 0)
     for (const x of numbers)
       if (!members.includes(x)) out.push(`slide ${x} is in no section`);
+  for (const x of twice(deck.pages().filter(Boolean)))
+    out.push(`two masters or layouts have the number ${x}`);
   const own = slides.flatMap(({ part }) => deck.relations(part));
   for (const kind of ["notesSlide", "chart"])
     for (const x of twice(own.filter((r) => r.kind === kind).map((r) => r.to)))
@@ -202,6 +220,23 @@ function faults(deck: Deck, parts: ReadonlySet<string>): ReadonlyArray<string> {
   return out;
 }
 
+/**
+ * PowerPoint gives a master or a layout without a number the next free one when it opens the deck. It calls the deck damaged when a new one
+ * has that number, and no other judge notices.
+ */
+function taken(a: Deck, b: Deck): ReadonlyArray<string> {
+  const old = a.pages();
+  const numbers = old.filter(Boolean).map(Number);
+  const highest = numbers.reduce((x, y) => Math.max(x, y), 2147483647);
+  const last = highest + old.length - numbers.length;
+  const known = new Set(numbers);
+  return b
+    .pages()
+    .filter((x) => x !== "" && !known.has(Number(x)))
+    .filter((x) => Number(x) > highest && Number(x) <= last)
+    .map((x) => `PowerPoint gives the number ${x} to another layout`);
+}
+
 export interface Verdict {
   /** The parts of the old file that are different. */
   readonly changed: ReadonlyArray<string>;
@@ -210,11 +245,15 @@ export interface Verdict {
   readonly faults: ReadonlyArray<string>;
 }
 
-/** Compares a deck with what came out of a change. `said` are the parts that the package calls changed. */
+/**
+ * Compares a deck with what came out of a change. `said` are the parts that the package calls changed. When slides came from another deck,
+ * that is `from`, and what was wrong there doesn't count either. Its parts can have other numbers in their names now.
+ */
 export function judge(
   before: Buffer,
   after: Buffer,
   said: ReadonlyArray<string>,
+  from?: Buffer,
 ): Verdict {
   const [a, b] = [new Deck(before), new Deck(after)];
   const changed = [...a.parts]
@@ -239,6 +278,13 @@ export function judge(
   const missing = (fault: string) =>
     / leads to (.*), which isn't there$/.exec(fault)?.[1] ?? fault;
   const known = new Set([...old, ...old.map(missing)]);
+  const alike = (fault: string) => missing(fault).replace(/\d+/g, "#");
+  const other = from === undefined ? undefined : new Deck(from);
+  const there = new Set(
+    other === undefined
+      ? []
+      : faults(other, new Set(other.parts.keys())).map(alike),
+  );
   return {
     changed,
     gone,
@@ -251,8 +297,12 @@ export function judge(
         .filter((name) => !really.has(name))
         .map((name) => `${name} is said to be changed, and isn't`),
       ...faults(b, looked).filter(
-        (fault) => !known.has(fault) && !known.has(missing(fault)),
+        (fault) =>
+          !known.has(fault) &&
+          !known.has(missing(fault)) &&
+          !there.has(alike(fault)),
       ),
+      ...taken(a, b),
     ],
   };
 }

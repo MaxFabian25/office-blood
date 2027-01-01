@@ -37,9 +37,27 @@ fn new_desk(move deck: pptx_blood.Deck) -> Desk {
     Desk { deck, slides: std.BTreeMap.new<str, pptx_blood.SlideId>(), shapes: std.BTreeMap.new<str, pptx_blood.ShapeId>(), pictures: std.BTreeMap.new<str, pptx_blood.MediaId>() }
 }
 
+/// What a program wants to know about its changes: how many words each `fill` filled in, and what didn't come along from another deck.
+struct Told { filled: Vec<u64> = [], left: Vec<LeftBehind> = [] }
+
+/// Opens the other decks of a call, and says in a refusal which of them it is about.
+fn open_sources(names: Vec<str>, move files: Vec<Vec<u8>>, limits: Limits) -> std.BTreeMap<str, Source> fails { pptx_blood.FileRefusal } {
+    let out = std.BTreeMap.new<str, Source>()
+    let i: u64 = 0
+    for file in move files {
+        let deck = try { pptx_blood.Deck.open(file, deck_limits(limits))? } catch { pptx_blood.FileRefusal { code, part, at, message } => fail pptx_blood.FileRefusal { code, part, at, message: "The deck \"${opc.short(names[i])}\" can't be read. $message" } }
+        let slides = deck.slides()
+        let numbers = std.BTreeMap.new<str, u32>()
+        for k in 0..slides.len() { numbers.insert(slides[k].text(), k.to_u32() + 1) }
+        out.insert(names[i].clone(), Source { deck, slides, numbers })
+        i += 1
+    }
+    out
+}
+
 /// Makes all changes of a call, or none, because the caller gets no file when one is refused. `at` is the place of the change in hand, and
-/// `.None` before the first and behind the last one. `filled` gets, for each `fill`, how many words it filled in.
-fn change_deck(move deck: pptx_blood.Deck, names: Vec<str>, pictures: Vec<Vec<u8>>, changes: Vec<DeckChange>, kind: pptx_blood.FinishKind, mut at: Option<u64>, mut filled: Vec<u64>) -> pptx_blood.Saved fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal, Wrong } {
+/// `.None` before the first and behind the last one.
+fn change_deck(move deck: pptx_blood.Deck, names: Vec<str>, pictures: Vec<Vec<u8>>, sources: std.BTreeMap<str, Source>, changes: Vec<DeckChange>, kind: pptx_blood.FinishKind, mut at: Option<u64>, mut told: Told) -> pptx_blood.Saved fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal, Wrong } {
     let d = new_desk(move deck)
     for i in 0..names.len() {
         let id = d.deck.add_picture(pictures[i])?
@@ -47,7 +65,7 @@ fn change_deck(move deck: pptx_blood.Deck, names: Vec<str>, pictures: Vec<Vec<u8
     }
     for i in 0..changes.len() {
         at = .Some(i)
-        change_one(mut d, changes[i], mut filled)?
+        change_one(mut d, sources, i, changes[i], mut told)?
     }
     at = .None
     let Desk { deck, .. } = move d
@@ -60,14 +78,27 @@ fn name_slide(mut d: Desk, name: Option<str>, id: pptx_blood.SlideId) fails { Wr
     d.slides.insert(name.clone(), id)
 }
 
-fn change_one(mut d: Desk, change: DeckChange, mut filled: Vec<u64>) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal, Wrong } {
+fn take_slides(mut d: Desk, sources: std.BTreeMap<str, Source>, place: u64, from: str, slides: Option<Vec<OrText<SlideRef>>>, formatting: Formatting, names: Option<Vec<str>>, mut told: Told) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal, Wrong } {
+    let .Some(source) = sources.get_view(from) else { fail wrong("The call has no deck \"${opc.short(from)}\" that slides can come from.") }
+    let asked = source.slides.clone()
+    if slides is .Some(slides) { asked = []; for r in slides { asked.push(slide_of(source, from, r)?) } }
+    if names is .Some(names) && names.len() != asked.len() { fail wrong("\"as\" has ${names.len()} names for ${asked.len()} slides, and each slide needs one.") }
+    let taken = d.deck.take_slides(source.deck, asked, match formatting { .KeepSource => .KeepSource, .UseDestination => .UseDestination })?
+    if names is .Some(names) { for i in 0..names.len() { name_slide(mut d, .Some(names[i].clone()), taken.slides[i])? } }
+    if taken.left.is_empty() { return }
+    let numbers = std.BTreeMap.new<str, u32>()
+    for i in 0..asked.len() { if source.numbers.get_cloned(asked[i].text()) is .Some(number) { numbers.insert(taken.slides[i].text(), number) } }
+    for l in taken.left { told.left.push(LeftBehind { change: place, slide: if l.slide is .Some(slide) { numbers.get_cloned(slide.text()) } else { .None }, shape: l.shape.clone(), what: left_out(source, l.what) }) }
+}
+
+fn change_one(mut d: Desk, sources: std.BTreeMap<str, Source>, place: u64, change: DeckChange, mut told: Told) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal, Wrong } {
     match change {
         .SetText { shape, text } => { let id = shape_in(d, shape)?; d.deck.set_text(id, text)? },
         .SetCell { table, row, column, text } => { let id = shape_in(d, table)?; d.deck.set_cell(id, row, column, text)? },
         .Fill { slide, word, text } => {
             let id: Option<pptx_blood.SlideId> = if slide is .Some(slide) { .Some(slide_in(d, slide)?) } else { .None }
             let count = d.deck.fill(id, word, text)?
-            filled.push(count)
+            told.filled.push(count)
         },
         .SetParagraphs { shape, text } => { let id = shape_in(d, shape)?; let words = text_in(.Some(d), text)?; d.deck.set_paragraphs(id, words)? },
         .SetPicture { shape, picture } => { let id = shape_in(d, shape)?; let media = picture_in(d, picture)?; d.deck.set_picture(id, media)? },
@@ -93,6 +124,7 @@ fn change_one(mut d: Desk, change: DeckChange, mut filled: Vec<u64>) fails { ppt
         },
         .AddSlide { slide, as_name } => { let new = new_slide_in(d, slide)?; let made = d.deck.add_slide(new)?; name_slide(mut d, as_name, made)? },
         .StartSection { slide, name, id } => { let at = slide_in(d, slide)?; let own = uuid_in(id)?; d.deck.start_section(at, name, own)? },
+        .TakeSlides { from, slides, formatting, as_names } => take_slides(mut d, sources, place, from, slides, formatting, as_names, mut told)?,
     }
 }
 

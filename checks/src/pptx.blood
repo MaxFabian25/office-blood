@@ -121,6 +121,25 @@ fn change(op: str, move file: Vec<u8>, mut c: Change) -> Vec<u8> fails { pptx_bl
     done.file.clone()
 }
 
+/// Takes up to five slides of another deck, with the one that leads to the most parts among them. `c.note` names what stayed behind.
+fn take(op: str, move file: Vec<u8>, donor: Vec<u8>, mut c: Change) -> Vec<u8> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let heaviest = match try heaviest_slide(donor.clone()) { .Ok(at) => at, .Err(_) => 0 }
+    let opened: Option<pptx_blood.Deck> = try pptx_blood.Deck.open(donor.clone(), pptx_blood.Limits {})
+    let .Some(from) = opened else { return [] }
+    let all = from.slides()
+    if all.is_empty() { return [] }
+    let d = pptx_blood.Deck.open(move file, pptx_blood.Limits {})?
+    let start = if heaviest > 2 { heaviest - 2 } else { 0 }
+    let taken = d.take_slides(from, [all[i] for i in start..std.num.min(all.len(), start + 5)], if op == "take" { .KeepSource } else { .UseDestination })?
+    c.slide = start
+    c.count = taken.slides.len()
+    c.note = "$op${std.text.join([" ${x.what} at ${x.shape};" for x in taken.left], "")}"
+    for s in taken.slides { let _ = d.read(s)? }
+    let done = d.finish(.AsItWas)?
+    c.changed = done.changed_parts.clone()
+    done.file.clone()
+}
+
 /// Other numbers for a chart: a new name and new values, or one more row and column, or one less. `c.note` has each refusal, and `c.count` says how
 /// many charts got them.
 fn renumber(mut d: pptx_blood.Deck, op: str, shape: pptx_blood.Shape, mut c: Change) {
@@ -393,12 +412,15 @@ pub fn run(args: Vec<str>) -> u8 needs { checks.main.Processor, std.sys.Fs, std.
         let refused = ""
         let out: Vec<u8> = []
         let done = Change {}
+        let other = if i > 2 { args[i - 1] } else { args[args.len() - 1] }
+        let donor: Vec<u8> = if op == "take" || op == "adopt" { done.shape = other.clone(); std.sys.Fs.read(other)? } else { [] }
         match op {
             "read" => try { let deck = read(move file)?; out = std.bytes.of_str(std.json.encode<Deck>(deck)) } catch {
                 pptx_blood.FileRefusal { code, message, .. } => refused = "${code.name()}: $message",
                 pptx_blood.ChangeRefusal { code, message, .. } => refused = "${code.name()}: $message",
             },
-            _ => try { out = change(op, move file, mut done)? } catch {
+            // Each deck takes slides from the one before it in the list, and the first one from the last.
+            _ => try { out = if op == "take" || op == "adopt" { take(op, move file, donor, mut done)? } else { change(op, move file, mut done)? } } catch {
                 pptx_blood.FileRefusal { code, message, .. } => refused = "${code.name()}: $message",
                 pptx_blood.ChangeRefusal { code, message, .. } => refused = "${code.name()}: $message",
             },

@@ -100,6 +100,8 @@ fn try_change(mut d: Deck, kind: u64, slide: SlideId, picture: MediaId) -> str {
             8 => for s in some_shapes(picture) { let _ = d.add_shape(slide, s)? },
             9 => for i in 0..2u64 { let shapes = d.read(slide)?.shapes; if i < shapes.len() { d.remove_shape(shapes[i].id)? } },
             10 => d.start_section(slide, "part")?,
+            12 => { let from = open_made(full_made()); let _ = d.take_slides(from, from.slides(), if picture.part % 2 == 0 { .KeepSource } else { .UseDestination })? },
+            13 => { let other = open_made(full_made()); let _ = other.take_slides(d, d.slides(), .KeepSource)?; d.take_slides(other, [other.slides()[0]], .UseDestination)? },
             _ => for layout in d.layouts() { for place in layout.places { let _ = d.add_shape(slide, NewShape { place: .Some(place.id), ..shape("p", .Text(Text.plain("p"))) })? } },
         }
         ""
@@ -126,7 +128,7 @@ fn change_damaged(state: u64) fails { opc.Refused, FileRefusal, ChangeRefusal } 
         for _ in 0..4 {
             let slides = d.slides()
             if slides.is_empty() { break }
-            let message = try_change(mut d, dice.roll(12), slides[dice.roll(slides.len())], picture)
+            let message = try_change(mut d, dice.roll(14), slides[dice.roll(slides.len())], picture)
             if message.len() == 0 { taken += 1 } else { refused += 1; assert message.ends_with(".") }
         }
         let now = shown_in(d)

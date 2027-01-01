@@ -90,13 +90,9 @@ pub fn changed(move file: Vec<u8>) -> Vec<u8> fails { opc.Refused } {
     c.finish()?
 }
 
-/// A new deck with a chart, picture, notes, section, copy and updated chart numbers.
-pub fn new_deck() -> Vec<u8> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
-    let (.Some(w), .Some(h), .Some(title_area), .Some(body_area), .Some(chart_area), .Some(pic_area)) = (
-        pptx_blood.Length.points(960.0), pptx_blood.Length.points(540.0),
-        box_at(36.0, 24.0, 888.0, 48.0), box_at(36.0, 96.0, 400.0, 200.0),
-        box_at(460.0, 96.0, 440.0, 320.0), box_at(36.0, 320.0, 48.0, 48.0),
-    ) else { return [] }
+/// What a new deck with slides of this many points looks like.
+pub fn look_of(width: f64, height: f64) -> Option<pptx_blood.DeckLook> {
+    let (.Some(w), .Some(h), .Some(title_area), .Some(body_area)) = (pptx_blood.Length.points(width), pptx_blood.Length.points(height), box_at(36.0, 24.0, 888.0, 48.0), box_at(36.0, 96.0, 400.0, 200.0)) else { return .None }
     let layout = pptx_blood.NewLayout {
         name: "Report",
         places: [
@@ -104,14 +100,19 @@ pub fn new_deck() -> Vec<u8> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRe
             pptx_blood.NewPlace { kind: .Body, area: body_area },
         ],
     }
-    let look = pptx_blood.DeckLook {
+    .Some(pptx_blood.DeckLook {
         name: "Checks", width: w, height: h, title_font: "Georgia", body_font: "Arial", layouts: [layout],
         colors: pptx_blood.ThemeColors {
             text1: rgb(24, 40, 51), background1: rgb(255, 255, 255), text2: rgb(51, 67, 78), background2: rgb(225, 235, 235), link: rgb(36, 84, 154), followed_link: rgb(115, 63, 135),
             accents: pptx_blood.Accents { one: rgb(15, 113, 109), two: rgb(218, 130, 65), three: rgb(51, 107, 146), four: rgb(125, 72, 125), five: rgb(116, 132, 39), six: rgb(162, 63, 69) },
         },
         about: pptx_blood.About { title: "Checks & <more>", creator: "office-blood", program: "office-blood", time: std.time.Timestamp { ns: 1798113600000000000 } },
-    }
+    })
+}
+
+/// A new deck with a chart, picture, notes, section, copy and updated chart numbers.
+pub fn new_deck() -> Vec<u8> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let (.Some(look), .Some(chart_area), .Some(pic_area)) = (look_of(960.0, 540.0), box_at(460.0, 96.0, 440.0, 320.0), box_at(36.0, 320.0, 48.0, 48.0)) else { return [] }
     let d = pptx_blood.Deck.blank(look)?
     let l = d.layouts()[0].clone()
     let data = pptx_blood.ChartData.of(

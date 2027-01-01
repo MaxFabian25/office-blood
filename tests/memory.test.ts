@@ -144,6 +144,30 @@ test("a deck of 20 MB with charts fits into 128 MB", async () => {
     ...base,
     { name: "ppt/media/big.png", data: picture.subarray(FILE - NPM_FILE) },
   ]);
+  const half = writeZip([
+    ...base,
+    { name: "ppt/media/big.png", data: picture.subarray(FILE - NPM_FILE / 2) },
+  ]);
+  // A slide leads to this one, so it comes along.
+  const ENDS: Readonly<Record<string, string>> = {
+    "ppt/slides/_rels/slide1.xml.rels":
+      '<Relationship Id="rIdBig" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/big.png"/></Relationships>',
+    "[Content_Types].xml":
+      '<Override PartName="/ppt/media/big.png" ContentType="image/png"/></Types>',
+  };
+  const other = writeZip([
+    ...base.map(({ name, data }) => {
+      const end = ENDS[name];
+      return {
+        name,
+        data:
+          end === undefined
+            ? data
+            : data.toString().replace(/<\/(Relationships|Types)>$/, end),
+      };
+    }),
+    { name: "ppt/media/big.png", data: picture.subarray(0, half.length) },
+  ]);
   const file = path.join(root, "largest.pptx");
   fs.writeFileSync(file, whole);
   const module = new WebAssembly.Module(fs.readFileSync(WASM));
@@ -169,6 +193,16 @@ test("a deck of 20 MB with charts fits into 128 MB", async () => {
       office.changeDeck(smaller, [
         { type: "setNotes", slide: { number: 1 }, text: "New" },
       ]),
+    ),
+    await changeInWorker(
+      half,
+      (office) =>
+        office.changeDeck(
+          half,
+          [{ type: "takeSlides", from: "other", formatting: "keepSource" }],
+          { decks: { other } },
+        ),
+      [other],
     ),
   ];
   if (process.env["SHOW"] !== undefined) console.log("deck", found);

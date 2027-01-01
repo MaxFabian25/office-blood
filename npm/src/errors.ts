@@ -20,6 +20,7 @@ export type DeckFileCode = typeof DeckFileCode.Type;
 /** Why a change can't be made to a deck that is fine. */
 export const DeckChangeCode = Schema.Literals([
   "OTHER_DECK",
+  "OTHER_FORM",
   "GONE",
   "NOT_TEXT",
   "NOT_A_PICTURE",

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { publicFiles } from "../scripts/files.ts";
 import { meaning, parse, respelled, xmlOf } from "./decks/prefixes.ts";
-import { answerOf } from "./decks/sweep.ts";
+import { answerOf, TAKES } from "./decks/sweep.ts";
 import { dice } from "./dice.ts";
 import { plainName, readZip } from "./zip.ts";
 
@@ -21,7 +21,7 @@ const BROKEN =
 const DECKS = publicFiles("deck").filter((file) => !BROKEN.test(file));
 const SEED = Number(process.env["SEED"] ?? 1);
 const CHANGES =
-  "text twice fill cell picture notes next delete copy move add shapes remove section".split(
+  "text twice fill cell picture notes next delete copy move add shapes remove section take adopt".split(
     " ",
   );
 
@@ -50,6 +50,10 @@ function changed(change: string, folder: string, files: ReadonlyArray<string>) {
     );
   return rows;
 }
+
+/** What the package refuses as it is can't be read here either. */
+const canOpen = ({ refused }: { readonly refused: string }) =>
+  !/^(NOT_A_DECK|DAMAGED_ZIP|ENCRYPTED)/.test(refused);
 
 /** New numbers and IDs come from the bytes of the deck, and those differ. */
 const plain = (xml: string) =>
@@ -92,19 +96,19 @@ function differences(one: string, other: string, before: string) {
 
 for (const [group, change] of CHANGES.entries())
   test(`${change}, and then every kind of change, mean the same with other prefixes`, () => {
-    const files = DECKS.filter((_, i) => i % CHANGES.length === group);
+    const folder = path.join(root, change);
+    const listed = DECKS.filter((_, i) => i % CHANGES.length === group);
+    // Slides come from the deck before, so that has to be the same one in both lists.
+    const files = changed("same", folder, listed).flatMap((row, i) =>
+      canOpen(row) ? [listed[i] ?? ""] : [],
+    );
     const faults: Array<string> = [];
     let compared = 0;
     const copies = new Map<string, string>();
     for (const kind of [change, "mix"]) {
       const folder = path.join(root, `${change}-${kind}`);
       const rows = changed(kind, path.join(folder, "one"), files);
-      // What the package refuses as it is can't be read here either.
-      const taken = rows.flatMap((row, i) =>
-        /^(NOT_A_DECK|DAMAGED_ZIP|ENCRYPTED)/.test(row.refused)
-          ? []
-          : [{ row, i, file: files[i] ?? "" }],
-      );
+      const taken = rows.map((row, i) => ({ row, i, file: files[i] ?? "" }));
       for (const { file, i } of taken) {
         if (copies.has(file)) continue;
         const copy = path.join(root, `${change}-${String(i)}.pptx`);
@@ -129,10 +133,11 @@ for (const [group, change] of CHANGES.entries())
         }
         if (row.refused !== "" || row.change.note === "") continue;
         compared++;
-        if (!Bun.deepEquals(row.change, other.change))
-          say(
-            `${JSON.stringify(row.change)} and ${JSON.stringify(other.change)}`,
-          );
+        const made = TAKES.includes(kind)
+          ? { ...row.change, shape: copies.get(row.change.shape) }
+          : row.change;
+        if (!Bun.deepEquals(made, other.change))
+          say(`${JSON.stringify(made)} and ${JSON.stringify(other.change)}`);
         for (const difference of differences(
           path.join(folder, "one", `${String(i)}.pptx`),
           path.join(folder, "other", `${String(n)}.pptx`),

@@ -300,10 +300,10 @@ priv fn matching(b: Budget, known: KnownLayout, mark: Mark) -> Option<PlaceId> {
 /// ```
 pub fn Deck.layouts(d: Deck) -> Vec<Layout> { [l.layout.clone() for l in d.layouts] }
 
-priv fn read_layout(d: Deck, b: Budget, id: LayoutId) -> KnownLayout fails { FileRefusal } {
+priv fn read_layout(d: Deck, b: Budget, id: LayoutId, master: u32) -> KnownLayout fails { FileRefusal } {
     let k = d.known
     let t = xml_of(d, b, name_of(d, id.part))?
-    let out = KnownLayout { layout: Layout { id, name: "", places: [] }, marks: [] }
+    let out = KnownLayout { layout: Layout { id, name: "", places: [] }, marks: [], kind: plain(t, t.root(), "type") ?? "", master }
     let .Some(slide) = t.child(t.root(), k.p, "cSld") else { return out }
     out.layout.name = plain(t, slide, "name") ?? ""
     let .Some(tree) = t.child(slide, k.p, "spTree") else { return out }

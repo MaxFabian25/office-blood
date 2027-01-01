@@ -52,6 +52,55 @@ test "every change of a deck goes through its JSON" {
     assert !text.contains("\"number\":3")
 }
 
+/// Three slides, the first with a link to the third, and the second with one to the first.
+fn linked_file() -> Vec<u8> {
+    let link = "{'type':'addShape','slide':{'number':FROM},'shape':{'name':'Way','description':'A way','area':{'x':1,'y':1,'width':9,'height':9},'holds':{'type':'text','text':{'paragraphs':[{'pieces':[{'type':'run','text':'go','look':{'link':{'type':'slide','slide':{'number':TO}}}}]}]}}}}"
+    let slide = "{'type':'addSlide','slide':{'layout':{'name':'Report'},'fills':[{'place':{'kind':'title'},'text':'WORD'}]}}"
+    made(deck_with("${slide.replace("WORD", "one")},${slide.replace("WORD", "two")},${slide.replace("WORD", "three")},${link.replace("FROM", "1").replace("TO", "3")},${link.replace("FROM", "2").replace("TO", "1")}"), [])
+}
+
+test "slides come from the decks of a call, by their numbers and their IDs" {
+    let other = linked_file()
+    let ids = said("{\"type\":\"readDeck\"}", [other.clone()]).split("\"id\":\"slide-")
+    let third = "slide-${ids[3][0..(ids[3].find("\"") ?? 0)]}"
+    for look in ["keepSource", "useDestination"] {
+        let take = "{'type':'takeSlides','from':'other','slides':[{'number':2},'$third'],'formatting':'$look','as':['middle','end']}"
+        let all = "{'type':'takeSlides','from':'same','formatting':'$look'}"
+        let call = "{'type':'changeDeck','pictures':['mark'],'decks':['same','other'],'changes':[{'type':'fill','word':'{{who}}','text':'zero'},$take,$all,{'type':'setNotes','slide':{'named':'end'},'text':'said'}]}"
+        let Reply { text: about, bytes: file } = ask(call, [deck_file(), std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), other.clone(), other.clone()])
+        // The link of the second slide is the only one whose slide stays behind.
+        assert about.contains("\"filled\":[1],\"left\":[{\"change\":1,\"slide\":2,\"shape\":\"Way\",\"what\":{\"type\":\"link\",\"to\":1}}]")
+        let text = said("{\"type\":\"readDeck\"}", [file])
+        let at: u64 = 0
+        for word in ["Hello zero", "\"two\"", "\"three\"", "said", "\"one\"", "\"two\"", "\"three\""] { at = (text.find_from(word, at) ?? fail_at(text, word)) + 1 }
+    }
+}
+
+fn fail_at(text: str, word: str) -> u64 { assert text == word; 0 }
+
+test "what can't come from another deck is refused with its reason" {
+    for (change, wants) in [
+        ("{'type':'takeSlides','from':'none','formatting':'keepSource'}", "The call has no deck \\\"none\\\" that slides can come from."),
+        ("{'type':'takeSlides','from':'other','slides':[{'number':4}],'formatting':'keepSource'}", "has no slide 4. It has 3"),
+        ("{'type':'takeSlides','from':'other','slides':[{'number':0}],'formatting':'keepSource'}", "has no slide 0. It has 3"),
+        ("{'type':'takeSlides','from':'other','slides':[{'named':'first'}],'formatting':'keepSource'}", "is named by its ID or as"),
+        ("{'type':'takeSlides','from':'other','slides':[{'named':'first','number':1}],'formatting':'keepSource'}", "and no \\\"named\\\""),
+        ("{'type':'takeSlides','from':'other','slides':['slide-1-2'],'formatting':'keepSource'}", "\"code\":\"OTHER_DECK\""),
+        ("{'type':'takeSlides','from':'other','formatting':'keepSource','as':['a']}", "1 names for 3 slides"),
+        ("{'type':'takeSlides','from':'other','formatting':'keepSource','as':['a','b','a']}", "Two changes make a slide"),
+    ] {
+        let Reply { text, bytes } = ask("{'type':'changeDeck','decks':['other'],'changes':[{'type':'fill','word':'a','text':'b'},$change]}", [deck_file(), linked_file()])
+        if !text.contains(wants) { assert text == wants }
+        assert text.contains("\"change\":1}") && bytes.is_empty()
+    }
+    // Nobody could tell which of the decks it is without its name.
+    let text = said("{'type':'changeDeck','decks':['other','book'],'changes':[]}", [deck_file(), linked_file(), book_file()])
+    assert text.contains("\"code\":\"NOT_A_DECK\"") && text.contains("The deck \\\"book\\\" can't be read. ")
+    let counts: Vec<Vec<Vec<u8>>> = [[deck_file()], [deck_file(), linked_file(), linked_file()]]
+    for files in counts { assert said("{'type':'changeDeck','decks':['other'],'changes':[]}", files.clone()).contains("files, and it needs 2.") }
+    assert said(deck_with("").replace("\"type\":\"makeDeck\"", "\"type\":\"makeDeck\",\"decks\":[\"a\"]"), []).contains("0 files for 0 pictures and 1 decks")
+}
+
 test "a refused change says which one it is, and nothing comes back" {
     for (call, wants) in [
         (deck_with("$SLIDE,{\"type\":\"setText\",\"shape\":\"shape-1-2-3\",\"text\":\"\"}"), "\"_tag\":\"DeckChangeRefusal\",\"code\":\"OTHER_DECK\""),
@@ -225,6 +274,8 @@ test "a file that is too large is refused by its size, before it comes" {
         ("'base':'worker'", "{'type':'readWorkbook'}", [18446744073709551615], "WorkbookFileRefusal"), ("'base':'worker'", read.clone(), [16777216], ""),
         ("'package':{'wholeBytes':10}", change.clone(), [900, 11], "This picture has 11 bytes"), ("'package':{'wholeBytes':10}", change.clone(), [900, 10, 10], ""),
         ("'package':{'fileBytes':10}", change.clone(), [10, 5, 6], "The pictures of this call have more than 10 bytes"), ("'package':{'fileBytes':10}", make.clone(), [5, 6], "The pictures of this call"),
+        // Every deck of a call is there at once.
+        ("'package':{'fileBytes':10}", "{'type':'changeDeck','changes':[],'pictures':['a'],'decks':['b','c']}", [4, 9, 4, 3], "The decks of this call have more than 10 bytes"), ("'package':{'fileBytes':10}", deck_with("").replace("\"type\":\"makeDeck\"", "\"type\":\"makeDeck\",\"decks\":[\"a\",\"b\"]"), [5, 6], "The decks of this call"),
         ("'package':{'fileBytes':10,'wholeBytes':4}", make.clone(), [5], "This picture has 5 bytes"), ("'package':{'fileBytes':18446744073709551615,'wholeBytes':18446744073709551615}", make.clone(), [18446744073709551615, 1], ""),
     ]
     for (limits, call, sizes, wants) in cases {

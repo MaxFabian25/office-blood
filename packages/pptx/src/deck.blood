@@ -54,6 +54,12 @@ pub struct Deck {
     priv program: Option<str>
     /// The last new name of each kind.
     priv last_names: std.BTreeMap<str, opc.PartName>
+    /// The names of parts that something leads to and the deck lacks. A new part gets none of them, because it would then show there.
+    /// `read_ways` fills them in.
+    priv missing: std.BTreeMap<opc.PartName, bool>
+    priv knows_missing: bool
+    /// What came from other decks, by where it was and how it came. So the next call uses a master again that the last one brought.
+    priv taken: std.BTreeMap<Origin, u32>
     /// The relations that the call in hand has added so far, each with its part. They go again when it is refused.
     priv fresh: Vec<(u32, str)>
     /// Parts as a change would leave them, while `check_readable` tries whether they can still be read. Empty at any other time.
@@ -77,8 +83,16 @@ priv enum Shown { Slide(u32), Section(u64, u64) }
 /// `Layout` has its place in `Deck.layouts`. `Used` and `Shared` are notes and charts, on one slide and on more.
 @derive(Copy, Eq) priv enum Role { Slide, Layout(u32), Used, Shared, Other }
 
-/// A layout, and how a slide names each of its places.
-priv struct KnownLayout { layout: Layout, marks: Vec<Mark> }
+/// A layout, and how a slide names each of its places. `kind` is the kind that the file gives it, such as `titleOnly`, and `master` the part
+/// of the master that lists it, or `NOWHERE`. `came` says that it came with a slide of another deck and got a master of this one.
+priv struct KnownLayout { layout: Layout, marks: Vec<Mark>, kind: str, master: u32, came: bool = false }
+
+/// Stands for a part that isn't there.
+priv const NOWHERE: u32 = 0xffffffff
+
+/// A part of another deck: its key and its place there. One can come as it was, or as a layout under the master of this deck.
+@derive(Copy, Eq, Ord)
+priv struct Origin { key: u64, part: u32, way: u8 }
 
 /// A slide in the list of the presentation: its number and the ID of its relation there.
 priv struct Entry { part: u32, number: u32, relation: str }
@@ -146,7 +160,7 @@ priv fn new_deck(move change: opc.Change, main: opc.PartName, parts: Vec<Part>, 
     let ways = Vec.filled<Option<Vec<u32>>>(parts.len(), .None)
     Deck {
         change, limits: limits.clone(), spaces, known, main: main.clone(), parts: parts.clone(), by_name, slides: [], layouts: [], open: Map.new<u32, Vec<u8>>(), open_bytes: 0, ways, has_loose: false, zooms: [], shows_as: Map.new<u32, u32>(), knows_zooms: false, media: [],
-        sizes: Map.new<u32, (f64, f64)>(), gone: Map.new<u32, Set<u32>>(), packing: .Deflated, program: .None, last_names: std.BTreeMap.new<str, opc.PartName>(), fresh: [], trial: Map.new<u32, Vec<u8>>(), opening: Spent { steps: 0, bytes: 0 }, made: key, is_strict, is_signed,
+        sizes: Map.new<u32, (f64, f64)>(), gone: Map.new<u32, Set<u32>>(), packing: .Deflated, program: .None, last_names: std.BTreeMap.new<str, opc.PartName>(), missing: std.BTreeMap.new<opc.PartName, bool>(), knows_missing: false, taken: std.BTreeMap.new<Origin, u32>(), fresh: [], trial: Map.new<u32, Vec<u8>>(), opening: Spent { steps: 0, bytes: 0 }, made: key, is_strict, is_signed,
     }
 }
 
@@ -223,7 +237,7 @@ priv fn list_what_it_shows(mut d: Deck, b: Budget, slide: opc.PartName, mut agai
         let .Part(name) = r.target else { continue }
         let .Some(part) = find_part(d, name) else { continue }
         if !seen.insert(part) { continue }
-        if r.is("slideLayout") { add_layout(mut d, b, part)?; continue }
+        if r.is("slideLayout") { add_layout(mut d, b, part, NOWHERE)?; continue }
         let size = size_of_part(d, name)?
         all += size
         if !(d.parts[part.to_u64()].role is .Other) { again += size }
@@ -233,19 +247,25 @@ priv fn list_what_it_shows(mut d: Deck, b: Budget, slide: opc.PartName, mut agai
 }
 
 priv fn list_layouts_of(mut d: Deck, b: Budget, master: opc.PartName) fails { FileRefusal } {
-    let k = d.known
-    let t = xml_of(d, b, master)?
     let relations = relations_of(d, master)?
-    let .Some(list) = t.child(t.root(), k.p, "sldLayoutIdLst") else { return }
-    let entries = t.children(list)
-    while entries.next() is .Some(e) {
-        if relations.by_id(t.attribute(e, k.r, "id") ?? "") is .Some(r) && r.target is .Part(name) && find_part(d, name) is .Some(part) { add_layout(mut d, b, part)? }
+    let own = find_part(d, master) ?? NOWHERE
+    for id in layouts_in(xml_of(d, b, master)?, d.known) {
+        if relations.by_id(id) is .Some(r) && r.target is .Part(name) && find_part(d, name) is .Some(part) { add_layout(mut d, b, part, own)? }
     }
 }
 
-priv fn add_layout(mut d: Deck, b: Budget, part: u32) fails { FileRefusal } {
+/// The relations of the layouts that a master lists.
+priv fn layouts_in(t: PartXml, k: Known) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = t.child(t.root(), k.p, "sldLayoutIdLst") else { return out }
+    let entries = t.children(list)
+    while entries.next() is .Some(e) { out.push(t.attribute(e, k.r, "id") ?? "") }
+    out
+}
+
+priv fn add_layout(mut d: Deck, b: Budget, part: u32, master: u32) fails { FileRefusal } {
     if !(d.parts[part.to_u64()].role is .Other) { return }
-    let new = read_layout(d, b, LayoutId { key: d.parts[part.to_u64()].key, part })?
+    let new = read_layout(d, b, LayoutId { key: d.parts[part.to_u64()].key, part }, master)?
     // A place takes about 128 bytes, and its name comes on top.
     let size = new.layout.name.len()
     for place in new.layout.places { size += 128 + place.name.len() }

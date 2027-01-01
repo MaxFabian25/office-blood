@@ -403,7 +403,7 @@ pub fn Change.contains(c: Change, part: PartName) -> bool {
 /// ```
 pub fn Change.free_name(c: Change, like: PartName) -> PartName fails { Refused } {
     check_kept(like)?
-    if is_free(c, like) { return like.clone() }
+    if is_unused(c, like) { return like.clone() }
     let all: [u8] = like.text
     let extension = like.extension()
     let end = if extension.len() > 0 { all.len - extension.len() - 1 } else { all.len }
@@ -414,12 +414,15 @@ pub fn Change.free_name(c: Change, like: PartName) -> PartName fails { Refused }
     loop {
         n += 1
         let name = PartName.parse("${like.text[0..start]}$n${like.text[end..all.len]}") ?? fail refuse(.TooLarge, like.text, 0, "The name ${short(like.text)} is too long for another one like it.")
-        if is_free(c, name) { return name }
+        if is_unused(c, name) { return name }
     }
 }
 
 /// Whether a new part can have a name. An entry that is no part can be taken for one with that name.
 priv fn is_free(c: Change, name: PartName) -> bool { !c.contains(name) && !is_look_alike(c.package.directory, name) }
+
+/// The same for a name that nobody asked for. A new part would take the place of relations that another program left for a part of that name.
+priv fn is_unused(c: Change, name: PartName) -> bool { is_free(c, name) && !has_old_list(c, name) }
 
 /// The type of a part, with the changes so far. `.None` when it has none, or when there is no such part.
 ///
@@ -477,6 +480,20 @@ pub fn Change.bytes(c: Change, part: PartName) -> Vec<u8> fails { Refused } {
     }
     if !c.contains(part) { fail no_part(part.text) }
     c.package.bytes(part)?
+}
+
+/// The checksum of a part, with the changes so far, as the archive has it. Nothing is unpacked, so for an old part nobody has compared it
+/// with the bytes yet. Two parts with other checksums are different, and two with the same one may still be.
+///
+/// ```blood
+/// fn may_be_same(change: opc.Change, a: opc.PartName, b: opc.PartName) -> bool fails { opc.Refused } {
+///     change.size(a)? == change.size(b)? && change.checksum(a)? == change.checksum(b)?
+/// }
+/// ```
+pub fn Change.checksum(c: Change, part: PartName) -> u32 fails { Refused } {
+    if find_added(c, part) is .Some(i) && c.added[i].packed is .Some(packed) { return packed.crc }
+    if !c.contains(part) { fail no_part(part.text) }
+    c.package.directory.records[need_record(c.package, part)?].crc
 }
 
 /// The XML of a part in UTF-8, with the changes so far, as `Package.xml` gives it.
@@ -888,6 +905,35 @@ pub fn Change.relate_outside(mut c: Change, from: PartName, kind: str, address: 
 /// ```
 pub fn Change.copy_relations(mut c: Change, from: PartName, to: PartName, moved: std.BTreeMap<PartName, PartName>, left_out: Vec<str>) fails { Refused } {
     let (list, is_asked) = relations_now(c, from)?
+    put_relations(mut c, from, list, is_asked, to, moved, left_out)?
+}
+
+/// Gives `to` the relations that `from` has in another file, with the same IDs, so that its XML can come over as it is.
+///
+/// `moved` says what each target is called here: a part that is there by the end, or for a part that the other file lacks, a name that
+/// stays without one. A relation to a part that `moved` doesn't name is left out, and so are those with an ID in `left_out`. What leads out
+/// of the file stays as it is.
+///
+/// ```blood
+/// /// A slide of another deck with one of its pictures.
+/// fn bring(mut change: opc.Change, other: opc.Change, slide: opc.PartName, picture: opc.PartName) fails { opc.Refused } {
+///     change.add_packed(slide, other.content_type(slide) ?? "", other.packed(slide)?)?
+///     change.add_packed(picture, other.content_type(picture) ?? "", other.packed(picture)?)?
+///     let moved = std.BTreeMap.new<opc.PartName, opc.PartName>()
+///     moved.insert(picture.clone(), picture.clone())
+///     change.take_relations(other, slide, slide, moved, [])?
+/// }
+/// ```
+pub fn Change.take_relations(mut c: Change, other: Change, from: PartName, to: PartName, moved: std.BTreeMap<PartName, PartName>, left_out: Vec<str>) fails { Refused } {
+    let (all, _) = relations_now(other, from)?
+    let list: Vec<Relation> = []
+    for r in move all { if !(r.target is .Part(name) && !moved.contains(name)) { list.push(move r) } }
+    let is_asked = Vec.filled<bool>(list.len(), false)
+    put_relations(mut c, from, list, is_asked, to, moved, left_out)?
+}
+
+/// The second half of both: writes the relations that `from` has for `to`.
+priv fn put_relations(mut c: Change, from: PartName, move list: Vec<Relation>, is_asked: Vec<bool>, to: PartName, moved: std.BTreeMap<PartName, PartName>, left_out: Vec<str>) fails { Refused } {
     let all = new_relations(from.text, list)
     let is_skipped = Vec.filled<bool>(all.list.len(), false)
     for id in left_out { if all.place(id) is .Some(k) { is_skipped[k] = true } }
@@ -989,7 +1035,7 @@ priv fn copied_relation(r: Relation, is_asked: bool, to: PartName, moved: std.BT
         else {
             let other = moved.get_cloned(name)
             made.address = "${relative_address(to.text, (other ?? name).text)}${r.written[end..r.written.len()]}"
-            if other is .Some(now) { made.target = .Part(now.clone()) }
+            if other is .Some(now) { made.target = if made.target is .Missing(_) { .Missing(now.clone()) } else { .Part(now.clone()) } }
         }
     }
     made
@@ -1579,4 +1625,87 @@ priv fn write_entry(mut out: Vec<u8>, name: [u8], a: Added, place: u64) fails { 
     out.push_u32_le(0x81a40000)
     out.push_u32_le(place.to_u32())
     out.push_bytes(name)
+}
+
+// ---- Back to an earlier moment
+
+/// What a change was at one moment, for `Change.go_back`.
+pub struct Mark {
+    priv added: u64
+    priv lists: u64
+    priv fates: Vec<Fate>
+    /// The lists of relations that may grow, each with its place.
+    priv kept: Vec<(u64, ListChange)>
+    /// What each list takes.
+    priv sizes: Vec<(ListSize, Used)>
+    priv rewritten: Map<u64, Used>
+    priv copied_bytes: u64
+    priv used: Used
+    priv types_touched: bool
+    priv types_size: u64
+    priv types_prefix: u64
+    priv types_stored: bool
+    priv types_name_len: u64
+    priv types_used: Used
+    priv has_rels_default: bool
+    priv is_behind: bool
+}
+
+/// Notes what the change is now. Until `Change.go_back`, a caller may add parts, give those new bytes, and add relations from them and from
+/// the parts in `sources`. Nothing else may change.
+///
+/// ```blood
+/// /// Adds both parts, or none of them.
+/// fn add_two(mut change: opc.Change, a: opc.PartName, b: opc.PartName, xml: str) fails { opc.Refused } {
+///     let before = change.mark([])
+///     change.add(a, "application/xml", xml, .Deflated)?
+///     try { change.add(b, "application/xml", xml, .Deflated)? } catch { refused => { change.go_back(before); fail refused } }
+/// }
+/// ```
+pub fn Change.mark(c: Change, sources: Vec<PartName>) -> Mark {
+    let kept: Vec<(u64, ListChange)> = []
+    for source in sources { if c.list_places.get_cloned(source) is .Some(i) { kept.push((i, c.lists[i].clone())) } }
+    // A part that was added and went again leaves its list here, and another one with its name would go on with that.
+    for i in 0..c.lists.len() { if c.lists[i].source != PartName.root() && !c.contains(c.lists[i].source) { kept.push((i, c.lists[i].clone())) } }
+    Mark {
+        added: c.added.len(), lists: c.lists.len(), fates: c.fates.clone(), kept, sizes: [(list.now, list.used) for list in c.lists], rewritten: c.rewritten.clone(), copied_bytes: c.copied_bytes, used: c.used,
+        types_touched: c.types_touched, types_size: c.types_size, types_prefix: c.types_prefix, types_stored: c.types_stored, types_name_len: c.types_name_len, types_used: c.types_used,
+        has_rels_default: c.has_rels_default, is_behind: c.is_behind,
+    }
+}
+
+/// Makes the change what it was when `mark` was noted, down to the names and the IDs that come next. So the file gets the same bytes as if
+/// nothing had been tried since.
+///
+/// ```blood
+/// fn untouched(mut change: opc.Change, part: opc.PartName) -> bool {
+///     let before = change.mark([])
+///     let _ = try change.add(part, "application/xml", b"<a/>", .Deflated)
+///     change.go_back(before)
+///     !change.contains(part)
+/// }
+/// ```
+pub fn Change.go_back(mut c: Change, move mark: Mark) {
+    for i in mark.added..c.added.len() {
+        let name = c.added[i].name.clone()
+        let _ = c.reserved.remove(name)
+        let _ = c.places.remove(name)
+    }
+    c.added.truncate(mark.added)
+    for i in mark.lists..c.lists.len() { let source = c.lists[i].source.clone(); let _ = c.list_places.remove(source) }
+    c.lists.truncate(mark.lists)
+    for x in mark.kept { c.lists[x.0] = x.1.clone() }
+    for i in 0..mark.sizes.len() { c.lists[i].now = mark.sizes[i].0; c.lists[i].used = mark.sizes[i].1 }
+    c.fates = mark.fates.clone()
+    c.rewritten = mark.rewritten.clone()
+    c.copied_bytes = mark.copied_bytes
+    c.used = mark.used
+    c.types_touched = mark.types_touched
+    c.types_size = mark.types_size
+    c.types_prefix = mark.types_prefix
+    c.types_stored = mark.types_stored
+    c.types_name_len = mark.types_name_len
+    c.types_used = mark.types_used
+    c.has_rels_default = mark.has_rels_default
+    c.is_behind = mark.is_behind
 }

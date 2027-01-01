@@ -1,0 +1,342 @@
+/// How letters look that say nothing about it, and what a text gets so that it goes on looking so in another deck.
+///
+/// Letters in a text box take what they don't say from the paragraph, from the list of levels in their shape, and then from
+/// `p:defaultTextStyle` of the presentation. That list stays behind when a slide leaves its deck, so what the other deck says differently
+/// goes into the list of the shape.
+namespace pptx_blood
+
+/// What an element says about a paragraph or about letters: its attributes, and the elements in it with their places in the order of the
+/// standard. Two elements with one place stand for the same thing, such as two kinds of colour.
+priv struct Says { values: Vec<(str, str)>, inside: Vec<Said> }
+
+/// `xml` uses the prefix `a`, or declares what it uses itself. `means` is the same for each way to spell it, and only what comes from a file
+/// has one.
+priv struct Said { rank: u64, xml: str, means: str = "" }
+
+/// One of the nine levels of a list: what it says about paragraphs, and about the letters in them.
+priv struct LevelSays { lines: Says, letters: Says }
+
+priv fn nothing_said() -> Says { Says { values: [], inside: [] } }
+
+priv fn Says.is_empty(s: Says) -> bool { s.values.is_empty() && s.inside.is_empty() }
+
+priv fn Says.value(s: Says, name: str) -> Option<str> { for x in s.values { if x.0 == name { return .Some(x.1.clone()) } }; .None }
+
+priv fn Says.at(s: Says, rank: u64) -> Option<Said> { for x in s.inside { if x.rank == rank { return .Some(x.clone()) } }; .None }
+
+priv fn Says.has(s: Says, rank: u64) -> bool { for x in s.inside { if x.rank == rank { return true } }; false }
+
+priv fn mean_the_same(a: Option<Said>, b: Option<Said>) -> bool { if a is .Some(a) && b is .Some(b) { a.means == b.means } else { a.is_none() && b.is_none() } }
+
+/// Each attribute that counts, with what PowerPoint takes where nobody says anything.
+priv const LINE_VALUES: [(str, str); 10] = [("marL", "0"), ("marR", "0"), ("indent", "0"), ("algn", "l"), ("defTabSz", "914400"), ("rtl", "0"), ("eaLnBrk", "1"), ("fontAlgn", "auto"), ("latinLnBrk", "0"), ("hangingPunct", "1")]
+priv const LETTER_VALUES: [(str, str); 9] = [("sz", "1800"), ("b", "0"), ("i", "0"), ("u", "none"), ("strike", "noStrike"), ("kern", "0"), ("cap", "none"), ("spc", "0"), ("baseline", "0")]
+
+priv const LINE_ELEMENTS: [(str, u64); 17] = [
+    ("lnSpc", 1), ("spcBef", 2), ("spcAft", 3), ("buClrTx", 4), ("buClr", 4), ("buSzTx", 5), ("buSzPct", 5), ("buSzPts", 5), ("buFontTx", 6), ("buFont", 6), ("buNone", 7), ("buAutoNum", 7), ("buChar", 7), ("buBlip", 7), ("tabLst", 8),
+    ("defRPr", DEFAULT_LETTERS), ("extLst", 99),
+]
+priv const LETTER_ELEMENTS: [(str, u64); 21] = [
+    ("ln", 1), ("noFill", FILL), ("solidFill", FILL), ("gradFill", FILL), ("blipFill", FILL), ("pattFill", FILL), ("grpFill", FILL), ("effectLst", 3), ("effectDag", 3), ("highlight", 4), ("uLnTx", 5), ("uLn", 5), ("uFillTx", 6), ("uFill", 6),
+    ("latin", LATIN), ("ea", 8), ("cs", COMPLEX), ("sym", 10), ("hlinkClick", 11), ("hlinkMouseOver", 12), ("extLst", 99),
+]
+priv const DEFAULT_LETTERS: u64 = 9
+priv const FILL: u64 = 2
+priv const LATIN: u64 = 7
+priv const COMPLEX: u64 = 9
+
+priv fn rank_of(names: [(str, u64)], name: str) -> Option<u64> { for x in names { if x.0 == name { return .Some(x.1) } }; .None }
+
+/// What an element says. A picture as a fill or as a bullet is left out, because it leads to a part.
+priv fn says_of(t: PartXml, k: Known, e: Option<opc.Element>, values: [(str, str)], elements: [(str, u64)]) -> Says {
+    let out = nothing_said()
+    let .Some(e) = e else { return out }
+    for x in values { if plain(t, e, x.0) is .Some(value) { out.values.push((x.0.clone(), value)) } }
+    let (a, _) = drawing_names(t.is_strict)
+    let all = t.children(e)
+    while all.next() is .Some(x) {
+        if t.space(x) != k.a { continue }
+        let .Some(rank) = rank_of(elements, as_text(t.name(x))) else { continue }
+        if rank == 99 || rank == 11 || rank == 12 || elements.len == 17 && rank == DEFAULT_LETTERS || t.values_in(x, k.r).len() > 0 { continue }
+        let copy = new_draft()
+        copy.paste(t, t.excerpt(x, "", .None, [("a", a.clone())]))
+        let xml = copy.into_text()
+        out.inside.push(Said { rank, means: t.meaning_of(x, "") ?? xml.clone(), xml })
+    }
+    out
+}
+
+priv fn drawing_names(is_strict: bool) -> (str, str) { let a = if is_strict { A_STRICT } else { A }; (a.clone(), " xmlns:a=\"$a\"") }
+
+/// The element of a level in a list.
+priv fn level_in(t: PartXml, k: Known, list: Option<opc.Element>, level: u64) -> Option<opc.Element> { t.child(list?, k.a, "lvl${level + 1}pPr") }
+
+priv fn line_says(t: PartXml, k: Known, e: Option<opc.Element>) -> Says { says_of(t, k, e, LINE_VALUES, LINE_ELEMENTS) }
+
+priv fn letters_say(t: PartXml, k: Known, e: Option<opc.Element>) -> Says { says_of(t, k, e, LETTER_VALUES, LETTER_ELEMENTS) }
+
+priv const LEVEL_COUNT: u64 = 9
+
+/// What a list says about each level.
+priv fn levels_of(t: PartXml, k: Known, list: Option<opc.Element>) -> Vec<LevelSays> {
+    let out: Vec<LevelSays> = []
+    for i in 0..LEVEL_COUNT {
+        let e = level_in(t, k, list, i)
+        out.push(LevelSays { lines: line_says(t, k, e), letters: letters_say(t, k, if e is .Some(e) { t.child(e, k.a, "defRPr") } else { .None }) })
+    }
+    out
+}
+
+/// What a text has to say itself in a deck whose list says `there`, to look as one that says nothing looked in a deck whose list said
+/// `here`. On a slide that grows, `here` has grown already, and only what nobody said grows now.
+priv fn differences(here: LevelSays, there: LevelSays, grows: f64, pen: Pen) -> LevelSays {
+    let out = LevelSays { lines: nothing_said(), letters: nothing_said() }
+    for x in LINE_VALUES {
+        let (old, new) = (here.lines.value(x.0) ?? if x.0 == "defTabSz" { grown(x.1, grows) } else { x.1.clone() }, there.lines.value(x.0) ?? x.1.clone())
+        if old != new { out.lines.values.push((x.0.clone(), old)) }
+    }
+    for x in LETTER_VALUES {
+        let (old, new) = (here.letters.value(x.0) ?? grown_letters(x.0, x.1, grows), there.letters.value(x.0) ?? x.1.clone())
+        if old != new { out.letters.values.push((x.0.clone(), old)) }
+    }
+    for rank in 1..DEFAULT_LETTERS {
+        let old = here.lines.at(rank)
+        if mean_the_same(old, there.lines.at(rank)) { continue }
+        let xml: Option<str> = if old is .Some(old) { .Some(old.xml.clone()) } else { plain_lines(pen, rank) }
+        if xml is .Some(xml) { out.lines.inside.push(Said { rank, xml }) }
+    }
+    for rank in 1..11 {
+        let old = here.letters.at(rank)
+        if mean_the_same(old, there.letters.at(rank)) { continue }
+        let xml: Option<str> = if old is .Some(old) { .Some(old.xml.clone()) } else { plain_letters(pen, rank) }
+        if xml is .Some(xml) { out.letters.inside.push(Said { rank, xml }) }
+    }
+    out
+}
+
+/// What PowerPoint shows where nobody says anything.
+priv fn plain_lines(pen: Pen, rank: u64) -> Option<str> {
+    let a = pen.a
+    match rank {
+        1 => .Some("<${a}lnSpc><${a}spcPct val=\"${percent_xml(pen, Percent { thousandths: 100000 })}\"/></${a}lnSpc>"),
+        2 => .Some("<${a}spcBef><${a}spcPts val=\"0\"/></${a}spcBef>"),
+        3 => .Some("<${a}spcAft><${a}spcPts val=\"0\"/></${a}spcAft>"),
+        4 => .Some("<${a}buClrTx/>"), 5 => .Some("<${a}buSzTx/>"), 6 => .Some("<${a}buFontTx/>"), 7 => .Some("<${a}buNone/>"),
+        _ => .None,
+    }
+}
+
+priv fn plain_letters(pen: Pen, rank: u64) -> Option<str> {
+    let a = pen.a
+    match rank {
+        1 => .Some("<${a}ln><${a}noFill/></${a}ln>"),
+        2 => .Some("<${a}solidFill><${a}schemeClr val=\"tx1\"/></${a}solidFill>"),
+        3 => .Some("<${a}effectLst/>"),
+        7 => .Some("<${a}latin typeface=\"+mn-lt\"/>"), 8 => .Some("<${a}ea typeface=\"+mn-ea\"/>"), 9 => .Some("<${a}cs typeface=\"+mn-cs\"/>"),
+        _ => .None,
+    }
+}
+
+/// Only the size of the letters.
+priv fn size_alone(s: LevelSays) -> LevelSays {
+    LevelSays { lines: nothing_said(), letters: Says { values: [x.clone() for x in s.letters.values if x.0 == "sz"], inside: [] } }
+}
+
+/// What of `wanted` neither an element nor the style of its shape says.
+priv fn lacking(wanted: Says, own: Says, style: StyleSays) -> Says {
+    Says { values: [x.clone() for x in wanted.values if own.value(x.0).is_none()], inside: [x.clone() for x in wanted.inside if !own.has(x.rank) && !(style.color && x.rank == FILL || style.font && x.rank >= LATIN && x.rank <= COMPLEX)] }
+}
+
+/// What `said` says about the things that `wanted` is about.
+priv fn about_these(said: Says, wanted: Says) -> Says {
+    Says { values: [x.clone() for x in said.values if wanted.value(x.0).is_some()], inside: [x.clone() for x in said.inside if wanted.has(x.rank)] }
+}
+
+// ---- Writing it into a text
+
+/// The declaration of the prefix `a` for new XML at a place where it stands for nothing, or for something else.
+priv fn a_there(pen: Pen) -> str { if pen.a == "a:" && !pen.names.contains("xmlns:a=") { "" } else { drawing_names(pen.is_strict).1 } }
+
+/// Whether the first tag of some XML says itself what the prefix `a` is.
+priv fn declares_a(xml: str) -> bool {
+    let quote: u8 = 0
+    for at in 0..xml.len() {
+        let c = xml.byte(at)
+        if quote != 0 { if c == quote { quote = 0 }; continue }
+        if c == '"' || c == '\'' { quote = c } else if c == '>' { return false }
+        if c == 'x' && xml[at..xml.len()].starts_with("xmlns:a") && at + 7 < xml.len() && (xml.byte(at + 7) == '=' || xml.byte(at + 7) <= ' ') { return true }
+    }
+    false
+}
+
+/// The same XML with a declaration in its first tag, unless it has one.
+priv fn declared_in(xml: str, names: str) -> str {
+    if names.is_empty() || declares_a(xml) { return xml.clone() }
+    let at: u64 = 1
+    while at < xml.len() && xml.byte(at) != ' ' && xml.byte(at) != '/' && xml.byte(at) != '>' { at += 1 }
+    "${xml[0..at]}$names${xml[at..xml.len()]}"
+}
+
+priv fn values_xml(s: Says) -> str { std.text.join([" ${x.0}=\"${opc.escape_attribute(x.1)}\"" for x in s.values], "") }
+
+priv fn inside_xml(s: Says) -> str { std.text.join([x.xml.clone() for x in s.inside], "") }
+
+/// A new element that says this, with its own declaration where it needs one.
+priv fn letters_xml(name: str, names: str, s: Says) -> str {
+    let inside = inside_xml(s)
+    if inside.is_empty() { "<a:$name$names${values_xml(s)}/>" } else { "<a:$name$names${values_xml(s)}>$inside</a:$name>" }
+}
+
+/// Adds to an element what it doesn't say, each in its place of the order.
+priv fn add_to(b: Budget, mut w: Work, e: opc.Element, s: Says, elements: [(str, u64)]) {
+    for x in s.values { w.cuts.set_attribute(w.t, e, x.0, x.1) }
+    if s.inside.is_empty() { return }
+    let names = a_there(w.t.pen(e))
+    let there: Vec<(u64, opc.Element)> = []
+    let all = w.t.children(e)
+    while all.next() is .Some(x) { there.push((if w.t.space(x) == w.t.known.a { rank_of(elements, as_text(w.t.name(x))) ?? 99 } else { 99 }, x)) }
+    for said in s.inside {
+        let new = new_draft()
+        new.put(b, declared_in(said.xml, names))
+        let next: Option<opc.Element> = .None
+        for x in there { if x.0 > said.rank { next = .Some(x.1); break } }
+        if next is .Some(next) { w.cuts.put_before(w.t, next, new) } else { w.cuts.append(w.t, e, new) }
+    }
+}
+
+/// What the style of a shape says about its letters, which counts before the presentation.
+@derive(Copy)
+priv struct StyleSays { color: bool = false, font: bool = false }
+
+priv fn style_says(t: PartXml, k: Known, shape: opc.Element) -> StyleSays {
+    let .Some(style) = t.child(shape, k.p, "style") else { return StyleSays {} }
+    let .Some(font) = t.child(style, k.a, "fontRef") else { return StyleSays {} }
+    let index = plain(t, font, "idx") ?? "none"
+    StyleSays { color: first_child(t, font).is_some(), font: index == "minor" || index == "major" }
+}
+
+/// Gives the levels of a list that are used what they lack, and says for each level what that was. Without a list, `new` gets the levels of one.
+priv fn fill_levels(b: Budget, mut w: Work, list: Option<opc.Element>, wanted: Vec<LevelSays>, is_used: Vec<bool>, style: StyleSays, mut new: Draft) -> Vec<LevelSays> {
+    let k = w.t.known
+    let needs: Vec<LevelSays> = []
+    for i in 0..LEVEL_COUNT {
+        if !is_used[i] { needs.push(LevelSays { lines: nothing_said(), letters: nothing_said() }); continue }
+        let level = level_in(w.t, k, list, i)
+        let letters: Option<opc.Element> = if level is .Some(level) { w.t.child(level, k.a, "defRPr") } else { .None }
+        let need = LevelSays { lines: lacking(wanted[i].lines, line_says(w.t, k, level), StyleSays {}), letters: lacking(wanted[i].letters, letters_say(w.t, k, letters), style) }
+        if need.lines.is_empty() && need.letters.is_empty() { needs.push(need); continue }
+        if level is .Some(level) {
+            if letters is .Some(letters) { add_to(b, mut w, letters, need.letters, LETTER_ELEMENTS) }
+            let lines = need.lines.clone()
+            if letters.is_none() && !need.letters.is_empty() { lines.inside.push(Said { rank: DEFAULT_LETTERS, xml: letters_xml("defRPr", "", need.letters) }) }
+            add_to(b, mut w, level, lines, LINE_ELEMENTS)
+        } else {
+            let content = "${inside_xml(need.lines)}${if need.letters.is_empty() { "" } else { letters_xml("defRPr", "", need.letters) }}"
+            let names = if list is .Some(list) { a_there(w.t.pen(list)) } else { "" }
+            let xml = "<a:lvl${i + 1}pPr$names${values_xml(need.lines)}>$content</a:lvl${i + 1}pPr>"
+            if list is .Some(list) { put_level(b, mut w, list, i, xml) } else { new.put(b, xml) }
+        }
+        needs.push(need)
+    }
+    needs
+}
+
+/// Writes into the list of a shape what its text would otherwise lose, for the levels that it uses, or for `every` one. Where a paragraph says something for all
+/// of its letters, the letters get that, because it counted before the list and nobody has to know which one counts more now.
+priv fn keep_look(b: Budget, mut w: Work, body: opc.Element, wanted: Vec<LevelSays>, style: StyleSays, grows: f64, every: bool) {
+    let k = w.t.known
+    let list = w.t.child(body, k.a, "lstStyle")
+    let paragraphs: Vec<(opc.Element, u64)> = []
+    let is_used = Vec.filled<bool>(LEVEL_COUNT, every)
+    let all = w.t.children(body)
+    while all.next() is .Some(e) {
+        if !w.t.is(e, k.a, "p") { continue }
+        let level = level_number(w.t, k, e)
+        is_used[level] = true
+        paragraphs.push((e, level))
+    }
+    let new = new_draft()
+    let needs = fill_levels(b, mut w, list, wanted, is_used, style, mut new)
+    if list.is_none() {
+        let text = new.into_text()
+        if !text.is_empty() {
+            let x = new_draft()
+            x.put(b, "<a:lstStyle${a_there(w.t.pen(body))}>$text</a:lstStyle>")
+            if w.t.child(body, k.a, "bodyPr") is .Some(frame) { w.cuts.put_behind(w.t, frame, x) } else if first_child(w.t, body) is .Some(first) { w.cuts.put_before(w.t, first, x) }
+        }
+    }
+    for p in paragraphs {
+        if needs[p.1].letters.is_empty() { continue }
+        let said = letters_say(w.t, k, w.t.follow(p.0, k.a, ["pPr", "defRPr"]))
+        let gives = about_these(said, needs[p.1].letters)
+        if gives.is_empty() { continue }
+        for i in 0..gives.values.len() { let x = gives.values[i].clone(); gives.values[i] = (x.0.clone(), grown_letters(x.0, x.1, grows)) }
+        give_letters(b, mut w, p.0, gives, true)
+    }
+}
+
+/// The level of a paragraph, from 0 to 8.
+priv fn level_number(t: PartXml, k: Known, paragraph: opc.Element) -> u64 {
+    let .Some(e) = t.child(paragraph, k.a, "pPr") else { return 0 }
+    std.num.min(number(plain(t, e, "lvl")) ?? 0, LEVEL_COUNT - 1)
+}
+
+/// Puts a new level into a list, in front of the next one that is there.
+priv fn put_level(b: Budget, mut w: Work, list: opc.Element, level: u64, xml: str) {
+    let k = w.t.known
+    let x = new_draft()
+    x.put(b, xml)
+    let next = w.t.child(list, k.a, "extLst")
+    for i in level + 1..LEVEL_COUNT { if level_in(w.t, k, .Some(list), i) is .Some(e) { next = .Some(e); break } }
+    if next is .Some(next) { w.cuts.put_before(w.t, next, x) } else { w.cuts.append(w.t, list, x) }
+}
+
+/// Gives all letters of a paragraph what they don't say themselves: its words, fields and line breaks, and its end. `always` adds the end
+/// where the paragraph has none, and otherwise only an empty paragraph gets one.
+priv fn give_letters(b: Budget, mut w: Work, paragraph: opc.Element, gives: Says, always: bool) {
+    let k = w.t.known
+    let (has_end, has_words) = (false, false)
+    for e in w.t.children(paragraph).listed() {
+        if w.t.is(e, k.a, "endParaRPr") { has_end = true; give(b, mut w, e, gives); continue }
+        if !w.t.is(e, k.a, "r") && !w.t.is(e, k.a, "fld") && !w.t.is(e, k.a, "br") { continue }
+        has_words = true
+        if w.t.child(e, k.a, "rPr") is .Some(letters) { give(b, mut w, letters, gives); continue }
+        let x = new_draft()
+        x.put(b, letters_xml("rPr", a_there(w.t.pen(e)), gives))
+        if first_child(w.t, e) is .Some(first) { w.cuts.put_before(w.t, first, x) } else { w.cuts.append(w.t, e, x) }
+    }
+    if has_end || has_words && !always { return }
+    let x = new_draft()
+    x.put(b, letters_xml("endParaRPr", a_there(w.t.pen(paragraph)), gives))
+    w.cuts.append(w.t, paragraph, x)
+}
+
+priv fn give(b: Budget, mut w: Work, letters: opc.Element, gives: Says) { let need = lacking(gives, letters_say(w.t, w.t.known, .Some(letters)), StyleSays {}); add_to(b, mut w, letters, need, LETTER_ELEMENTS) }
+
+// ---- Tables
+
+/// The size of the letters of each level in the cells of a table, from `p:otherStyle` of a master, and `.None` where it says none.
+priv fn table_sizes(t: PartXml, k: Known) -> Vec<Option<str>> {
+    let list = t.follow(t.root(), k.p, ["txStyles", "otherStyle"])
+    let out: Vec<Option<str>> = []
+    for i in 0..LEVEL_COUNT {
+        let size: Option<str> = .None
+        if level_in(t, k, list, i) is .Some(e) && t.child(e, k.a, "defRPr") is .Some(letters) { size = plain(t, letters, "sz") }
+        out.push(size)
+    }
+    out
+}
+
+/// Gives the letters of a cell a size where neither they nor their paragraph nor the list of the cell say one.
+priv fn size_cell(b: Budget, mut w: Work, body: opc.Element, sizes: Vec<Option<str>>) {
+    let k = w.t.known
+    let list = w.t.child(body, k.a, "lstStyle")
+    for p in w.t.children(body).listed() {
+        if !w.t.is(p, k.a, "p") { continue }
+        let level = level_number(w.t, k, p)
+        let .Some(size) = sizes[level].clone() else { continue }
+        if w.t.follow(p, k.a, ["pPr", "defRPr"]) is .Some(e) && plain(w.t, e, "sz").is_some() { continue }
+        if level_in(w.t, k, list, level) is .Some(e) && w.t.child(e, k.a, "defRPr") is .Some(letters) && plain(w.t, letters, "sz").is_some() { continue }
+        give_letters(b, mut w, p, Says { values: [("sz", size)], inside: [] }, false)
+    }
+}

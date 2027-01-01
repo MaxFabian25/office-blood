@@ -389,6 +389,24 @@ export const recipe = Effect.gen(function* () {
   said("changed parts of the deck", [edited.changedParts, edited.filled]);
   const after = yield* office.readDeck(edited.file);
   said("read changed deck", after);
+  for (const formatting of ["keepSource", "useDestination"] as const) {
+    const taken = yield* office.changeDeck(
+      edited.file,
+      [
+        {
+          type: "takeSlides",
+          from: "first",
+          slides: [{ number: 2 }, { number: 1 }],
+          formatting,
+          as: ["more", "title"],
+        },
+        { type: "moveSlide", slide: { named: "title" }, to: 1 },
+      ],
+      { decks: { first: deck.file } },
+    );
+    yield* file(`deck with slides of another, ${formatting}`, taken.file);
+    said(`what came, ${formatting}`, [taken.changedParts, taken.left]);
+  }
   const ids = after.slides.flatMap(({ shapes }) =>
     shapes.flatMap(({ holds }) =>
       holds.type === "picture" ? [holds.picture] : [],

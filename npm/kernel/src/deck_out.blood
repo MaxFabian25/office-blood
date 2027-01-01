@@ -109,3 +109,12 @@ fn slide_out(s: pptx_blood.Slide, number: u32) -> Slide {
 fn layout_out(l: pptx_blood.Layout) -> Layout {
     Layout { id: l.id.text(), name: l.name.clone(), places: [Place { id: p.id.text(), name: p.name.clone(), kind: kind_out(p.kind), area: area_out(p.area) } for p in l.places] }
 }
+
+fn left_out(s: Source, what: pptx_blood.LeftBehind) -> Left {
+    match what {
+        .Link { to } => .Link { to: if to is .Some(slide) { s.numbers.get_cloned(slide.text()) } else { .None } },
+        .Zoom => .Zoom, .Comments { count } => .Comments { count }, .Section { name } => .Section { name: name.clone() }, .CustomShow { name } => .CustomShow { name: name.clone() },
+        .Action { action } => .Action { action: action.clone() }, .TableStyle { name } => .TableStyle { name: name.clone() }, .Font { name } => .Font { name: name.clone() },
+        .NotesMaster => .NotesMaster, .MissingPart { name } => .MissingPart { name: name.clone() },
+    }
+}

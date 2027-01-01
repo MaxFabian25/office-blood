@@ -17,6 +17,7 @@ const OFFICE_TYPE = "application/vnd.openxmlformats-officedocument.";
 const TYPES: Readonly<Record<string, string>> = {
   "ppt/presentation.xml": `${PRESENTATION}presentation.main+xml`,
   "ppt/viewProps.xml": `${PRESENTATION}viewProps+xml`,
+  "ppt/tableStyles.xml": `${PRESENTATION}tableStyles+xml`,
   "ppt/slides/slide1.xml": `${PRESENTATION}slide+xml`,
   "ppt/slides/slide2.xml": `${PRESENTATION}slide+xml`,
   "ppt/slides/slide3.xml": `${PRESENTATION}slide+xml`,
@@ -62,7 +63,7 @@ const points = (name: string, texts: ReadonlyArray<string>) =>
   `<c:${name}><c:ptCount val="${String(texts.length)}"/>${texts.map((text, i) => `<c:pt idx="${String(i)}"><c:v>${text}</c:v></c:pt>`).join("")}</c:${name}>`;
 
 const FIRST = [
-  `<p:sp><p:nvSpPr><p:cNvPr id="{1000+n}" name="Title"><a:hlinkClick r:id="rId6" action="ppaction://hlinksldjump"/><a:hlinkHover r:id="rId6" action="ppaction://hlinksldjump"/><a:extLst><a:ext uri="i"><i:creationId xmlns:i="${MICROSOFT}/drawing/2014/main" id="{{n}}"/></a:ext></a:extLst></p:cNvPr><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="title" idx="0"/><p:custDataLst><p:tags r:id="rId7"/></p:custDataLst></p:nvPr></p:nvSpPr><p:spPr><a:xfrm>${AREA}</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="00AAFF"/></a:solidFill><a:ln w="1"><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr lIns="1" anchor="ctr"><a:prstTxWarp prst="textNoShape"/><a:normAutofit fontScale="90000"/></a:bodyPr><a:lstStyle/><a:p><a:pPr marL="1" indent="2" lvl="1" algn="ctr"><a:lnSpc><a:spcPct val="90000"/></a:lnSpc><a:spcBef><a:spcPts val="600"/></a:spcBef><a:buChar char="x"/></a:pPr><a:r>${LOOK}<a:t>One {{x}}</a:t></a:r><a:br><a:rPr/></a:br><a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" type="slidenum"><a:rPr/><a:t>1</a:t></a:fld><a:r><a:rPr><a:hlinkClick r:id="rId6" action="ppaction://hlinksldjump"/></a:rPr><a:t>{{</a:t></a:r><a:r><a:t>x}}</a:t></a:r><a:endParaRPr lang="da-DK"/></a:p><a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr></a:p></p:txBody></p:sp>`,
+  `<p:sp><p:nvSpPr><p:cNvPr id="{1000+n}" name="Title"><a:hlinkClick r:id="rId6" action="ppaction://hlinksldjump"/><a:hlinkHover r:id="rId6" action="ppaction://hlinksldjump"/><a:extLst><a:ext uri="i"><i:creationId xmlns:i="${MICROSOFT}/drawing/2014/main" id="{{n}}"/></a:ext></a:extLst></p:cNvPr><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="title" idx="0"/><p:custDataLst><p:tags r:id="rId7"/></p:custDataLst></p:nvPr></p:nvSpPr><p:spPr><a:xfrm>${AREA}</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="00AAFF"/></a:solidFill><a:ln w="1"><a:noFill/></a:ln></p:spPr><p:style><a:lnRef idx="0"/><a:fontRef idx="minor"><a:schemeClr val="tx1"/></a:fontRef></p:style><p:txBody><a:bodyPr lIns="1" anchor="ctr"><a:prstTxWarp prst="textNoShape"/><a:normAutofit fontScale="90000"/></a:bodyPr><a:lstStyle/><a:p><a:pPr marL="1" indent="2" lvl="1" algn="ctr"><a:lnSpc><a:spcPct val="90000"/></a:lnSpc><a:spcBef><a:spcPts val="600"/></a:spcBef><a:buChar char="x"/></a:pPr><a:r>${LOOK}<a:t>One {{x}}</a:t></a:r><a:br><a:rPr/></a:br><a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" type="slidenum"><a:rPr/><a:t>1</a:t></a:fld><a:r><a:rPr><a:hlinkClick r:id="rId6" action="ppaction://hlinksldjump"/></a:rPr><a:t>{{</a:t></a:r><a:r><a:t>x}}</a:t></a:r><a:endParaRPr lang="da-DK"/></a:p><a:p><a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr></a:p></p:txBody></p:sp>`,
   picture(
     "3",
     "Photo",
@@ -123,7 +124,7 @@ const FIRST = [
     "16",
     "Table",
     "t/table",
-    `<a:tbl><a:tblPr firstRow="1"/><a:tblGrid><a:gridCol w="10"/><a:gridCol w="10"/></a:tblGrid><a:tr h="5"><a:tc><a:txBody><a:bodyPr/>${words("cell {{x}}")}</a:txBody><a:tcPr marL="1" anchor="ctr"><a:solidFill><a:schemeClr val="bg1"/></a:solidFill></a:tcPr></a:tc><a:tc gridSpan="1"><a:txBody><a:bodyPr/>${words("b")}</a:txBody></a:tc></a:tr></a:tbl>`,
+    `<a:tbl><a:tblPr firstRow="1"><a:tableStyleId>{0A}</a:tableStyleId></a:tblPr><a:tblGrid><a:gridCol w="10"/><a:gridCol w="10"/></a:tblGrid><a:tr h="5"><a:tc><a:txBody><a:bodyPr/>${words("cell {{x}}")}</a:txBody><a:tcPr marL="1" anchor="ctr"><a:solidFill><a:schemeClr val="bg1"/></a:solidFill></a:tcPr></a:tc><a:tc gridSpan="1"><a:txBody><a:bodyPr/>${words("b")}</a:txBody></a:tc></a:tr></a:tbl>`,
   ),
   shape(
     "17",
@@ -161,7 +162,7 @@ export const DECK: Readonly<Record<string, string>> = {
     ["rId1", "officeDocument", "ppt/presentation.xml"],
     ["rId{n}x", "extra", "docProps/app.xml"],
   ),
-  "ppt/presentation.xml": `<p:presentation ${NAMES}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:notesMasterIdLst><p:notesMasterId r:id="rId2"/></p:notesMasterIdLst><p:sldIdLst><p:sldId id="256" r:id="rId3"/><p:sldId id="257" r:id="rId4"/><p:sldId id="258" r:id="rId5"/><p:sldId id="259" r:id="rId6"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/><p:custShowLst><p:custShow name="Short{n}" id="{n}"><p:sldLst><p:sld r:id="rId4"/><p:sld r:id="rId3"/></p:sldLst></p:custShow></p:custShowLst><p:defaultTextStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:defaultTextStyle><p:extLst><p:ext uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}"><p14:sectionLst><p14:section name="Part" id="{{n}}"><p14:sldIdLst><p14:sldId id="256"/><p14:sldId id="257"/><p14:sldId id="258"/><p14:sldId id="{1000+n}"/></p14:sldIdLst></p14:section><p14:section name="End" id="{E}"><p14:sldIdLst><p14:sldId id="259"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst></p:presentation>`,
+  "ppt/presentation.xml": `<p:presentation ${NAMES}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:notesMasterIdLst><p:notesMasterId r:id="rId2"/></p:notesMasterIdLst><p:sldIdLst><p:sldId id="256" r:id="rId3"/><p:sldId id="257" r:id="rId4"/><p:sldId id="258" r:id="rId5"/><p:sldId id="259" r:id="rId6"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/><p:embeddedFontLst><p:embeddedFont><p:font typeface="Font {n}"/></p:embeddedFont></p:embeddedFontLst><p:custShowLst><p:custShow name="Short{n}" id="{n}"><p:sldLst><p:sld r:id="rId4"/><p:sld r:id="rId3"/></p:sldLst></p:custShow></p:custShowLst><p:defaultTextStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:defaultTextStyle><p:extLst><p:ext uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}"><p14:sectionLst><p14:section name="Part" id="{{n}}"><p14:sldIdLst><p14:sldId id="256"/><p14:sldId id="257"/><p14:sldId id="258"/><p14:sldId id="{1000+n}"/></p14:sldIdLst></p14:section><p14:section name="End" id="{E}"><p14:sldIdLst><p14:sldId id="259"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst></p:presentation>`,
   "ppt/_rels/presentation.xml.rels": relations(
     ["rId1", "slideMaster", "slideMasters/slideMaster1.xml"],
     ["rId2", "notesMaster", "notesMasters/notesMaster1.xml"],
@@ -171,9 +172,11 @@ export const DECK: Readonly<Record<string, string>> = {
     ["rId6", "slide", "slides/slide4.xml"],
     ["rId7", "viewProps", "viewProps.xml"],
     ["rId8", "theme", "theme/theme1.xml"],
+    ["rIdStyles", "tableStyles", "tableStyles.xml"],
     ["rId{n}x", "extra", "extra.xml"],
   ),
   "ppt/viewProps.xml": `<p:viewPr ${NAMES}><p:outlineViewPr><p:cViewPr/><p:sldLst><p:sld r:id="rId1" collapse="1"/><p:sld r:id="rId2"/></p:sldLst></p:outlineViewPr></p:viewPr>`,
+  "ppt/tableStyles.xml": `<a:tblStyleLst ${NAMES} def="{0A}"><a:tblStyle styleId="{{n}A}" styleName="Style"><a:wholeTbl><a:tcTxStyle b="on"/></a:wholeTbl></a:tblStyle></a:tblStyleLst>`,
   "ppt/_rels/viewProps.xml.rels": relations(
     ["rId1", "slide", "slides/slide1.xml"],
     ["rId2", "slide", "slides/slide2.xml"],
@@ -227,7 +230,7 @@ export const DECK: Readonly<Record<string, string>> = {
     ["rId1", "slideMaster", "../slideMasters/slideMaster1.xml"],
     ["rId{n}x", "extra", "extra.xml"],
   ),
-  "ppt/slideMasters/slideMaster1.xml": `<p:sldMaster ${NAMES}>${page("")}<p:clrMap bg1="lt1" tx1="dk1"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:titleStyle></p:txStyles></p:sldMaster>`,
+  "ppt/slideMasters/slideMaster1.xml": `<p:sldMaster ${NAMES}>${page("")}<p:clrMap bg1="lt1" tx1="dk1"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:titleStyle><p:otherStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>`,
   "ppt/slideMasters/_rels/slideMaster1.xml.rels": relations(
     ["rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"],
     ["rId2", "theme", "../theme/theme1.xml"],
