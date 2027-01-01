@@ -20,6 +20,12 @@ interface Row {
   /** The command of `checks` and its word. */
   readonly make: readonly ["gallery" | "deck", string] | "scene";
   readonly look: string;
+  /** How many charts it has. Most decks have none. */
+  readonly charts?: {
+    readonly count: number;
+    /** Those whose workbook lies outside of the deck, so that "Edit Data" can't open it. */
+    readonly outside?: number;
+  };
 }
 
 const STRICT = "[HC]bg-Background-bwmode-white.pptx";
@@ -30,6 +36,7 @@ const ROWS: ReadonlyArray<Row> = [
     from: "FinanPerf_TP10167117.potx",
     make: ["gallery", "template"],
     look: "A template became a presentation. Slide 2 and the last slide are new, with notes, a slide number and a fade.",
+    charts: { count: 3 },
   },
   {
     name: "one-slide-for-each-layout",
@@ -60,6 +67,7 @@ const ROWS: ReadonlyArray<Row> = [
     from: "cht-datalabels.pptx",
     make: ["gallery", "copy-delete"],
     look: 'Each slide is a copy, and the first ones are gone. "Edit Data" opens the workbook of each chart.',
+    charts: { count: 5 },
   },
   {
     name: "smartart-copied",
@@ -114,6 +122,7 @@ const ROWS: ReadonlyArray<Row> = [
     from: "009_table.pptx",
     make: ["gallery", "cells"],
     look: "Each cell of the tables says its row and column in two lines, in the look that it had.",
+    charts: { count: 6, outside: 2 },
   },
   {
     name: "formula-replaced",
@@ -174,18 +183,21 @@ const ROWS: ReadonlyArray<Row> = [
     from: "typical.pptx",
     make: ["deck", "charts"],
     look: 'One slide has eight new charts (clustered, stacked and 100% columns and bars, line, pie), each with its own workbook under "Edit Data".',
+    charts: { count: 8 },
   },
   {
     name: "charts-edited",
     from: "cht-datalabels.pptx",
     make: ["deck", "grow"],
     look: "Each chart has one more category and one more series, and so has its workbook.",
+    charts: { count: 5 },
   },
   {
     name: "golden-charts",
     from: "scaled-stacked",
     make: "scene",
     look: "A deck made without a template, with a stacked bar chart on slide 1 and a column chart on slide 2.",
+    charts: { count: 2 },
   },
   {
     name: "slides-in-their-old-look",
@@ -200,6 +212,7 @@ const ROWS: ReadonlyArray<Row> = [
     other: "cht-datalabels.pptx",
     make: ["deck", "adopt"],
     look: 'The slides at the end have the colours and fonts of this deck. "Edit Data" opens the workbook of each chart.',
+    charts: { count: 5 },
   },
   {
     name: "smartart-in-its-old-look",
@@ -209,6 +222,14 @@ const ROWS: ReadonlyArray<Row> = [
     look: "The SmartArt at the end looks as in the other deck and can be changed.",
   },
 ];
+
+/** The 30 decks with the names of their files. */
+export const DECKS: ReadonlyArray<Row & { readonly file: string }> = ROWS.map(
+  (row, i) => ({
+    ...row,
+    file: `${String(i + 1).padStart(2, "0")}-${row.name}${row.from.endsWith("m") ? ".pptm" : ".pptx"}`,
+  }),
+);
 
 /** A chequered board of 320 by 240 pixels. */
 function board(): Buffer {
@@ -241,79 +262,81 @@ function board(): Buffer {
   ]);
 }
 
-const folder = process.argv[2] ?? "";
-if (folder === "")
-  throw new Error("usage: bun tests/powerpoint/decks.ts FOLDER");
-fs.mkdirSync(folder, { recursive: true });
-// Nothing is overwritten.
-if (fs.readdirSync(folder).length > 0)
-  throw new Error(`${folder} isn't empty. Name a new folder.`);
-const work = fs.mkdtempSync(path.join(folder, "work-"));
-const png = path.join(work, "board.png");
-fs.writeFileSync(png, board());
-const decks = publicFiles("deck");
-const publicDeck = (name: string) => {
-  const file = decks.find((deck) => path.basename(deck) === name);
-  if (file === undefined) throw new Error(`No public deck is called ${name}.`);
-  return file;
-};
-const sourceOf = ({ from, make }: Row) => {
-  if (make === "scene")
-    return path.resolve(
-      import.meta.dirname,
-      `../decks/golden/${from}.scene.json`,
-    );
-  return publicDeck(from);
-};
+async function main() {
+  const folder = process.argv[2] ?? "";
+  if (folder === "")
+    throw new Error("usage: bun tests/powerpoint/decks.ts FOLDER");
+  fs.mkdirSync(folder, { recursive: true });
+  // Nothing is overwritten.
+  if (fs.readdirSync(folder).length > 0)
+    throw new Error(`${folder} isn't empty. Name a new folder.`);
+  const work = fs.mkdtempSync(path.join(folder, "work-"));
+  const png = path.join(work, "board.png");
+  fs.writeFileSync(png, board());
+  const decks = publicFiles("deck");
+  const publicDeck = (name: string) => {
+    const file = decks.find((deck) => path.basename(deck) === name);
+    if (file === undefined)
+      throw new Error(`No public deck is called ${name}.`);
+    return file;
+  };
+  const sourceOf = ({ from, make }: Row) => {
+    if (make === "scene")
+      return path.resolve(
+        import.meta.dirname,
+        `../decks/golden/${from}.scene.json`,
+      );
+    return publicDeck(from);
+  };
 
-async function make(row: Row, i: number): Promise<string> {
-  const from = sourceOf(row);
-  const name = `${String(i + 1).padStart(2, "0")}-${row.name}${from.endsWith("m") ? ".pptm" : ".pptx"}`;
-  const to = path.join(folder, name);
-  const own = path.join(work, String(i));
-  fs.mkdirSync(own);
-  // `checks deck take` takes slides from the file before in its list.
-  const others = row.other === undefined ? [] : [publicDeck(row.other)];
-  const made = path.join(own, `${String(others.length)}.pptx`);
-  const { code, out, err } = await (row.make === "scene"
-    ? run("scene", own, from)
-    : row.make[0] === "deck"
-      ? run("deck", row.make[1], own, ...others, from)
-      : run("gallery", row.make[1], from, made, png));
-  if (code !== 0 || !fs.existsSync(made))
-    throw new Error(`${name} wasn't made: ${err}${out}`);
-  fs.linkSync(made, to);
-  // These rules compare a deck with the one before its change, and a new deck has none.
-  const faults =
-    row.make === "scene"
-      ? []
-      : judge(
-          fs.readFileSync(from),
-          fs.readFileSync(to),
-          [],
-          ...others.map((other) => fs.readFileSync(other)),
-        ).faults.filter(
-          // `checks gallery` doesn't say which old parts it changed.
-          (fault) => !fault.endsWith("nobody said so"),
-        );
-  for (const fault of faults) {
-    console.error(`${name}: ${fault}`);
-    process.exitCode = 1;
+  async function make(row: (typeof DECKS)[number], i: number): Promise<string> {
+    const from = sourceOf(row);
+    const name = row.file;
+    const to = path.join(folder, name);
+    const own = path.join(work, String(i));
+    fs.mkdirSync(own);
+    // `checks deck take` takes slides from the file before in its list.
+    const others = row.other === undefined ? [] : [publicDeck(row.other)];
+    const made = path.join(own, `${String(others.length)}.pptx`);
+    const { code, out, err } = await (row.make === "scene"
+      ? run("scene", own, from)
+      : row.make[0] === "deck"
+        ? run("deck", row.make[1], own, ...others, from)
+        : run("gallery", row.make[1], from, made, png));
+    if (code !== 0 || !fs.existsSync(made))
+      throw new Error(`${name} wasn't made: ${err}${out}`);
+    fs.linkSync(made, to);
+    // These rules compare a deck with the one before its change, and a new deck has none.
+    const faults =
+      row.make === "scene"
+        ? []
+        : judge(
+            fs.readFileSync(from),
+            fs.readFileSync(to),
+            [],
+            ...others.map((other) => fs.readFileSync(other)),
+          ).faults.filter(
+            // `checks gallery` doesn't say which old parts it changed.
+            (fault) => !fault.endsWith("nobody said so"),
+          );
+    for (const fault of faults) {
+      console.error(`${name}: ${fault}`);
+      process.exitCode = 1;
+    }
+    return `| \`${name}\` | ${[row.from, ...others.map((other) => path.basename(other))].join(" and ")} | ${row.look} |`;
   }
-  return `| \`${name}\` | ${[row.from, ...others.map((other) => path.basename(other))].join(" and ")} | ${row.look} |`;
-}
 
-const lines: Array<string> = [];
-for (let i = 0; i < ROWS.length; i += 4)
-  lines.push(
-    ...(await Promise.all(
-      ROWS.slice(i, i + 4).map((row, k) => make(row, i + k)),
-    )),
-  );
-fs.rmSync(work, { recursive: true });
-fs.writeFileSync(
-  path.join(folder, "README.md"),
-  `# Decks for PowerPoint
+  const lines: Array<string> = [];
+  for (let i = 0; i < DECKS.length; i += 4)
+    lines.push(
+      ...(await Promise.all(
+        DECKS.slice(i, i + 4).map((row, k) => make(row, i + k)),
+      )),
+    );
+  fs.rmSync(work, { recursive: true });
+  fs.writeFileSync(
+    path.join(folder, "README.md"),
+    `# Decks for PowerPoint
 
 Each file was made by \`pptx-blood\`. PowerPoint should open each one without offering a repair.
 
@@ -321,8 +344,11 @@ Each file was made by \`pptx-blood\`. PowerPoint should open each one without of
 | --- | --- | --- |
 ${lines.join("\n")}
 `,
-  { flag: "wx" },
-);
-console.log(
-  `${String(lines.length)} decks are in ${folder}, and README.md there says what each should show.`,
-);
+    { flag: "wx" },
+  );
+  console.log(
+    `${String(lines.length)} decks are in ${folder}, and README.md there says what each should show.`,
+  );
+}
+
+if (import.meta.main) await main();
