@@ -1,7 +1,6 @@
 /**
  * Prints which names in `.effect-tests.json` the changes since the commit $BASE_SHA can affect: `BASE_SHA=origin/main bun
  * scripts/affected.ts`. A pull request runs those, and the daily run all of them. A file that no rule knows runs every test.
- * With `PART=decks` or `PART=others` it prints only the names of that part, because a pull request runs the two side by side.
  */
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -64,30 +63,6 @@ const readTests = Effect.try({
 });
 
 type Names = ReadonlyArray<string>;
-
-/** About half of the work of a pull request, on a computer of its own. Everything else is the other half. */
-const LARGE_DECKS: ReadonlySet<string> = new Set([
-  "tests/deck-growth.test.ts",
-  "tests/deck-products.test.ts",
-  FULL,
-]);
-export const PARTS = ["all", "decks", "others"] as const;
-/**
- * The names that belong to a part. Each is in one of the two, but a test file that changed is in both: `effect-config tests` takes a
- * choice without it for a mistake, and then runs everything.
- */
-export const inPart = (
-  part: (typeof PARTS)[number],
-  names: Names,
-  changed: Names,
-): Names =>
-  part === "all"
-    ? names
-    : names.filter(
-        (name) =>
-          LARGE_DECKS.has(name) === (part === "decks") ||
-          changed.includes(name),
-      );
 
 interface All {
   /** The tests in Blood and every test file. */
@@ -178,9 +153,6 @@ export const chooser = Effect.map(readTests, (tests) => {
 
 const main = Effect.gen(function* () {
   const base = yield* Config.String("BASE_SHA");
-  const part = yield* Config.Literals(PARTS, "PART").pipe(
-    Config.withDefault("all"),
-  );
   const files = yield* Effect.try({
     try: () =>
       execFileSync(
@@ -192,9 +164,7 @@ const main = Effect.gen(function* () {
         .filter((file) => file !== ""),
     catch: cannot,
   });
-  yield* Console.log(
-    JSON.stringify(inPart(part, (yield* chooser)(files), files)),
-  );
+  yield* Console.log(JSON.stringify((yield* chooser)(files)));
 });
 
 if (import.meta.main) await Effect.runPromise(main);

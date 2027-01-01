@@ -4,7 +4,7 @@ Packages for the files of Office in Blood. Blood is younger than any model's tra
 
 Verify changes with `bun run verify`. The first run downloads the pinned compiler, Zig and the public test files, about 610 MB, into `~/.cache`.
 
-A pull request runs only the tests that its change can affect. `scripts/affected.ts` chooses them, and a file that it doesn't know runs them all. Two jobs on each system share them, `decks` and `others`, and the same script says which part has what. A test file that changes runs in both. On a pull request, and in `bun run verify`, the decks of `tests/deck-products.test.ts` and the lists of `tests/deck-growth.test.ts` and `tests/growth.test.ts` are smaller. The daily run on `main` runs everything, and then `bun run test:full`, which repeats those three with the full sizes. Run `bun run test:full` yourself after a change to a limit or a budget.
+A pull request runs only the tests that its change can affect. `scripts/affected.ts` chooses them, and a file that it doesn't know runs them all. Three jobs on each system share them. `.effect-tests.json` names the tests of two, and `rest` has all others. On a pull request, and in `bun run verify`, the decks of `tests/deck-products.test.ts` and the lists of `tests/deck-growth.test.ts` and `tests/growth.test.ts` are smaller. The daily run on `main` runs everything, and then `bun run test:full`, which repeats those three with the full sizes. Run `bun run test:full` yourself after a change to a limit or a budget.
 
 ## Where things go
 
