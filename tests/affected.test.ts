@@ -74,6 +74,21 @@ test("a helper runs the tests that import it, also through another one", () => {
   ]);
 });
 
+test("the program that asks PowerPoint runs its test", () => {
+  for (const file of [
+    "check.ts",
+    "list.ts",
+    "numbers.ts",
+    "powerpoint.ps1",
+    "windows.ps1",
+    "stand-in/windows.ps1",
+  ])
+    expect(affected([`tests/powerpoint/${file}`]), file).toEqual([
+      THIS,
+      "tests/powerpoint.test.ts",
+    ]);
+});
+
 test("every file that affects no other test is one that nobody runs here", () => {
   const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
     .split("\0")

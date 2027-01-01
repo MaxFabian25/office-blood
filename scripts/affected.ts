@@ -112,6 +112,11 @@ const ROWS: ReadonlyArray<
     /^tests\/npm\/(?:browser|node|worker)\.ts$/,
     () => ["tests/npm-package.test.ts"],
   ],
+  // The test starts this program by its path, which copies both scripts.
+  [
+    /^tests\/powerpoint\/(?:check\.ts|numbers\.ts|(?:stand-in\/)?\w+\.ps1)$/,
+    () => ["tests/affected.test.ts", "tests/powerpoint.test.ts"],
+  ],
   // Someone starts these by hand.
   [
     /^tests\/calamine\/|^tests\/powerpoint\/README\.md$|^tests\/(?:excel|decks)\/(?:sdk\/|\w+\.(?:py|ps1)$)/,

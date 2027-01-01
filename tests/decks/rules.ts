@@ -24,7 +24,7 @@ const RELATIONS = [
 ];
 const SECTIONS = ["http://schemas.microsoft.com/office/powerpoint/2010/main"];
 
-const unescaped = (value: string) =>
+export const unescaped = (value: string) =>
   value
     .replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)))
     .replaceAll("&quot;", '"')
@@ -33,7 +33,7 @@ const unescaped = (value: string) =>
     .replaceAll("&gt;", ">")
     .replaceAll("&amp;", "&");
 
-const attribute = (tag: string, name: string) => {
+export const attribute = (tag: string, name: string) => {
   const found = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(
     tag,
   );
@@ -49,7 +49,7 @@ const prefixes = (xml: string, spaces: ReadonlyArray<string>) => [
   ),
 ];
 
-class Deck {
+export class Deck {
   readonly parts: ReadonlyMap<string, Entry>;
   readonly main: string;
   constructor(file: Buffer) {
