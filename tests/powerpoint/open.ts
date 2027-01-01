@@ -32,6 +32,7 @@ const DAMAGED = "damaged.pptx";
 /** PowerShell writes a list of one thing as that thing in some places. */
 const list = <A, I>(of: Schema.Codec<A, I>) => Schema.Array(of);
 const Seen = Schema.Struct({
+  token: Schema.String,
   opened: Schema.Boolean,
   slides: Schema.Finite,
   refused: Schema.String,
@@ -68,6 +69,9 @@ const program = {
   started: Schema.String,
 };
 const Left = Schema.Struct({
+  token: Schema.String,
+  /** Whether "Edit Data" may have opened a workbook that isn't in the list. */
+  pending: Schema.Boolean,
   before: Schema.NullOr(list(Schema.String)),
   blind: Schema.optional(Schema.Boolean),
   deck: Schema.String,
@@ -95,6 +99,7 @@ const Left = Schema.Struct({
   others: list(Schema.Struct({ ...program, maybe: Schema.Boolean })),
 });
 type Left = typeof Left.Type;
+const End = Schema.Struct({ token: Schema.String });
 const Start = Schema.Struct({ open: list(Schema.String) });
 const Host = Schema.Struct({
   /** The program that runs PowerShell, and what comes before its own arguments. */
@@ -116,6 +121,16 @@ function read<A, I>(file: string, schema: Schema.Codec<A, I>): A | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** What one opening wrote about itself. Anything of another opening is as good as nothing. */
+function readOwn<A extends { readonly token: string }, I>(
+  step: Step,
+  name: string,
+  schema: Schema.Codec<A, I>,
+): A | undefined {
+  const found = read(path.join(step.folder, name), schema);
+  return found?.token === step.token ? found : undefined;
 }
 
 // --- The computer -----------------------------------------------------------------------------------------------
@@ -208,6 +223,8 @@ interface Step {
   readonly mode: "edit" | "click";
   readonly folder: string;
   readonly path: string;
+  /** What only the answers of this opening have in them. */
+  readonly token: string;
 }
 interface Outcome {
   readonly seen: Seen | undefined;
@@ -251,7 +268,10 @@ async function perform(
     );
     return child;
   };
-  const finished = (n: number) => fs.existsSync(at(String(n), "done.json"));
+  const finished = (n: number) => {
+    const step = steps[n];
+    return step !== undefined && readOwn(step, "done.json", End) !== undefined;
+  };
   const { step = 0, clean = 0 } = computer.pace;
   /** The script ends itself at its limits. This is for a Windows that doesn't even do that. */
   const wait = async (child: Bun.Subprocess, from: number) => {
@@ -261,7 +281,11 @@ async function perform(
       if (stopped && !fs.existsSync(at("stop")))
         fs.writeFileSync(at("stop"), "");
       if (finished(n)) [n, last] = [n + 1, Date.now()];
-      if (Date.now() - last > (step + clean + 30) * 1000) return;
+      if (Date.now() - last > (step + clean + 30) * 1000) {
+        // Under Windows this ends only the half in Linux. The next PowerShell ends the other one before it does anything.
+        child.kill("SIGKILL");
+        return;
+      }
     }
   };
   const errors = () => fs.readFileSync(at("errors.txt"), "utf8").trim();
@@ -275,11 +299,12 @@ async function perform(
       if (began === undefined && !fs.existsSync(at("0", "record.json")))
         throw new Error(`PowerShell didn't begin: ${errors()}`);
     }
-    for (let n = from; n < steps.length; n++) {
-      const folder = at(String(n));
-      const seen = read(path.join(folder, "seen.json"), Seen);
+    for (const [n, step] of steps.entries()) {
+      if (n < from) continue;
+      const { folder } = step;
+      const seen = readOwn(step, "seen.json", Seen);
       if (finished(n)) {
-        const left = read(path.join(folder, "record.json"), Left);
+        const left = readOwn(step, "record.json", Left);
         outcomes.push({ seen, left, closed: left !== undefined, broke: "" });
         continue;
       }
@@ -289,10 +314,10 @@ async function perform(
       // Nothing began, so nothing is open.
       if (fs.existsSync(path.join(folder, "record.json")))
         await wait(await start("-Clean", String(n)), steps.length);
-      const left = read(path.join(folder, "record.json"), Left);
+      const left = readOwn(step, "record.json", Left);
       const closed =
         !fs.existsSync(path.join(folder, "record.json")) ||
-        (left !== undefined && fs.existsSync(path.join(folder, "clean.json")));
+        (left !== undefined && readOwn(step, "clean.json", End) !== undefined);
       outcomes.push({ seen, left, closed, broke });
       break;
     }
@@ -429,12 +454,16 @@ function judgeEnd(
     unchecked.push(`${where}: not checked, because ${seen.skipped}.`);
   for (const fault of seen?.faults ?? []) faults.push(`${where}: ${fault}`);
   if (left === undefined) return;
-  if (!["none", "closed"].includes(left.deck))
+  if (["ended", "gone"].includes(left.deck))
+    faults.push(`${where}: the deck didn't stay open: ${left.why}.`);
+  else if (!["none", "closed"].includes(left.deck))
     faults.push(`${where}: the deck stays open, because ${left.why}.`);
-  for (const book of left.books)
-    if (book.state !== "closed")
+  for (const { name, state, why } of left.books)
+    if (["ended", "gone"].includes(state))
+      faults.push(`${where}: the workbook "${name}" didn't stay open: ${why}.`);
+    else if (state !== "closed")
       faults.push(
-        `${where}: the workbook "${book.name}" stays open, because ${book.why}.`,
+        `${where}: the workbook "${name}" stays open, because ${why}.`,
       );
   if (left.blind === true) faults.push(`${where}: ${left.why}.`);
 }
@@ -503,27 +532,54 @@ function judgeClick(
     faults.push("It didn't open by a double-click.");
 }
 
-/** The damaged deck shows that this check can see damage at all. PowerPoint's own words say whether it was this damage. */
+/** How PowerPoint speaks of damage, in English and Danish. Other words of it are left to whoever reads the report. */
+const DAMAGE =
+  /repair|damaged|corrupt|problem with (?:the |its )?content|reparer|beskadig|problem med indhold/i;
+
+/** The damaged deck shows that this check can see damage at all. Only PowerPoint's own words say whether it was this damage. */
 function judgeDamaged(
   { mode }: Step,
   { seen, left }: Outcome,
   verdict: Verdict,
 ) {
-  const { faults, notes } = verdict;
+  const { faults, unchecked, notes } = verdict;
   if (seen === undefined || seen.skipped !== "") return;
-  const words = [seen.refused, ...dialogsOf(left)].filter(Boolean);
+  const words = [
+    seen.refused,
+    ...(left?.dialogs ?? []).flatMap((dialog) => dialog.words),
+  ].filter(Boolean);
   const how = mode === "edit" ? "The program" : "The double-click";
   if (seen.opened)
     faults.push(
       `${how} opened the damaged deck as if nothing was wrong with it.`,
     );
   else if (words.length === 0)
-    faults.push(`${how} showed no words of PowerPoint about the damage.`);
-  else notes.push(`${how} got these words of PowerPoint: ${words.join(" / ")}`);
+    faults.push(
+      [
+        `${how} showed no words of PowerPoint about the damage.`,
+        ...dialogsOf(left),
+      ].join(" "),
+    );
+  else if (words.some((one) => DAMAGE.test(one)))
+    notes.push(`${how} got these words of PowerPoint: ${words.join(" / ")}`);
+  else
+    unchecked.push(
+      `${how}: look whether these words of PowerPoint are about the damage: ${words.join(" / ")}`,
+    );
 }
 
+/** Whether it can have macros. Its name counts too, because PowerPoint goes by that. */
+const hasMacros = (name: string, deck: Deck | undefined) =>
+  !name.endsWith(".pptx") || deck?.macros === true;
+
 /** Cuts the first slide in the middle. */
-function damage({ bytes, deck }: Entry): Buffer {
+function damage({
+  bytes,
+  deck,
+}: {
+  readonly bytes: Buffer;
+  readonly deck: Deck | undefined;
+}): Buffer {
   return writeZip(
     readZip(bytes).map((part) => {
       const data = part.bytes();
@@ -615,7 +671,20 @@ async function main(): Promise<number> {
   const strangers = fs
     .readdirSync(from)
     .filter((name) => /\.pp[a-z]{2}$/i.test(name) && !NAMES.includes(name));
-  const sound = entries.find(({ deck }) => deck?.macros === false);
+  // Any deck will do, also one that nobody asked for.
+  const sound =
+    entries.find(({ name, deck }) => !hasMacros(name, deck)) ??
+    NAMES.values()
+      .filter((name) => fs.existsSync(path.join(from, name)))
+      .map((name) => {
+        const bytes = fs.readFileSync(path.join(from, name));
+        try {
+          return { name, bytes, deck: readDeck(bytes) };
+        } catch {
+          return undefined;
+        }
+      })
+      .find((one) => one !== undefined && !hasMacros(one.name, one.deck));
   if (sound !== undefined)
     entries.push({
       name: DAMAGED,
@@ -624,8 +693,8 @@ async function main(): Promise<number> {
       deck: undefined,
     });
   else
-    verdictOf(DAMAGED).faults.push(
-      "There is no readable deck to damage, so nothing shows that damage is noticed.",
+    verdictOf(DAMAGED).unchecked.push(
+      "There is no readable deck without macros to damage, so nothing shows that damage is noticed.",
     );
 
   const work = path.join(computer.temp, `office-blood-${randomUUID()}`);
@@ -640,7 +709,7 @@ async function main(): Promise<number> {
       fs.mkdirSync(own);
       const file = path.join(own, entry.name);
       fs.writeFileSync(file, entry.bytes, { flag: "wx" });
-      return { entry, mode, folder: own, path: file };
+      return { entry, mode, folder: own, path: file, token: randomUUID() };
     });
   fs.copyFileSync(
     path.join(import.meta.dirname, "open.ps1"),
@@ -657,13 +726,14 @@ async function main(): Promise<number> {
       office: named("office.ps1"),
       stop: named("stop"),
       pace: computer.pace,
-      steps: steps.map(({ entry, mode }, n) => ({
+      steps: steps.map(({ entry, mode, token }, n) => ({
         mode,
+        token,
         folder: named(String(n)),
         path: named(String(n), entry.name),
         pdf: named(String(n), "slides.pdf"),
         sha256: hashOf(entry.bytes),
-        macros: entry.deck?.macros === true,
+        macros: hasMacros(entry.name, entry.deck),
         charts: (entry.deck?.charts ?? []).map((chart) => ({
           slide: chart.slide,
           index: chart.index,
@@ -756,8 +826,9 @@ async function main(): Promise<number> {
     if (
       left !== undefined &&
       (left.blind === true ||
-        !["none", "closed"].includes(left.deck) ||
-        left.books.some((book) => book.state !== "closed"))
+        !["none", "closed", "ended"].includes(left.deck) ||
+        left.pending ||
+        left.books.some(({ state }) => !["closed", "ended"].includes(state)))
     )
       keep = true;
     else if (closed) {

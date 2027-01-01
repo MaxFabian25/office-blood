@@ -138,6 +138,17 @@ interface ShownChart {
   cells: Array<{ sheet: string; area: string; values: Array<string> }>;
   series: Array<{ name: string; values: Array<string> }>;
 }
+const change = (
+  parts: Parts,
+  name: string,
+  from: string | RegExp,
+  to: string,
+) => {
+  const old = parts.get(name) ?? "";
+  const made = old.replace(from, to);
+  expect(made).not.toBe(old);
+  parts.set(name, made);
+};
 /** What the stand-ins show for a deck. */
 function shownOf(row: number) {
   const { charts = 0, closed = false } = ROWS[row] ?? {};
@@ -679,6 +690,97 @@ check("a failed Edit Data that may have left an Excel names it", async () => {
   expect(world.processes).toHaveLength(1);
 });
 
+for (const [what, one] of [
+  ["doesn't say which it is", { world: { mute: ["ChartData.Workbook"] } }],
+  ["has no name", { world: { mute: ["Book.FullName"] } }],
+  ["was opened just before the check broke off", {}],
+] as const)
+  check(`a changed workbook that ${what} keeps its deck open`, async () => {
+    const { code, said, world, kept } = await open({
+      scenario: `if ($event -eq 'activated' -and $count -eq 1) { $script:world.books[-1].saved = $false; ${"world" in one ? "" : "Wait-Forever"} }`,
+      ...one,
+    });
+    expect(code).toBe(1);
+    expect(said).toContain(
+      'nothing shows whether "Edit Data" opened a workbook',
+    );
+    // The one of the first step, and not the one of the double-click after it.
+    expect(world.decks).toHaveLength(1);
+    expect(world.decks[0]?.path).toMatch(/[\\/]0[\\/]27-golden/);
+    expect(world.books.length).toBeGreaterThan(0);
+    expect(kept).toHaveLength(1);
+  });
+check(
+  "a workbook that a failed Edit Data opened in our Excel keeps the deck open",
+  async () => {
+    const { code, said, world } = await open({
+      shown: (charts) => {
+        const [, second] = charts;
+        if (second !== undefined) second.code = "80004005";
+      },
+      scenario: `if ($event -eq 'activate' -and $count -eq 2) { Add-Book (Get-First 'Excel').id 'Half open' $false }`,
+    });
+    expect(code).toBe(1);
+    expect(said).toContain("Half open");
+    expect(world.decks).toHaveLength(1);
+    expect(world.books.map(({ name }) => name)).toEqual(["Half open"]);
+  },
+);
+for (const [what, words, scenario] of [
+  [
+    "an Excel that ends while its numbers are read",
+    "its Excel ended before this check closed it",
+    "if ($event -eq 'series' -and $count -eq 1) { Remove-Process (Get-First 'Excel').id }",
+  ],
+  [
+    "a workbook that somebody closes while its numbers are read",
+    "it was gone before this check closed it",
+    "if ($event -eq 'series' -and $count -eq 1) { $script:world.books = @() }",
+  ],
+  [
+    "a PowerPoint that ends after the last chart",
+    "PowerPoint ended before this check closed it",
+    "if ($event -eq 'close book' -and $count -eq 2) { Remove-Process (Get-First 'PowerPoint').id }",
+  ],
+  [
+    "a deck that somebody closes after the last chart",
+    "the deck didn't stay open: it was gone",
+    "if ($event -eq 'close book' -and $count -eq 2) { $script:world.decks = @() }",
+  ],
+] as const)
+  check(`a fault: ${what}`, async () => {
+    const { code, said } = await open({ scenario });
+    expect(code, said).toBe(1);
+    expect(said).toContain(words);
+  });
+check("an answer of another deck isn't taken for the next one", async () => {
+  const { code, said } = await open({
+    decks: [3, 24],
+    scenario: `if ($event -eq 'click' -and $count -eq 2) { Copy-Item -Force (Join-Path $dir '0/seen.json') (Join-Path $dir '2/seen.json') }`,
+  });
+  expect(code, said).toBe(1);
+  expect(said).toMatch(
+    /FAULT +24-deck-from-nothing\.pptx\n +Opened by the program: there is no result/,
+  );
+});
+test.skipIf(skip || onWindows)(
+  "a PowerShell that outlives its time is ended before the clean-up begins",
+  async () => {
+    const { code, place } = await open({
+      scenario: `if ($event -eq 'open' -and $count -eq 1) {
+  $old = Start-Process (Get-Process -Id $PID).Path -PassThru -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 600'
+  [IO.File]::WriteAllText((Join-Path $place 'old'), "$($old.Id)")
+  Write-Json (Join-Path $dir 'worker.json') @{ id = $old.Id; started = $old.StartTime.ToUniversalTime().Ticks.ToString() }
+  Wait-Forever
+}`,
+    });
+    expect(code).toBe(1);
+    const old = Number(fs.readFileSync(path.join(place.temp, "old"), "utf8"));
+    expect(() => process.kill(old, 0)).toThrow();
+  },
+  240_000,
+);
+
 // --- Dialogs and the double-click -------------------------------------------------------------------------------
 
 check(
@@ -730,6 +832,37 @@ check("a check that doesn't notice the damaged deck is a fault", async () => {
   expect(said).toContain("opened the damaged deck as if nothing was wrong");
 });
 
+for (const [what, one, words] of [
+  [
+    "Access is denied",
+    {
+      scenario: `if ($event -eq 'open' -and $what -like '*damaged*') { throw 'Access is denied.' }`,
+    },
+    "The program: look whether these words of PowerPoint are about the damage: Access is denied.",
+  ],
+  [
+    "a dialog without words that can be read",
+    { scenario: `if ($event -eq 'words') { throw 'no access' }` },
+    "The double-click showed no words of PowerPoint about the damage.",
+  ],
+] as const)
+  check(`${what} doesn't show that damage is noticed`, async () => {
+    const { code, said } = await open(one);
+    expect(code, said).toBe(what.startsWith("Access") ? 4 : 1);
+    expect(said).toContain(words);
+    expect(said).not.toMatch(/good +damaged/);
+  });
+check(
+  "a dialog that Office draws in a window of its own kind is a fault",
+  async () => {
+    const { code, said } = await open({
+      scenario: `if ($event -eq 'clicked' -and $count -eq 1) { (Get-First 'PowerPoint').windows += @{ handle = 99; kind = 'NetUIHWND'; title = 'Note'; ownerWaits = $false; words = @('Something is odd') } }`,
+    });
+    expect(code).toBe(1);
+    expect(said).toContain('"Note": Something is odd');
+  },
+);
+
 // --- Macros -----------------------------------------------------------------------------------------------------
 
 const SECURITY =
@@ -774,6 +907,64 @@ for (const [name, one] of unsafe)
       );
     },
   );
+for (const [name, number, parts] of [
+  [
+    "another name for the part with them",
+    18,
+    (all: Parts) => {
+      all.delete("ppt/vbaProject.bin");
+      all.set("ppt/project.bin", "macros");
+      change(
+        all,
+        "ppt/_rels/presentation.xml.rels",
+        "</Relationships>",
+        `<Relationship Id="m" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="project.bin"/></Relationships>`,
+      );
+    },
+  ],
+  [
+    "no sign of them in a .pptm",
+    18,
+    (all: Parts) => {
+      all.delete("ppt/vbaProject.bin");
+    },
+  ],
+  [
+    "a .pptx that has them",
+    24,
+    (all: Parts) => {
+      all.set(
+        "[Content_Types].xml",
+        '<Types><Override PartName="/ppt/p.bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>',
+      );
+    },
+  ],
+] as const)
+  check(`macros: ${name} is no way around the setting`, async () => {
+    const { code, said, world } = await open({
+      decks: [number, 27],
+      world: { settings: { [SECURITY]: { VBAWarnings: 1 } } },
+      parts: (all, row) => {
+        if (row === number) parts(all);
+      },
+    });
+    expect(code, said).toBe(4);
+    expect(said).toContain("a double-click could run its macros");
+    expect(world.log).not.toContain(
+      `opened ${NAMES[number - 1] ?? ""} by a double-click`,
+    );
+  });
+check("macros: deck 18 alone borrows a deck to damage", async () => {
+  const ran = await open({
+    decks: [18],
+    before: ({ decks }) => {
+      fs.writeFileSync(path.join(decks, NAMES[23] ?? ""), packed(partsOf(23)));
+    },
+  });
+  expectGood(ran);
+  expect(ran.said).toContain("problem with content");
+  expect(ran.world.log).not.toContain(`opened ${NAMES[23] ?? ""}`);
+});
 for (const [name, settings] of [
   ["2", { [SECURITY]: { VBAWarnings: 2 } }],
   [
@@ -797,18 +988,73 @@ for (const [name, settings] of [
 // --- What the file itself shows ---------------------------------------------------------------------------------
 
 const CHART = "ppt/charts/chart1.xml";
-const change = (
-  parts: Parts,
-  name: string,
-  from: string | RegExp,
-  to: string,
-) => {
-  const old = parts.get(name) ?? "";
-  const made = old.replace(from, to);
-  expect(made).not.toBe(old);
-  parts.set(name, made);
-};
+const CHART_LINKS = "ppt/charts/_rels/chart1.xml.rels";
+/** A change to one part of deck 01, whose charts don't open their data, so only the file can show it. */
+const inFile = (name: string, from: string | RegExp, to: string): Case => ({
+  decks: [1],
+  parts: (parts) => {
+    change(parts, name, from, to);
+  },
+});
+const inBook = (from: string, to: string): Case => ({
+  decks: [1],
+  parts: (parts) => {
+    const sheet = sheetXml(ROWS_OF_SHEET);
+    expect(sheet).toContain(from);
+    parts.set("ppt/embeddings/book1.xlsx", workbook(sheet.replace(from, to)));
+  },
+});
 const broken: ReadonlyArray<readonly [string, string, Case]> = [
+  [
+    "a relation of another kind to the workbook",
+    'a relation of the kind "image"',
+    inFile(CHART_LINKS, "relationships/package", "relationships/image"),
+  ],
+  [
+    "two relations with one name",
+    "is there twice",
+    inFile(
+      CHART_LINKS,
+      /(<Relationship .*?\/>)/,
+      '$1<Relationship Id="package1" Type="package" Target="../embeddings/none.xlsx"/>',
+    ),
+  ],
+  [
+    "a point after the last one",
+    "isn't one of its 3",
+    inFile(
+      CHART,
+      "</c:numCache>",
+      '<c:pt idx="3"><c:v>7</c:v></c:pt></c:numCache>',
+    ),
+  ],
+  [
+    "two points at one place",
+    'its point "1" is there twice',
+    inFile(CHART, 'idx="2"', 'idx="1"'),
+  ],
+  [
+    "a series that doesn't say how many points it has",
+    "how many points",
+    inFile(CHART, '<c:ptCount val="3"/>', ""),
+  ],
+  [
+    "a point without a number",
+    'its point 0 says ""',
+    inFile(CHART, "<c:v>1</c:v>", "<c:v/>"),
+  ],
+  [
+    "a cell without a number beside 0 in the chart",
+    "which is no value",
+    {
+      decks: [1],
+      parts: (parts) => {
+        change(parts, CHART, "<c:v>1</c:v>", "<c:v>0</c:v>");
+        inBook("<v>1</v>", "<v/>").parts?.(parts, 1);
+      },
+    },
+  ],
+  ["a cell that is there twice", "is there twice", inBook('r="C2"', 'r="B2"')],
   [
     "deck 01 without the workbook that its charts name",
     "can't be read",

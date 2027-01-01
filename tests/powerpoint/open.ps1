@@ -74,7 +74,8 @@ $script:record = $null
 $script:step = $null
 
 function Save-Record { Write-Json (Join-Path $script:step.folder 'record.json') $script:record }
-function New-Record { @{ before = $null; programs = @(); books = @(); deck = 'none'; why = ''; dialogs = @(); others = @() } }
+# `pending` is set while "Edit Data" may have opened a workbook that isn't in `books` yet.
+function New-Record { @{ token = [string]$script:step.token; before = $null; programs = @(); books = @(); pending = $false; deck = 'none'; why = ''; dialogs = @(); others = @() } }
 
 # The programs of earlier steps that had to stay open, so that the decks after them can go on in there.
 $owned = Join-Path $dir 'own.json'
@@ -160,20 +161,30 @@ function Close-Program($program) {
 }
 
 function Close-Books {
-  foreach ($book in @($script:record.books | Where-Object { $_.state -notin 'closed', 'foreign' })) {
+  foreach ($book in @($script:record.books | Where-Object { $_.state -notin 'closed', 'foreign', 'ended', 'gone' })) {
     try {
       $program = @($script:record.programs | Where-Object { $_.kind -eq 'Excel' -and $_.id -eq $book.id -and $_.started -eq $book.started })[0]
-      if (-not (Find-Program $program)) { $book.state = 'closed'; continue }
+      if (-not (Find-Program $program)) {
+        if ($book.state -eq 'closing') { $book.state = 'closed' } else { $book.state = 'ended'; $book.why = 'its Excel ended before this check closed it' }
+        continue
+      }
       $list = (Get-App $program).Workbooks
       $mine = @()
       for ($i = Get-Count $list 'its workbooks'; $i -ge 1; $i--) { $one = $list.Item($i); Assert-Known $one.FullName 'the name of a workbook'; if ($one.FullName -eq $book.name) { $mine += $one } }
-      if ($mine.Count -eq 0) { $book.state = 'closed'; continue }
+      if ($mine.Count -eq 0) {
+        if ($book.state -eq 'closing') { $book.state = 'closed' } else { $book.state = 'gone'; $book.why = 'it was gone before this check closed it' }
+        continue
+      }
       if ($mine.Count -gt 1) { throw 'two workbooks have this name' }
       $saved = $mine[0].Saved
       Assert-Known $saved 'whether the workbook changed'
       if (-not $saved) { $book.state = 'changed'; $book.why = 'it has a change that nobody saved'; continue }
+      # When this breaks off, the clean-up has to know that this check closed it, and nobody else.
+      $book.state = 'closing'
+      Save-Record
       [void]$mine[0].Close()
       $book.state = 'closed'
+      $book.why = ''
     } catch { $book.state = 'unknown'; $book.why = Get-Reason $_ }
   }
 }
@@ -183,10 +194,13 @@ function Close-Deck($program) {
   $list = (Get-App $program).Presentations
   $mine = @()
   for ($i = Get-Count $list 'its decks'; $i -ge 1; $i--) { $one = $list.Item($i); Assert-Known $one.FullName 'the path of a deck'; if (Test-SamePath $one.FullName $script:step.path) { $mine += $one } }
+  if ($mine.Count -eq 0 -and $script:record.deck -eq 'open') { $script:record.deck = 'gone'; $script:record.why = 'it was gone before this check closed it'; return }
   foreach ($one in $mine) {
     $saved = $one.Saved
     Assert-Known $saved 'whether the deck changed'
     if ($saved -ne -1) { $script:record.deck = 'changed'; $script:record.why = 'it has a change that nobody saved'; return }
+    $script:record.deck = 'closing'
+    Save-Record
     [void]$one.Close()
   }
   $script:record.deck = 'closed'
@@ -196,7 +210,7 @@ function Close-Deck($program) {
 # A dialog by its kind, or because the window behind it waits for it. Before PowerPoint has its own window, each other one with a title is one.
 function Test-Dialog($window, [bool]$framed) {
   if ($window.kind -in 'PPTFrameClass', 'XLMAIN', 'MsoSplash') { return $false }
-  $window.kind -in '#32770', 'NUIDialog' -or $window.kind -like 'bosa_sdm*' -or $window.ownerWaits -or (-not $framed -and "$($window.title)" -ne '')
+  $window.kind -in '#32770', 'NUIDialog' -or ($window.kind -eq 'NetUIHWND' -and "$($window.title)" -ne '') -or $window.kind -like 'bosa_sdm*' -or $window.ownerWaits -or (-not $framed -and "$($window.title)" -ne '')
 }
 # Notes each dialog before it reads the words, so that one that can't be read is reported too.
 function Find-Dialogs($program) {
@@ -229,12 +243,18 @@ function Close-Step {
   foreach ($program in @($record.programs | Where-Object { $_.kind -eq 'PowerPoint' })) { try { if (Find-Program $program) { Close-Dialogs $program } } catch { $program.why = Get-Reason $_ } }
   Close-Books
   Save-Record
-  $stays = @($record.books | Where-Object { $_.state -ne 'closed' })
+  # A workbook that is gone together with its Excel can't be lost any more.
+  $stays = @($record.books | Where-Object { $_.state -notin 'closed', 'ended' })
   $powerpoints = @($record.programs | Where-Object { $_.kind -eq 'PowerPoint' })
-  if ($stays.Count -gt 0) { $record.deck = 'kept'; $record.why = 'the workbook of a chart stays open, and would close with it' }
+  if ($record.pending) { $record.deck = 'kept'; $record.why = 'nothing shows whether "Edit Data" opened a workbook, which would close with it' }
+  elseif ($stays.Count -gt 0) { $record.deck = 'kept'; $record.why = 'the workbook of a chart stays open, and would close with it' }
   else {
     foreach ($program in $powerpoints) {
-      try { if (Find-Program $program) { Close-Deck $program } else { $record.deck = 'closed' } }
+      try {
+        if (Find-Program $program) { Close-Deck $program }
+        elseif ($record.deck -eq 'open') { $record.deck = 'ended'; $record.why = 'PowerPoint ended before this check closed it' }
+        else { $record.deck = 'closed' }
+      }
       catch { $record.deck = 'unknown'; $record.why = Get-Reason $_ }
     }
   }
@@ -292,14 +312,26 @@ function Format-Values($values) { @(foreach ($value in $values) { Format-Value $
 function Read-Chart($chart, $wanted, $seen) {
   $before = @(Get-Programs | ForEach-Object { Get-Key $_ })
   $program = $null
+  # The deck stays open until the workbook is known, because closing a deck closes the workbooks of its charts.
+  $old = Get-OpenBooks
+  $script:record.pending = $true
+  Save-Record
   try {
-    try { [void]$chart.ChartData.Activate() } catch { $seen.code = Get-Code $_; $seen.why = Get-Reason $_; return }
+    try { [void]$chart.ChartData.Activate() }
+    catch {
+      $seen.code = Get-Code $_; $seen.why = Get-Reason $_
+      # It failed, and can have opened something all the same.
+      $new = @(Get-Programs | Where-Object { $_.kind -eq 'Excel' -and (Get-Key $_) -notin $before })
+      if ($new.Count -eq 0 -and (Get-OpenBooks) -eq $old) { $script:record.pending = $false; Save-Record }
+      return
+    }
     $book = $chart.ChartData.Workbook
     Assert-Known $book 'which workbook it opened'
     $excel = $book.Application
     Assert-Known $excel 'which Excel has the workbook'
-    $name = [string]$book.FullName
     $program = Find-Behind $excel 'Excel'
+    $name = $book.FullName
+    Assert-Known $name 'the name of the workbook'
   } finally {
     # Without an answer about the workbook, an Excel that is new may be the one behind it, and nothing shows that.
     if (-not $program) { foreach ($one in @(Get-Programs | Where-Object { $_.kind -eq 'Excel' -and (Get-Key $_) -notin $before })) { $script:record.others += @{ kind = 'Excel'; id = $one.id; started = $one.started; maybe = $true } } }
@@ -310,6 +342,7 @@ function Read-Chart($chart, $wanted, $seen) {
     $script:live[(Get-Key $mine)] = $excel
     $script:record.books += @{ id = $program.id; started = $program.started; name = $name; state = 'open'; why = '' }
   } else { $script:record.books += @{ id = $program.id; started = $program.started; name = $name; state = 'foreign'; why = "it opened in an Excel (process $($program.id)) that ran before" } }
+  $script:record.pending = $false
   Save-Record
   foreach ($area in $wanted.areas) {
     $cells = @{ sheet = $area.sheet; area = $area.area; values = @(); why = '' }
@@ -327,6 +360,9 @@ function Read-Chart($chart, $wanted, $seen) {
   Close-Books
   Save-Record
 }
+
+# The workbooks in every Excel of this check, as one text. An Excel that doesn't answer throws.
+function Get-OpenBooks { @(foreach ($one in @(Get-Programs | Where-Object { $_.kind -eq 'Excel' -and (Test-Owned $_) })) { "$(Get-Key $one): $(@(Get-Open $one) -join ', ')" }) -join '; ' }
 
 function Invoke-Edit($result) {
   $path = $script:step.path
@@ -348,6 +384,8 @@ function Invoke-Edit($result) {
     Assert-Known $deck 'which deck it opened'
     Assert-Known $deck.FullName 'which deck it opened'
     if (-not (Test-SamePath $deck.FullName $path)) { throw "PowerPoint gave $($deck.FullName) in place of this deck" }
+    $script:record.deck = 'open'
+    Save-Record
     $result.opened = $true
     $result.slides = Get-Count $deck.Slides 'its slides'
     # Saving a PDF can take away the mark of a change, so a deck that changed already gets none.
@@ -373,6 +411,8 @@ function Get-MacroRisk([string]$folder) {
   try {
     $roots = foreach ($top in 'HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE') {
       "$top\Software\Microsoft\Office\16.0"; "$top\Software\Policies\Microsoft\Office\16.0"; "$top\Software\Policies\Microsoft\Cloud\Office\16.0"
+      # Where an Office of 32 bits looks.
+      "$top\Software\WOW6432Node\Microsoft\Office\16.0"; "$top\Software\WOW6432Node\Policies\Microsoft\Office\16.0"
     }
     foreach ($root in $roots) {
       $found = Get-Settings "$root\PowerPoint\Security"
@@ -403,6 +443,8 @@ function Test-Shown($program, $result) {
     Assert-Known $one.FullName 'the path of a deck'
     if ((Test-SamePath $one.FullName $script:step.path) -and (Get-Count $one.Windows 'its windows') -gt 0) {
       $result.titles = @($frames | ForEach-Object { [string]$_.title })
+      $script:record.deck = 'open'
+      Save-Record
       return $true
     }
   }
@@ -442,6 +484,20 @@ function Invoke-Click($result) {
 
 # --- The steps ----------------------------------------------------------------------------------------------------
 
+# Two of these at once could close the same things, so a clean-up first ends the one that it follows.
+$worker = Join-Path $dir 'worker.json'
+function Get-Started($process) { $process.StartTime.ToUniversalTime().Ticks }
+if (Test-Path -LiteralPath $worker) {
+  $last = [IO.File]::ReadAllText($worker) | ConvertFrom-Json
+  $process = Get-Process -Id $last.id -ErrorAction SilentlyContinue
+  # Linux works the start out anew each time, a few milliseconds apart.
+  if ($process -and $process.Id -ne $PID -and [Math]::Abs((Get-Started $process) - [long]$last.started) -lt [TimeSpan]::TicksPerSecond) {
+    Stop-Process -InputObject $process -Force
+    if (-not $process.WaitForExit(20000)) { throw "the PowerShell before this one (process $($last.id)) doesn't end" }
+  }
+}
+Write-Json $worker @{ id = $PID; started = "$(Get-Started (Get-Process -Id $PID))" }
+
 if ($Clean -ge 0) {
   [OfficeCheck.Watch]::Limit($spec.pace.clean)
   $script:step = $spec.steps[$Clean]
@@ -449,7 +505,7 @@ if ($Clean -ge 0) {
   $file = Join-Path $script:step.folder 'record.json'
   if (Test-Path -LiteralPath $file) {
     $old = [IO.File]::ReadAllText($file) | ConvertFrom-Json
-    foreach ($name in 'deck', 'why') { $script:record[$name] = $old.$name }
+    foreach ($name in 'deck', 'why', 'pending') { $script:record[$name] = $old.$name }
     if ($null -ne $old.before) { $script:record.before = @($old.before) }
     foreach ($name in 'programs', 'books', 'dialogs', 'others') {
       $script:record[$name] = @(foreach ($one in $old.$name) { $row = @{}; foreach ($field in $one.PSObject.Properties) { $row[$field.Name] = $field.Value }; $row })
@@ -460,7 +516,7 @@ if ($Clean -ge 0) {
     try { foreach ($one in @(Get-Programs | Where-Object { $_.kind -eq 'PowerPoint' -and (Get-Key $_) -notin $script:record.before -and (Test-StartedFor $_ $script:step.path) })) { [void](Add-Program $one) } } catch { }
   }
   Close-Step
-  Write-Json (Join-Path $script:step.folder 'clean.json') @{ done = $true }
+  Write-Json (Join-Path $script:step.folder 'clean.json') @{ token = $script:step.token }
   exit 0
 }
 
@@ -474,7 +530,7 @@ for ($n = $From; $n -lt @($spec.steps).Count; $n++) {
   $script:step = @($spec.steps)[$n]
   $script:live = @{}
   $script:record = New-Record
-  $result = @{ opened = $false; slides = 0; refused = ''; code = ''; skipped = ''; faults = @(); charts = @(); titles = @() }
+  $result = @{ token = [string]$script:step.token; opened = $false; slides = 0; refused = ''; code = ''; skipped = ''; faults = @(); charts = @(); titles = @() }
   Save-Record
   try {
     $script:record.before = @(Get-Programs | ForEach-Object { Get-Key $_ })
@@ -490,5 +546,5 @@ for ($n = $From; $n -lt @($spec.steps).Count; $n++) {
   Close-Step
   $script:live = @{}
   [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-  Write-Json (Join-Path $script:step.folder 'done.json') @{ done = $true }
+  Write-Json (Join-Path $script:step.folder 'done.json') @{ token = $script:step.token }
 }

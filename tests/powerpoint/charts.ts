@@ -68,17 +68,31 @@ interface Relation {
   readonly outside: boolean;
 }
 
+/** A map that never lets a later row take the place of an earlier one. */
+function once<V>(
+  rows: Iterable<readonly [string, V]>,
+  what: string,
+): ReadonlyMap<string, V> {
+  const all = new Map<string, V>();
+  for (const [key, value] of rows) {
+    if (all.has(key)) throw new Error(`${what} "${key}" is there twice`);
+    all.set(key, value);
+  }
+  return all;
+}
+
 /** An Office file as its parts, whose names are compared as Office does. */
 function open(bytes: Buffer) {
-  const parts = new Map(
+  const parts = once(
     readZip(bytes).map((entry) => [plainName(entry.name), entry] as const),
+    "the part",
   );
   const read = (name: string) => {
     const entry = parts.get(plainName(name));
     if (entry === undefined) throw new Error(`the file has no ${name}`);
     return entry.bytes();
   };
-  const xml = (name: string) => {
+  const words = (name: string) => {
     const data = read(name);
     const kind =
       data[0] === 0xff && data[1] === 0xfe
@@ -86,13 +100,14 @@ function open(bytes: Buffer) {
         : data[0] === 0xfe && data[1] === 0xff
           ? "utf-16be"
           : "utf-8";
-    return parse(new TextDecoder(kind).decode(data));
+    return new TextDecoder(kind).decode(data);
   };
+  const xml = (name: string) => parse(words(name));
   const relations = (of: string): ReadonlyMap<string, Relation> => {
     const { dir, base } = path.posix.parse(of);
     const name = path.posix.join(dir, "_rels", `${base}.rels`);
     if (!parts.has(plainName(name))) return new Map();
-    return new Map(
+    return once(
       children(xml(name)).map((one) => {
         const outside = attribute(one, "TargetMode") === "External";
         const target = attribute(one, "Target") ?? "";
@@ -107,13 +122,35 @@ function open(bytes: Buffer) {
           },
         ] as const;
       }),
+      `${name}: the relation`,
     );
   };
   const main = [...relations("").values()].find(
     ({ kind }) => kind === "officeDocument",
   );
   if (main === undefined) throw new Error("the file names no main part");
-  return { parts, read, xml, relations, main: main.target };
+  /** Whether any part names macros, whatever the part with them is called. */
+  const macros = [...parts.keys()].some(
+    (name) =>
+      /(?:^|\/)vbaproject[^/]*$/.test(name) ||
+      (/(?:\.rels|^\[content_types\]\.xml)$/.test(name) &&
+        /vbaProject|macroEnabled/i.test(words(name))),
+  );
+  return { parts, read, xml, relations, macros, main: main.target };
+}
+
+/** The relation that an element names, when it is of a kind that belongs there. */
+function linked(
+  all: ReadonlyMap<string, Relation>,
+  element: Element | undefined,
+  ...kinds: ReadonlyArray<string>
+): Relation | undefined {
+  const found = all.get(attribute(element, "id", RELATIONS) ?? "");
+  if (found !== undefined && !kinds.includes(found.kind))
+    throw new Error(
+      `a relation of the kind "${found.kind}" stands where "${kinds[0] ?? ""}" belongs`,
+    );
+  return found;
 }
 
 /** `$B$2:$C$3` as numbers of rows and columns from 1. */
@@ -140,9 +177,10 @@ function corners(area: string) {
 function cellsOf(bytes: Buffer) {
   const book = open(bytes);
   const links = book.relations(book.main);
-  const shared = [...links.values()].find(
+  const [shared, ...more] = [...links.values()].filter(
     ({ kind }) => kind === "sharedStrings",
   );
+  if (more.length > 0) throw new Error("the workbook has two lists of texts");
   const words = (of: Element) =>
     below(of)
       .filter((one) => one.name === "t" && SHEETS.includes(one.space))
@@ -150,48 +188,55 @@ function cellsOf(bytes: Buffer) {
       .join("");
   const texts =
     shared === undefined ? [] : children(book.xml(shared.target)).map(words);
-  const sheets = new Map(
+  const sheets = once(
     children(child(book.xml(book.main), SHEETS, "sheets") ?? NOTHING).map(
-      (one) =>
-        [
-          attribute(one, "name") ?? "",
-          links.get(attribute(one, "id", RELATIONS) ?? "")?.target ?? "",
-        ] as const,
+      (one) => [attribute(one, "name") ?? "", one] as const,
     ),
+    "the sheet",
   );
+  const valueOf = (cell: Element) => {
+    const value = child(cell, SHEETS, "v");
+    const raw = text(value);
+    const kind = attribute(cell, "t") ?? "n";
+    if (kind === "inlineStr") return `t:${words(cell)}`;
+    if (value === undefined) return "-";
+    if (kind === "e") return `e:${raw}`;
+    if (kind === "str" || kind === "d") return `t:${raw}`;
+    const shown =
+      kind === "n" && isNumber(raw)
+        ? `n:${raw.trim()}`
+        : kind === "b" && /^[01]$/.test(raw.trim())
+          ? `b:${raw.trim() === "1" ? "True" : "False"}`
+          : kind === "s" && /^\d+$/.test(raw.trim())
+            ? texts[Number(raw)]
+            : undefined;
+    if (shown === undefined)
+      throw new Error(
+        `the cell ${attribute(cell, "r") ?? ""} says "${raw}", which is no value of the kind "${kind}"`,
+      );
+    return kind === "s" ? `t:${shown}` : shown;
+  };
   const read = new Map<string, ReadonlyMap<string, string>>();
   const sheet = (name: string) => {
     const known = read.get(name);
     if (known !== undefined) return known;
-    const part = sheets.get(name);
+    const part = linked(links, sheets.get(name), "worksheet")?.target;
     if (part === undefined)
       throw new Error(`the workbook has no sheet "${name}"`);
-    const values = new Map<string, string>();
-    for (const cell of below(book.xml(part))) {
-      if (cell.name !== "c" || !SHEETS.includes(cell.space)) continue;
-      const value = child(cell, SHEETS, "v");
-      const raw = text(value);
-      const kind = attribute(cell, "t") ?? "n";
-      const at = corners(attribute(cell, "r") ?? "");
-      if (at === undefined)
-        throw new Error("a cell of the workbook has no place");
-      values.set(
-        `${String(at.top)}:${String(at.left)}`,
-        kind === "inlineStr"
-          ? `t:${words(cell)}`
-          : value === undefined
-            ? "-"
-            : kind === "s"
-              ? `t:${texts[Number(raw)] ?? ""}`
-              : kind === "b"
-                ? `b:${raw === "1" ? "True" : "False"}`
-                : kind === "e"
-                  ? `e:${raw}`
-                  : kind === "n"
-                    ? `n:${raw}`
-                    : `t:${raw}`,
-      );
-    }
+    const values = once(
+      below(book.xml(part))
+        .filter((one) => one.name === "c" && SHEETS.includes(one.space))
+        .map((cell) => {
+          const at = corners(attribute(cell, "r") ?? "");
+          if (at === undefined)
+            throw new Error("a cell of the workbook has no place");
+          return [
+            `${String(at.top)}:${String(at.left)}`,
+            valueOf(cell),
+          ] as const;
+        }),
+      "the cell in the row and column",
+    );
     read.set(name, values);
     return values;
   };
@@ -226,6 +271,8 @@ export interface Series {
   readonly name: string;
   readonly nameAt: Area | undefined;
   readonly numbers: Kept;
+  /** What is wrong with its points. */
+  readonly faults: ReadonlyArray<string>;
 }
 export interface Chart {
   /** The slide from 1, and the place among the charts of that slide from 0. */
@@ -247,32 +294,54 @@ function areaOf(formula: string): Area | undefined {
   return { sheet: (found[1] ?? found[2] ?? "").replaceAll("''", "'"), area };
 }
 
+/** A number as XML writes it. JavaScript also takes an empty text for 0, and "0x10" for 16. */
 const isNumber = (value: string) =>
-  value.trim() !== "" && Number.isFinite(Number(value));
+  /^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?\s*$/i.test(value) &&
+  Number.isFinite(Number(value));
+
+/** The points of a series. `ptCount` says how many there are, and a gap has no point. */
+function pointsOf(cache: Element | undefined): ReadonlyArray<string> {
+  if (cache === undefined) return [];
+  const all = children(cache);
+  const counts = all.filter((one) => one.name === "ptCount");
+  const count = attribute(counts[0], "val") ?? "";
+  if (counts.length !== 1 || !/^\d{1,7}$/.test(count))
+    throw new Error("it doesn't say once how many points it has");
+  const kept = once(
+    all
+      .filter((one) => one.name === "pt")
+      .map((one) => {
+        const place = attribute(one, "idx") ?? "";
+        if (!/^\d+$/.test(place) || Number(place) >= Number(count))
+          throw new Error(`its point "${place}" isn't one of its ${count}`);
+        const value = text(child(one, CHART, "v"));
+        if (!isNumber(value) && !value.startsWith("#"))
+          throw new Error(`its point ${place} says "${value}"`);
+        return [
+          String(Number(place)),
+          isNumber(value) ? `n:${value.trim()}` : `e:${value}`,
+        ] as const;
+      }),
+    "its point",
+  );
+  return Array.from(
+    { length: Number(count) },
+    (_, i) => kept.get(String(i)) ?? "-",
+  );
+}
 
 function seriesOf(ser: Element): Series {
   const values = child(ser, CHART, "val", "yVal");
   const link = child(values, CHART, "numRef");
   const cache =
     child(link, CHART, "numCache") ?? child(values, CHART, "numLit");
-  const points = cache === undefined ? [] : children(cache);
-  const count = Number(
-    attribute(
-      points.find((one) => one.name === "ptCount"),
-      "val",
-    ) ?? "0",
-  );
-  const kept = new Map(
-    points
-      .filter((one) => one.name === "pt")
-      .map((one) => {
-        const value = text(child(one, CHART, "v"));
-        return [
-          Number(attribute(one, "idx")),
-          isNumber(value) ? `n:${value.trim()}` : `e:${value}`,
-        ] as const;
-      }),
-  );
+  let points: ReadonlyArray<string> = [];
+  const faults: Array<string> = [];
+  try {
+    points = pointsOf(cache);
+  } catch (error) {
+    faults.push(error instanceof Error ? error.message : String(error));
+  }
   const title = child(ser, CHART, "tx");
   const titleLink = child(title, CHART, "strRef");
   const named = child(titleLink, CHART, "strCache");
@@ -290,11 +359,9 @@ function seriesOf(ser: Element): Series {
     nameAt: areaOf(text(child(titleLink, CHART, "f"))),
     numbers: {
       area: areaOf(text(child(link, CHART, "f"))),
-      values: Array.from(
-        { length: Math.min(count, 1_000_000) },
-        (_, i) => kept.get(i) ?? "-",
-      ),
+      values: points,
     },
+    faults,
   };
 }
 
@@ -349,13 +416,22 @@ function chartOf(
   const series = below(space)
     .filter((one) => one.name === "ser" && CHART.includes(one.space))
     .map(seriesOf);
-  const external = child(space, CHART, "externalData");
-  const relation = deck
-    .relations(name)
-    .get(attribute(external, "id", RELATIONS) ?? "");
   const faults: Array<string> = [];
+  let relation: Relation | undefined;
+  try {
+    relation = linked(
+      deck.relations(name),
+      child(space, CHART, "externalData"),
+      "package",
+      "oleObject",
+    );
+    if (relation === undefined) faults.push("it names no workbook");
+  } catch (error) {
+    faults.push(`its workbook can't be found: ${String(error)}`);
+  }
   if (series.length === 0) faults.push("it has no series");
-  for (const { name: title, numbers } of series) {
+  for (const { name: title, numbers, faults: wrong } of series) {
+    faults.push(...wrong.map((one) => `its series "${title}": ${one}`));
     if (!numbers.values.some((value) => value.startsWith("n:")))
       faults.push(`its series "${title}" has no numbers`);
     if (numbers.area === undefined)
@@ -368,8 +444,7 @@ function chartOf(
     series,
     faults,
   };
-  if (relation === undefined) faults.push("it names no workbook");
-  else if (!relation.outside)
+  if (relation?.outside === false)
     try {
       const cells = cellsOf(deck.read(relation.target));
       for (const { at, values } of areas(chart))
@@ -401,7 +476,7 @@ export function readDeck(bytes: Buffer): Deck {
   const slides = (list === undefined ? [] : children(list))
     .filter((one) => one.name === "sldId")
     .map((one) => {
-      const to = links.get(attribute(one, "id", RELATIONS) ?? "");
+      const to = linked(links, one, "slide");
       if (to === undefined) throw new Error("a slide has no part");
       return to.target;
     });
@@ -410,7 +485,7 @@ export function readDeck(bytes: Buffer): Deck {
     return below(deck.xml(slide))
       .filter((one) => one.name === "chart" && CHART.includes(one.space))
       .map((one, index) => {
-        const to = targets.get(attribute(one, "id", RELATIONS) ?? "");
+        const to = linked(targets, one, "chart");
         if (to === undefined || to.outside)
           return {
             slide: i + 1,
@@ -424,9 +499,7 @@ export function readDeck(bytes: Buffer): Deck {
   });
   return {
     slides: slides.length,
-    macros: [...deck.parts.keys()].some((name) =>
-      /(?:^|\/)vbaproject[^/]*$/.test(name),
-    ),
+    macros: deck.macros,
     charts,
     first: slides[0] ?? "",
   };
