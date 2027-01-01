@@ -113,6 +113,11 @@ const ROWS: ReadonlyArray<
     /^tests\/npm\/(?:browser|node|worker)\.ts$/,
     () => ["tests/npm-package.test.ts"],
   ],
+  // The test starts the first one by its path, and that one starts or reads the others.
+  [
+    /^tests\/powerpoint\/(?:(?:open|charts)\.ts|(?:stand-ins\/)?\w+\.ps1)$/,
+    () => ["tests/affected.test.ts", "tests/powerpoint.test.ts"],
+  ],
   // Someone starts these by hand.
   [
     /^tests\/calamine\/|^tests\/powerpoint\/README\.md$|^tests\/(?:excel|decks)\/(?:sdk\/|\w+\.(?:py|ps1)$)/,
