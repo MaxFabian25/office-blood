@@ -181,7 +181,7 @@ function removeExactly(
     };
   }
   try {
-    for (const name of [...files.keys()]) {
+    for (const name of files.keys()) {
       fs.unlinkSync(path.join(folder, name));
       files.delete(name);
     }
