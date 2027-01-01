@@ -254,7 +254,7 @@ async function make(row: Row, i: number): Promise<string> {
       : run("gallery", row.make[1], from, made, png));
   if (code !== 0 || !fs.existsSync(made))
     throw new Error(`${name} wasn't made: ${err}${out}`);
-  fs.renameSync(made, to);
+  fs.linkSync(made, to);
   // These rules compare a deck with the one before its change, and a new deck has none.
   const faults =
     row.make === "scene"
@@ -288,6 +288,7 @@ Each file was made by \`pptx-blood\`. PowerPoint should open each one without of
 | --- | --- | --- |
 ${lines.join("\n")}
 `,
+  { flag: "wx" },
 );
 console.log(
   `${String(lines.length)} decks are in ${folder}, and README.md there says what each should show.`,
