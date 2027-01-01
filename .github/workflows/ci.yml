@@ -25,8 +25,8 @@ jobs:
       fail-fast: false
       matrix:
         target: [linux-x64, linux-arm64, macos-arm64]
-        # A pull request shares its tests between two machines of each system. `.effect-tests.json` says which ones are in `decks`, and `rest` has all others.
-        part: ${{ fromJSON(github.event_name == 'pull_request' && '["decks", "rest"]' || '["all"]') }}
+        # A pull request shares its tests between three machines of each system. `.effect-tests.json` names those of two, and `rest` has all others.
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["deck-growth", "deck-products", "rest"]' || '["all"]') }}
         include:
           - target: linux-x64
             runner: ubuntu-24.04
