@@ -152,7 +152,9 @@ export const SHOWN = Object.fromEntries(
       slides: 2,
       charts: Array.from({ length: charts?.count ?? 0 }, (_, i) => ({
         slide: 2,
-        name: `Chart ${String(i + 1)}`,
+        id: i + 1,
+        // As PowerPoint calls a chart in a placeholder, whatever its name in the file is.
+        name: `Content Placeholder ${String(i + 1)}`,
         sheet: "S1",
         // 0xB0D7019E as PowerPoint gives it, with a sign.
         fails: charts?.isOld === true ? 0xb0d7019e - 2 ** 32 : 0,

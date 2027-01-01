@@ -198,7 +198,7 @@ type Job =
         readonly charts: ReadonlyArray<{
           readonly number: number;
           readonly slide: number;
-          readonly name: string;
+          readonly id: number;
           readonly sheet: string | null;
           readonly cells: ReadonlyArray<string>;
         }>;
@@ -440,7 +440,7 @@ function judge({ row, deck, isOld }: Good, answer: Answer, folder: string) {
   const slides = answer.of("slides")[0]?.count;
   for (const { title, words } of answer.of("dialog"))
     row.faults.push(
-      `A dialog came up, "${title}": ${words.join(" / ") || "(no words)"}`,
+      `PowerPoint says, in "${title}": ${words.join(" / ") || "(no words)"}`,
     );
   row.faults.push(...answer.faults);
   if (answer.lines.length === 0) {
@@ -534,7 +534,7 @@ function judgeDamaged(
   const dialogs = answer.of("dialog");
   for (const { process, words } of dialogs)
     row.notes.push(
-      `A dialog${own.has(process) ? "" : " over a PowerPoint that has none of these decks"} says: ${words.join(" / ") || "(no words)"}`,
+      `PowerPoint${own.has(process) ? "" : ", one that has none of these decks,"} says: ${words.join(" / ") || "(no words)"}`,
     );
   if (answer.of("open").length > 0)
     row.faults.push(
@@ -551,7 +551,7 @@ function judgeDamaged(
     )
   )
     row.unchecked.push(
-      "No dialog offers to repair this deck, so nobody knows whether PowerPoint noticed the damage",
+      "PowerPoint doesn't offer to repair this deck, so nobody knows whether PowerPoint noticed the damage",
     );
   row.faults.push(...answer.faults);
 }
@@ -679,7 +679,7 @@ async function main(given: ReadonlyArray<string>): Promise<number> {
       charts: charts.map((chart, i) => ({
         number: i + 1,
         slide: chart.slide,
-        name: chart.name,
+        id: chart.id,
         sheet: chart.sheet ?? null,
         cells: [
           ...new Set(

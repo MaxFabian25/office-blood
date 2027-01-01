@@ -37,13 +37,27 @@ namespace OfficeBlood {
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr target, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
-    public static long ProcessOf(long window) { uint id; GetWindowThreadProcessId(new IntPtr(window), out id); return id; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    static long ProcessOf(IntPtr window) { uint id; GetWindowThreadProcessId(window, out id); return id; }
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window, Visit visit, IntPtr data);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     static string ClassOf(IntPtr window) { var text = new StringBuilder(256); GetClassName(window, text, 256); return text.ToString(); }
+    /// The programs with a window of PowerPoint whose title starts with this.
+    public static long[] Showing(string caption) {
+      var found = new HashSet<long>();
+      EnumWindows((window, data) => {
+        var title = new StringBuilder(1024); GetWindowText(window, title, 1024);
+        if (ClassOf(window) == "PPTFrameClass" && title.ToString().StartsWith(caption + " ", StringComparison.Ordinal)) { found.Add(ProcessOf(window)); }
+        return true;
+      }, IntPtr.Zero);
+      var all = new long[found.Count]; found.CopyTo(all); return all;
+    }
     /// The windows that stand over a program or in its place. While a frame takes no input, every other window of some size is one.
     public static long[] Dialogs(long process) {
       var others = new List<IntPtr>(); var blocked = false;
       EnumWindows((window, data) => {
-        if (ProcessOf(window.ToInt64()) != process || !IsWindowVisible(window)) { return true; }
+        if (ProcessOf(window) != process || !IsWindowVisible(window)) { return true; }
         var name = ClassOf(window);
         if (name == "PPTFrameClass" || name == "MDIFrameClass" || name == "screenClass" || name == "MsoSplash") { blocked |= !IsWindowEnabled(window); }
         else { others.Add(window); }
@@ -59,15 +73,56 @@ namespace OfficeBlood {
       }
       return found.ToArray();
     }
-    /// What a window shows below its title, at twice its size, for a dialog that draws its words itself.
+    /// The windows of PowerPoint that show no deck. PowerPoint offers a repair in one of them, in place of the slides.
+    public static long[] WithoutDeck(long process) {
+      var found = new List<long>();
+      EnumWindows((window, data) => {
+        var title = new StringBuilder(1024); GetWindowText(window, title, 1024);
+        if (ProcessOf(window) == process && IsWindowVisible(window) && ClassOf(window) == "PPTFrameClass" && title.ToString() == "PowerPoint") { found.Add(window.ToInt64()); }
+        return true;
+      }, IntPtr.Zero);
+      return found.ToArray();
+    }
+    /// The place of the slides in a window of PowerPoint, or nothing.
+    static Rectangle Inside(IntPtr window) {
+      var inside = Rectangle.Empty;
+      EnumChildWindows(window, (child, data) => {
+        if (ClassOf(child) != "MDIClient") { return true; }
+        Box box; GetWindowRect(child, out box); var zero = new Point(0, 0); ClientToScreen(window, ref zero);
+        inside = Rectangle.FromLTRB(box.Left - zero.X, box.Top - zero.Y, box.Right - zero.X, box.Bottom - zero.Y);
+        return false;
+      }, IntPtr.Zero);
+      return inside;
+    }
+    /// What a window shows below its title, at twice its size, for a dialog that draws its words itself. Of a window of PowerPoint, it takes
+    /// only the place of the slides.
     public static byte[] Picture(long window) {
-      Box box; GetClientRect(new IntPtr(window), out box);
-      using (var plain = new Bitmap(Math.Max(1, box.Right - box.Left), Math.Max(1, box.Bottom - box.Top))) {
-        using (var on = Graphics.FromImage(plain)) { var target = on.GetHdc(); PrintWindow(new IntPtr(window), target, 3); on.ReleaseHdc(target); }
+      var before = SetThreadDpiAwarenessContext(new IntPtr(-4));
+      try { return PictureOf(new IntPtr(window)); } finally { SetThreadDpiAwarenessContext(before); }
+    }
+    static byte[] PictureOf(IntPtr window) {
+      Box box; GetClientRect(window, out box);
+      using (var whole = new Bitmap(Math.Max(1, box.Right - box.Left), Math.Max(1, box.Bottom - box.Top))) {
+        using (var on = Graphics.FromImage(whole)) { var target = on.GetHdc(); PrintWindow(window, target, 3); on.ReleaseHdc(target); }
+        var inside = ClassOf(window) == "PPTFrameClass" ? Rectangle.Intersect(Inside(window), new Rectangle(0, 0, whole.Width, whole.Height)) : Rectangle.Empty;
+        using (var plain = inside.IsEmpty ? new Bitmap(whole) : whole.Clone(inside, whole.PixelFormat))
         using (var large = new Bitmap(plain, plain.Width * 2, plain.Height * 2)) using (var to = new System.IO.MemoryStream()) {
           large.Save(to, System.Drawing.Imaging.ImageFormat.Png); return to.ToArray();
         }
       }
+    }
+  }
+  public static class Shell {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct Info {
+      public int Size; public uint Mask; public IntPtr Window; public string Verb, File, Parameters, Directory; public int Show;
+      public IntPtr Instance, Ids; public string Class; public IntPtr Key; public uint Hot; public IntPtr Icon, Process;
+    }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ShellExecuteEx(ref Info info);
+    /// What a double-click does on a file of this class.
+    public static void Open(string file, string name) {
+      var info = new Info { Mask = 1, File = file, Show = 1, Class = name }; info.Size = Marshal.SizeOf(info);
+      if (!ShellExecuteEx(ref info)) { throw new System.ComponentModel.Win32Exception(); }
     }
   }
   public static class Files {
@@ -117,15 +172,17 @@ function Get-ProcessList {
     @{ id = $process.Id; name = $process.ProcessName.ToUpperInvariant(); start = $start }
   }
 }
-function Get-WindowProcess([long] $window) { [OfficeBlood.Desktop]::ProcessOf($window) }
+function Get-Showing([string] $caption) { [OfficeBlood.Desktop]::Showing($caption) }
 
 function Get-RunningPowerPoint([string] $deck) {
   try { return [Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application') } catch [Runtime.InteropServices.COMException] { }
   $open = [OfficeBlood.Running]::Document($deck)
   if ($open) { $open.Application }
 }
+# Windows gets the class too, because it asks for a program when nobody has chosen one for .pptm yet, and another one may have .pptx.
 function Open-LikeDoubleClick([string] $file) {
-  [void][Diagnostics.Process]::Start((New-Object Diagnostics.ProcessStartInfo $file -Property @{ UseShellExecute = $true }))
+  $class = if ([IO.Path]::GetExtension($file) -eq '.pptm') { 'PowerPoint.ShowMacroEnabled.12' } else { 'PowerPoint.Show.12' }
+  [OfficeBlood.Shell]::Open($file, $class)
 }
 function Get-FreeMemory { [math]::Round((Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 20).FreePhysicalMemory / 1MB, 1) }
 
@@ -168,6 +225,14 @@ function Get-Dialogs([int] $process) {
     } catch { }
     try { $drawn = Read-Picture ([OfficeBlood.Desktop]::Picture($window)); $rest = $drawn; foreach ($name in $buttons) { $rest = $rest -replace [regex]::Escape($name), '' }; if ($rest -match '\p{L}{2}') { $words += "(in its picture) $drawn" } } catch { }
     @{ window = $window; title = $title; words = @($words | Select-Object -Unique) }
+  }
+}
+
+# What PowerPoint says in each window that shows no deck, such as its offer to repair one. Nothing tells a screen reader these words.
+function Get-Messages([int] $process) {
+  foreach ($window in [OfficeBlood.Desktop]::WithoutDeck($process)) {
+    $drawn = Read-Picture ([OfficeBlood.Desktop]::Picture($window))
+    if ($drawn -match '\p{L}{2}') { @{ window = $window; title = 'PowerPoint'; words = @($drawn) } }
   }
 }
 

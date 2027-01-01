@@ -14,7 +14,7 @@ function Send-Event([string] $event, [string] $path = '', [int] $chart = 0) {
 }
 function New-Process([string] $name) {
   $World.next += 4
-  $process = [pscustomobject]@{ id = [int] $World.next; name = $name; decks = @(); books = 0; dialogs = @() }
+  $process = [pscustomobject]@{ id = [int] $World.next; name = $name; decks = @(); books = 0; dialogs = @(); messages = @() }
   $World.processes += $process
   Save-World
   $process
@@ -41,7 +41,7 @@ function Get-ProcessList {
   @{ id = $PID; name = 'POWERSHELL' }
   foreach ($one in $World.processes) { @{ id = $one.id; name = $one.name } }
 }
-function Get-WindowProcess([long] $window) { [int] ($window / 10) }
+function Get-Showing([string] $caption) { @(Get-Alive 'POWERPNT' | Where-Object { @($_.decks | Where-Object { (Split-Path -Leaf $_.path) -ceq $caption }).Count -gt 0 } | ForEach-Object { $_.id }) }
 function Get-FreeMemory { 4.5 }
 function Get-RealFolder([string] $folder) {
   if ($folder -match 'missing') { throw 'Windows cannot find it' }
@@ -94,16 +94,16 @@ function New-List($items) {
   $list
 }
 function New-DeckObject($deck) {
-  $object = [pscustomobject]@{ deck = $deck; shown = $Decks.$(Split-Path -Leaf $deck.path); FullName = $deck.path; ReadOnly = [int] $World.readOnly }
+  $object = [pscustomobject]@{ deck = $deck; shown = $Decks.$(Split-Path -Leaf $deck.path); FullName = $deck.path; ReadOnly = [int] $World.readOnly; Windows = (New-List @([pscustomobject]@{ Caption = (Split-Path -Leaf $deck.path) })) }
   Add-Ends $object 'a deck'
   Add-Getter $object 'Slides' {
     $slides = for ($i = 1; $i -le $this.shown.slides; $i++) {
-      $shapes = @([pscustomobject]@{ Type = 1; HasChart = 0; Name = 'Title' })
+      $shapes = @([pscustomobject]@{ Type = 1; HasChart = 0; Id = 1; Name = 'Title' })
       $number = 0
       foreach ($chart in $this.shown.charts) {
         $number++
         if ($chart.slide -ne $i) { continue }
-        $shape = [pscustomobject]@{ Type = 3; HasChart = -1; Name = $chart.name; Chart = (New-ChartObject $this.deck $chart $number) }
+        $shape = [pscustomobject]@{ Type = 3; HasChart = -1; Id = [int] $chart.id; Name = $chart.name; Chart = (New-ChartObject $this.deck $chart $number) }
         # Every second chart is in a group, where a slide shows it too.
         $shapes += if ($number % 2) { $shape } else { [pscustomobject]@{ Type = 6; GroupItems = (New-List @($shape)) } }
       }
@@ -125,7 +125,7 @@ function Get-RunningPowerPoint([string] $deck) {
   Send-Event 'ask-powerpoint' $deck
   $process = @(Get-Alive 'POWERPNT' | Where-Object { @($_.decks).Count -gt 0 })[0]
   if (-not $process) { return }
-  $object = [pscustomobject]@{ process = $process; HWND = [int] ($process.id * 10); Version = '16.0'; Build = '20625' }
+  $object = [pscustomobject]@{ process = $process; Version = '16.0'; Build = '20625' }
   Add-Ends $object 'PowerPoint'
   Add-Getter $object 'Presentations' { New-List @($this.process.decks | ForEach-Object { New-DeckObject $_ }) }
   $object
@@ -137,11 +137,16 @@ function Open-LikeDoubleClick([string] $file) {
   if ($World.skip) { return }
   $process = @(Get-Alive 'POWERPNT')[0]
   if (-not $process) { $process = New-Process 'POWERPNT' }
-  if ((Split-Path -Leaf $file) -eq 'one-slide-is-cut.pptx') { if ($World.damage) { $process.dialogs += [pscustomobject]@{ window = 77; title = 'Microsoft PowerPoint'; words = @($World.damage) } } }
+  if ((Split-Path -Leaf $file) -eq 'one-slide-is-cut.pptx') { if ($World.damage) { $process.messages += [pscustomobject]@{ window = 77; title = 'PowerPoint'; words = @($World.damage) } } }
   else { $process.decks += [pscustomobject]@{ path = $file } }
   Save-World
 }
 function Get-Dialogs([int] $process) {
   Send-Event 'dialogs'
   foreach ($one in @($World.processes | Where-Object { $_.id -eq $process })[0].dialogs) { if ($one) { @{ window = $one.window; title = $one.title; words = @($one.words) } } }
+}
+# The real PowerPoint offers a repair in a window of its own, with no dialog.
+function Get-Messages([int] $process) {
+  Send-Event 'messages'
+  foreach ($one in @($World.processes | Where-Object { $_.id -eq $process })[0].messages) { if ($one) { @{ window = $one.window; title = $one.title; words = @($one.words) } } }
 }

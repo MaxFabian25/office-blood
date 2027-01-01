@@ -24,7 +24,7 @@ test.concurrent(
     expect(log).toEqual(clicked(...numbers));
     expect(processes.map(({ name }) => name)).toEqual(["POWERPNT", "EXCEL"]);
     expect(processes[0]?.decks.length).toBe(6);
-    expect(processes[0]?.dialogs.length).toBe(1);
+    expect(processes[0]?.messages.length).toBe(1);
     // 5 charts of deck 06, 4 of deck 15 and 2 of deck 27.
     expect(processes[1]?.books).toBe(11);
     for (const number of numbers) {
@@ -129,8 +129,8 @@ test.concurrent(
       on: `if ($event -eq 'click' -and $deck -eq 'on') { $p = New-Process 'POWERPNT'; $p.dialogs += [pscustomobject]@{ window = 5; title = 'x'; words = @('${DAMAGE}') }; Save-World }`,
     });
     expect(code).toBe(3);
-    expect(out).toContain("over a PowerPoint that has none of these decks");
-    expect(out).toContain("No dialog offers to repair this deck");
+    expect(out).toContain("one that has none of these decks");
+    expect(out).toContain("PowerPoint doesn't offer to repair this deck");
   },
 );
 
@@ -179,7 +179,7 @@ test.concurrent(
     });
     expect(code).toBe(1);
     expect(out).toContain(
-      'A dialog came up, "Microsoft PowerPoint": Repair it?',
+      'PowerPoint says, in "Microsoft PowerPoint": Repair it?',
     );
     expect(log).toEqual([`double-clicked ${nameOf("24")}`]);
     expect(out).toContain(
@@ -188,6 +188,34 @@ test.concurrent(
     expect(out).toContain(
       "It wasn't opened, because the program stopped before",
     );
+  },
+);
+
+test.concurrent(
+  "a good deck that PowerPoint offers to repair is a fault with its words, and the later decks are opened",
+  async () => {
+    const { code, out, log } = await open({
+      only: ["24", "27"],
+      on: `if ($event -eq 'click' -and $deck -eq '24') { $World.skip = $true; $p = New-Process 'POWERPNT'; $p.messages += [pscustomobject]@{ window = 5; title = 'PowerPoint'; words = @('Shall I repair it?') }; Save-World }`,
+    });
+    expect(code).toBe(1);
+    expect(out).toContain('PowerPoint says, in "PowerPoint": Shall I repair');
+    expect(out).toContain(`## ${nameOf("27")}: good`);
+    expect(out).toContain("## a deck with a damaged slide: good");
+    expect(log).toEqual(clicked("24", "27"));
+  },
+);
+
+test.concurrent(
+  "words that PowerPoint shows only while it opens a deck aren't a message",
+  async () => {
+    const { code, out } = await open({
+      only: ["24"],
+      on: `if ($event -eq 'click' -and $deck -eq '24') { $World.skip = $true; $p = New-Process 'POWERPNT'; $p.messages += [pscustomobject]@{ window = 5; title = 'PowerPoint'; words = @('Opening') }; $script:shown = $World.clock + 15000; $script:late = $path; Save-World }
+if ($event -eq 'wait' -and $script:late -and $World.clock -ge $script:shown) { $World.processes[0].messages = @(); $World.processes[0].decks += [pscustomobject]@{ path = $script:late }; $script:late = $null; Save-World }`,
+    });
+    expect(code, out).toBe(0);
+    expect(out).not.toContain("Opening");
   },
 );
 

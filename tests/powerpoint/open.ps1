@@ -51,7 +51,7 @@ function Get-Why($record) {
 $source = Join-Path $Office 'office.ps1'
 Doing 'to load office.ps1'
 . $source
-foreach ($name in 'Get-Moment', 'Wait-Moment', 'Get-ProcessList', 'Get-RunningPowerPoint', 'Get-WindowProcess', 'Get-Dialogs', 'Open-LikeDoubleClick', 'Get-OfficeSettings', 'Get-RealFolder', 'Get-FreeMemory') {
+foreach ($name in 'Get-Moment', 'Wait-Moment', 'Get-ProcessList', 'Get-RunningPowerPoint', 'Get-Showing', 'Get-Dialogs', 'Get-Messages', 'Open-LikeDoubleClick', 'Get-OfficeSettings', 'Get-RealFolder', 'Get-FreeMemory') {
   $found = Get-Command $name -CommandType Function -ErrorAction SilentlyContinue
   if (-not $found -or -not $found.ScriptBlock.File) { throw "$source has no $name" }
 }
@@ -102,7 +102,7 @@ function Get-Programs([string[]] $names) {
 }
 
 # ---- A deck
-# The open deck with exactly this path and the ID of its PowerPoint, or nothing.
+# The open deck with exactly this path and the ID of its PowerPoint, or nothing. PowerPoint doesn't say its ID, so the title of the window does.
 function Find-Deck([string] $path) {
   $app = Get-RunningPowerPoint $path
   if (-not $app) { return }
@@ -111,7 +111,10 @@ function Find-Deck([string] $path) {
   for ($i = 1; $i -le $count; $i++) {
     $deck = $all.Item($i)
     if ([string]::Equals((Read-Text (Ask $deck 'FullName') 'A deck'), $path, [StringComparison]::OrdinalIgnoreCase)) {
-      return @{ deck = $deck; process = (Get-WindowProcess (Read-Count (Ask $app 'HWND') 'PowerPoint')); version = "$(Ask $app 'Version').$(Ask $app 'Build')" }
+      $window = (Ask-List $deck 'Windows' 'A deck').Item(1)
+      $processes = @(Get-Showing (Read-Text (Ask $window 'Caption') 'A window'))
+      if ($processes.Count -ne 1) { throw "$($processes.Count) programs show a window with the title of this deck" }
+      return @{ deck = $deck; process = $processes[0]; version = "$(Ask $app 'Version').$(Ask $app 'Build')" }
     }
   }
 }
@@ -135,26 +138,50 @@ function Read-Dialogs {
   $isThere
 }
 
-# Opens a deck, and waits until PowerPoint shows it or a dialog.
+# What PowerPoint says in a window in place of a deck. It says "Opening" there too, so the same words have to stand for 20 seconds. Each
+# window is said once, and $true says that there is a new one. PowerPoint still answers then.
+$Messages = @{}
+function Read-Messages {
+  $isNew = $false
+  foreach ($process in Get-Programs 'POWERPNT') {
+    foreach ($message in @(Get-Messages $process.id)) {
+      if (-not $message) { continue }
+      $key = "$($process.id)-$($message.window)"
+      $text = $message.words -join "`n"
+      $known = $Messages[$key]
+      if (-not $known -or $known.text -cne $text) { $Messages[$key] = @{ text = $text; since = (Get-Moment); isSaid = $false } }
+      elseif (-not $known.isSaid -and (Get-Moment) - $known.since -ge 20000) {
+        $known.isSaid = $true
+        $isNew = $true
+        Say @{ kind = 'dialog'; process = $process.id; title = [string] $message.title; words = @($message.words) }
+      }
+    }
+  }
+  $isNew
+}
+
+# Opens a deck, and waits until PowerPoint shows it, a dialog, or a message in its place.
 function Open-Deck([string] $path) {
   Doing 'what comes up after the double-click'
   Open-LikeDoubleClick $path
   $until = (Get-Moment) + 90000
   $found = $null
   $isBlocked = $false
+  $isRefused = $false
   $why = $null
-  while (-not $found -and -not $isBlocked -and (Get-Moment) -lt $until) {
+  while (-not $found -and -not $isBlocked -and -not $isRefused -and (Get-Moment) -lt $until) {
     Wait-Moment 500
     # A dialog comes first, because PowerPoint may not answer while one is open.
     $isBlocked = Read-Dialogs
     if ($isBlocked) { break }
     try { $found = Find-Deck $path } catch { $why = Get-Why $_ }
+    if (-not $found) { $isRefused = Read-Messages }
   }
   # Another dialog can still come, or its words can change.
   $until = (Get-Moment) + 2000
   while ((Get-Moment) -lt $until) { Wait-Moment 500; $isBlocked = (Read-Dialogs) -or $isBlocked }
-  if (-not $found -and -not $isBlocked) { Fault "PowerPoint showed neither the deck nor a dialog$(if ($why) { ": $why" })" }
-  @{ found = $found; isBlocked = $isBlocked }
+  if (-not $found -and -not $isBlocked -and -not $isRefused) { Fault "PowerPoint showed neither the deck nor a dialog$(if ($why) { ": $why" })" }
+  @{ found = $found; isBlocked = $isBlocked; isRefused = $isRefused }
 }
 
 # Each picture comes under a name that nobody knows, and then gets its own one. Windows refuses that when a file has the name already, so a
@@ -178,7 +205,7 @@ function Get-Charts($shapes, [int] $slide) {
     $shape = $shapes.Item($i)
     # 6 is a group. It lists the shapes of inner groups too.
     if ((Read-Count (Ask $shape 'Type') 'A shape') -eq 6) { Get-Charts (Ask-List $shape 'GroupItems' 'A group') $slide }
-    elseif (Read-Truth (Ask $shape 'HasChart') 'A shape') { @{ slide = $slide; name = (Read-Text (Ask $shape 'Name') 'A shape'); shape = $shape } }
+    elseif (Read-Truth (Ask $shape 'HasChart') 'A shape') { @{ slide = $slide; id = (Read-Count (Ask $shape 'Id') 'A shape'); shape = $shape } }
   }
 }
 function Read-Series($chart) {
@@ -223,9 +250,9 @@ function Read-Deck($deck, $wanted) {
   $charts = @(for ($i = 1; $i -le $count; $i++) { Get-Charts (Ask-List $slides.Item($i) 'Shapes' 'A slide') $i })
   $all = @($wanted.charts)
   $isSame = $charts.Count -eq $all.Count
-  for ($i = 0; $isSame -and $i -lt $all.Count; $i++) { $isSame = $charts[$i].slide -eq $all[$i].slide -and $charts[$i].name -ceq $all[$i].name }
+  for ($i = 0; $isSame -and $i -lt $all.Count; $i++) { $isSame = $charts[$i].slide -eq $all[$i].slide -and $charts[$i].id -eq $all[$i].id }
   if (-not $isSame) {
-    Fault "PowerPoint shows other charts than the file has: $(@($charts | ForEach-Object { "$($_.name) on slide $($_.slide)" }) -join ', ')"
+    Fault "PowerPoint shows other charts than the file has: $(@($charts | ForEach-Object { "the one with the ID $($_.id) on slide $($_.slide)" }) -join ', ')"
     return
   }
   for ($i = 0; $i -lt $all.Count; $i++) {
@@ -258,7 +285,7 @@ function Invoke-Open {
         if (-not $state.isBlocked) { Read-Deck $state.found.deck $wanted; Doing 'what dialogs are open'; [void](Read-Dialogs) }
       }
       Say @{ kind = 'done' }
-      if (-not $state.found -or $state.isBlocked) { break }
+      if ($state.isBlocked -or (-not $state.found -and -not $state.isRefused)) { break }
     } catch { Fault (Get-Why $_) }
     $state = $null
     Doing 'how much memory is free'

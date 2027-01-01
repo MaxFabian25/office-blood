@@ -36,6 +36,8 @@ export interface Series {
 export interface Chart {
   /** From 1, as PowerPoint counts them. */
   readonly slide: number;
+  /** The ID of its frame. PowerPoint gives a chart in a placeholder another name than the file, and the same ID. */
+  readonly id: number;
   readonly name: string;
   /** The name of the sheet, or nothing when the workbook lies outside of the deck. */
   readonly sheet: string | undefined;
@@ -569,7 +571,7 @@ const KINDS = new Set([
 function readChart(
   deck: Archive,
   part: string,
-  at: Pick<Chart, "slide" | "name">,
+  at: Pick<Chart, "slide" | "id" | "name">,
   faults: Array<string>,
 ): Chart {
   const root = deck.root(part);
@@ -654,9 +656,11 @@ function readChart(
   return { ...at, sheet, series };
 }
 
-/** Each chart of a slide, from the back to the front, with the name of its frame. */
+/** Each chart of a slide, from the back to the front, with the ID and the name of its frame. */
 function framesOf(root: Element, chartSpace: string) {
-  const found: Array<{ readonly element: Element; readonly name: string }> = [];
+  const found: Array<
+    { readonly element: Element } & Pick<Chart, "id" | "name">
+  > = [];
   const walk = (element: Element, above: ReadonlyArray<Element>) => {
     if (element.space === chartSpace) {
       const [data, graphic, frame, ...outer] = above.toReversed();
@@ -670,11 +674,12 @@ function framesOf(root: Element, chartSpace: string) {
         elements(data).length !== 1
       )
         throw new Error("A slide has a chart in an unclear place");
-      const name = attribute(
-        one(one(frame, "nvGraphicFramePr"), "cNvPr"),
-        "name",
-      );
-      found.push({ element, name });
+      const about = one(one(frame, "nvGraphicFramePr"), "cNvPr");
+      found.push({
+        element,
+        id: numberOf(attribute(about, "id")),
+        name: attribute(about, "name"),
+      });
       return;
     }
     for (const x of element.inside)
@@ -731,11 +736,11 @@ export function readDeck(file: Buffer, ending: ".pptx" | ".pptm"): Deck {
       deck.isStrict
         ? `${STRICT}/drawingml/chart`
         : `${OPEN}/drawingml/2006/chart`,
-    ).map(({ element, name }) => {
+    ).map(({ element, id, name }) => {
       const part = deck.follow(slide, element, "chart", "drawingml.chart+xml");
       if (chartParts.has(part)) throw new Error(`${part} is there twice`);
       chartParts.add(part);
-      return readChart(deck, part, { slide: i + 1, name }, faults);
+      return readChart(deck, part, { slide: i + 1, id, name }, faults);
     });
   });
   if (deck.partsOf("drawingml.chart+xml").length !== chartParts.size)

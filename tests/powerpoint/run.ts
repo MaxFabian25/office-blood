@@ -17,6 +17,7 @@ const World = Schema.decodeUnknownSync(
           books: Schema.Finite,
           decks: Schema.Array(Schema.Struct({ path: Schema.String })),
           dialogs: Schema.Array(Schema.Unknown),
+          messages: Schema.Array(Schema.Unknown),
         }),
       ),
       log: Schema.Array(Schema.String),
@@ -49,6 +50,7 @@ export const program = (id: number, name: "POWERPNT" | "EXCEL") => ({
   decks: [],
   books: 0,
   dialogs: [],
+  messages: [],
 });
 
 export interface Setting {
