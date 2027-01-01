@@ -1,6 +1,6 @@
 /**
  * Every kind of change on public decks. `decks/rules.ts` reads each result with a ZIP reader of its own and says what is wrong. A fifth of
- * the decks takes each change, and `bun tests/decks/sweep.ts` makes one in all of them.
+ * the decks takes each change, slides of another deck among them, and `bun tests/decks/sweep.ts` makes one in all of them.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import * as fs from "node:fs";
@@ -34,6 +34,10 @@ const CHANGES: ReadonlyArray<
   ["move", 33, { "1": 33 }],
   ["add", 180, { "3": 180 }],
   ["mix", 183],
+  // The presentation, its relations and the list of types, and the styles of tables when one comes along.
+  ["take", 176, { "3": 162, "4": 14 }],
+  // The master too, with its relations, when a layout comes along.
+  ["adopt", 177, { "3": 121, "4": 6, "5": 48, "6": 2 }],
 ];
 
 let root = "";
@@ -50,7 +54,12 @@ for (const [i, [change, decks, parts]] of CHANGES.entries())
     const report = sweep([PROGRAM, "deck"], files, root, change);
     fs.rmSync(path.join(root, change), { recursive: true });
     expect(report.faults).toEqual([]);
-    expect(report["refusals of changes"]).toEqual([]);
+    // A few decks have the strict form of the standard, and the slides of their neighbour in the list the usual one.
+    expect(
+      report["refusals of changes"].filter(
+        (line) => !line.includes(": OTHER_FORM: "),
+      ),
+    ).toEqual([]);
     expect(report.decks).toBe(decks);
     if (parts !== undefined)
       expect(report["old parts that changed"]).toEqual(parts);

@@ -1,0 +1,148 @@
+/// Makes what comes from a slide of another size larger or smaller, as PowerPoint does.
+namespace pptx_blood
+
+/// How far something grows in each direction, where its corner comes to stand, and how far letters grow.
+@derive(Copy)
+priv struct Growth { x: f64, y: f64, left: f64, top: f64, letters: f64 }
+
+/// The size of the slides, as the presentation says it. Without one, PowerPoint takes 10 by 7.5 inches.
+priv fn slide_size(t: PartXml, k: Known) -> (f64, f64) {
+    let .Some(e) = t.child(t.root(), k.p, "sldSz") else { return (9144000.0, 6858000.0) }
+    let (x, y) = (read_length(t, e, "cx"), read_length(t, e, "cy"))
+    if x is .Some(x) && y is .Some(y) && x.emu > 0 && y.emu > 0 { (x.emu.to_f64(), y.emu.to_f64()) } else { (9144000.0, 6858000.0) }
+}
+
+/// A slide grows evenly and stands in the middle, and a master or a layout fills the new size. `.None` when both sizes are the same.
+priv fn growth(from: (f64, f64), to: (f64, f64)) -> Option<(Growth, Growth)> {
+    if from.0 == to.0 && from.1 == to.1 { return .None }
+    let (x, y) = (to.0 / from.0, to.1 / from.1)
+    let even = if x < y { x } else { y }
+    .Some((Growth { x: even, y: even, left: (to.0 - from.0 * even) / 2.0, top: (to.1 - from.1 * even) / 2.0, letters: even }, Growth { x, y, left: 0.0, top: 0.0, letters: even }))
+}
+
+/// The largest length and the largest margin that the standard takes.
+priv const MOST: f64 = 27273042316900.0
+priv const MOST_MARGIN: f64 = 51206400.0
+
+priv fn rounded(n: f64, least: f64, most: f64) -> i64 { let n = if n < least { least } else if n > most { most } else { n }; if n < 0.0 { -(0.5 - n).to_i64() } else { (n + 0.5).to_i64() } }
+
+/// A length, larger or smaller. What is no length stays.
+priv fn grown(text: str, by: f64) -> str { if by == 1.0 { text.clone() } else if parse_length(text) is .Some(n) { "${rounded(n.emu.to_f64() * by, -MOST_MARGIN, MOST_MARGIN)}" } else { text.clone() } }
+
+/// The same in hundredths of a point. PowerPoint takes letters of 1 to 4,000 points.
+priv fn grown_points(text: str, by: f64, least: f64) -> str {
+    let n: Option<i64> = try std.num.parse_i64(text.trim())
+    if by != 1.0 && n is .Some(n) { "${rounded(n.to_f64() * by, least, 400000.0)}" } else { text.clone() }
+}
+
+/// A value of letters, of which only the size and the room between them grow.
+priv fn grown_letters(name: str, value: str, by: f64) -> str { if name == "sz" { grown_points(value, by, 100.0) } else if name == "spc" { grown_points(value, by, -400000.0) } else { value.clone() } }
+
+/// What kind of part grows.
+@derive(Copy, Eq)
+priv enum Sized {
+    Slide
+    Layout
+    Master
+    /// The drawing of a SmartArt, or the shapes in a chart. Everything in it has measures of its own.
+    Drawing
+    /// Only letters have a size there, because all else is a part of the whole.
+    Chart
+}
+
+/// Writes the new sizes into a part. Lines keep their width. `cells` are the sizes that letters in a table take from elsewhere.
+priv fn resize(b: Budget, mut w: Work, g: Growth, kind: Sized, cells: Vec<Option<str>>) {
+    let k = w.t.known
+    // Where the group ends that is looked through. What is inside it grows with it.
+    let group_end: u64 = 0
+    let all = w.t.inside(w.t.root()).listed()
+    for e in all {
+        if w.t.space(e) == k.p && !(kind is .Drawing | .Chart) {
+            if w.t.is(e, k.p, "grpSp") && w.t.place(e).0 >= group_end {
+                group_end = w.t.place(e).1
+                if w.t.child(e, k.p, "grpSpPr") is .Some(look) && w.t.child(look, k.a, "xfrm") is .Some(frame) { move_frame(mut w, frame, g) }
+            }
+            if w.t.is(e, k.p, "xfrm") && w.t.place(e).0 >= group_end { move_frame(mut w, e, g) }
+            // Only a place takes its margins from elsewhere, and on a master from nowhere.
+            if w.t.is(e, k.p, "sp") && (kind == .Master || place_mark(w.t, k, e).is_none()) && w.t.follow(e, k.p, ["txBody"]) is .Some(body) { fill_margins(mut w, body, g.letters) }
+            continue
+        }
+        let name = as_text(w.t.name(e))
+        if w.t.space(e) != k.a { if kind == .Drawing && name == "txBody" { fill_margins(mut w, e, g.letters) }; continue }
+        match name {
+            "rPr" | "defRPr" | "endParaRPr" => for name in ["sz", "spc"] { if plain(w.t, e, name) is .Some(old) { w.cuts.set_attribute(w.t, e, name, grown_letters(name, old, g.letters)) } },
+            "pPr" | "defPPr" | "lvl1pPr" | "lvl2pPr" | "lvl3pPr" | "lvl4pPr" | "lvl5pPr" | "lvl6pPr" | "lvl7pPr" | "lvl8pPr" | "lvl9pPr" => grow(mut w, e, ["marL", "marR", "indent", "defTabSz"], g.letters),
+            "spcPts" | "buSzPts" => if plain(w.t, e, "val") is .Some(old) { w.cuts.set_attribute(w.t, e, "val", grown_points(old, g.letters, 0.0)) },
+            "tab" => grow(mut w, e, ["pos"], g.letters),
+            "bodyPr" => grow(mut w, e, ["lIns", "tIns", "rIns", "bIns", "spcCol"], g.letters),
+            "gridCol" => grow(mut w, e, ["w"], g.x),
+            "tr" => grow(mut w, e, ["h"], g.y),
+            "tc" => grow_cell(b, mut w, e, g.letters, cells),
+            "xfrm" => if kind is .Drawing { stretch(mut w, e, g, false) } else if w.t.place(e).0 >= group_end && !is_of_group(w.t, k, e) { move_frame(mut w, e, g) },
+            "off" | "ext" => if kind is .Drawing && w.t.parent(e) is .Some(around) && w.t.space(around) != k.a { grow(mut w, e, ["x", "y", "cx", "cy"], g.x) },
+            _ => {},
+        }
+    }
+}
+
+/// Whether a frame is the one of a group, which its group has looked at. The list of all shapes has one too, and it stays.
+priv fn is_of_group(t: PartXml, k: Known, frame: opc.Element) -> bool { if t.parent(frame) is .Some(look) { t.is(look, k.p, "grpSpPr") } else { false } }
+
+priv fn grow(mut w: Work, e: opc.Element, names: [str], by: f64) { for name in names { if plain(w.t, e, name) is .Some(old) { w.cuts.set_attribute(w.t, e, name, grown(old, by)) } } }
+
+/// Moves a shape that stands on the slide itself.
+priv fn move_frame(mut w: Work, frame: opc.Element, g: Growth) { stretch(mut w, frame, g, true) }
+
+/// Gives a frame its new size and place. On its side, its width is a height of the slide. What is inside a group keeps its own measures,
+/// unless they count by themselves, as in a drawing.
+priv fn stretch(mut w: Work, frame: opc.Element, g: Growth, is_moved: bool) {
+    let k = w.t.known
+    let (off, size) = (w.t.child(frame, k.a, "off"), w.t.child(frame, k.a, "ext"))
+    if !is_moved {
+        for name in ["off", "ext", "chOff", "chExt"] { if w.t.child(frame, k.a, name) is .Some(e) { grow(mut w, e, ["x", "y", "cx", "cy"], g.x) } }
+        return
+    }
+    let .Some(off) = off else { return }
+    let .Some(size) = size else { return }
+    let .Some(x) = read_length(w.t, off, "x") else { return }
+    let .Some(y) = read_length(w.t, off, "y") else { return }
+    let .Some(width) = read_length(w.t, size, "cx") else { return }
+    let .Some(height) = read_length(w.t, size, "cy") else { return }
+    let turned: Option<i64> = try std.num.parse_i64((plain(w.t, frame, "rot") ?? "0").trim())
+    // In sixty thousandths of a degree, and from 45 to 135 degrees it lies on its side.
+    let turn = (turned ?? 0) % 10800000
+    let turn = if turn < 0 { turn + 10800000 } else { turn }
+    let (wide, high) = if turn >= 2700000 && turn < 8100000 { (g.y, g.x) } else { (g.x, g.y) }
+    let (old_width, old_height) = (width.emu.to_f64(), height.emu.to_f64())
+    let (new_width, new_height) = (old_width * wide, old_height * high)
+    // The middle goes where the slide puts it.
+    let (left, top) = ((x.emu.to_f64() + old_width / 2.0) * g.x + g.left - new_width / 2.0, (y.emu.to_f64() + old_height / 2.0) * g.y + g.top - new_height / 2.0)
+    w.cuts.set_attribute(w.t, off, "x", "${rounded(left, -MOST, MOST)}")
+    w.cuts.set_attribute(w.t, off, "y", "${rounded(top, -MOST, MOST)}")
+    w.cuts.set_attribute(w.t, size, "cx", "${rounded(new_width, 0.0, MOST)}")
+    w.cuts.set_attribute(w.t, size, "cy", "${rounded(new_height, 0.0, MOST)}")
+}
+
+/// The margins that a text and a cell have where they say none, in the order left, top, right and bottom.
+priv const MARGINS: [f64; 4] = [91440.0, 45720.0, 91440.0, 45720.0]
+
+priv fn fill_margins(mut w: Work, body: opc.Element, by: f64) {
+    let .Some(frame) = w.t.child(body, w.t.known.a, "bodyPr") else { return }
+    fill_in(mut w, frame, ["lIns", "tIns", "rIns", "bIns"], by)
+}
+
+priv fn fill_in(mut w: Work, e: opc.Element, names: [str], by: f64) { for i in 0..4 { if plain(w.t, e, names[i]).is_none() { w.cuts.set_attribute(w.t, e, names[i], "${rounded(MARGINS[i] * by, 0.0, MOST_MARGIN)}") } } }
+
+priv fn grow_cell(b: Budget, mut w: Work, cell: opc.Element, by: f64, sizes: Vec<Option<str>>) {
+    let k = w.t.known
+    let sides = ["marL", "marT", "marR", "marB"]
+    if w.t.child(cell, k.a, "tcPr") is .Some(look) { grow(mut w, look, sides, by); fill_in(mut w, look, sides, by) } else {
+        let pen = w.t.pen(cell)
+        let x = new_draft()
+        x.put(b, "<${pen.a}tcPr${pen.names}")
+        for i in 0..4 { x.put(b, " ${sides[i]}=\"${rounded(MARGINS[i] * by, 0.0, MOST_MARGIN)}\"") }
+        x.put(b, "/>")
+        if w.t.child(cell, k.a, "extLst") is .Some(next) { w.cuts.put_before(w.t, next, x) } else { w.cuts.append(w.t, cell, x) }
+    }
+    if w.t.child(cell, k.a, "txBody") is .Some(body) { size_cell(b, mut w, body, sizes) }
+}

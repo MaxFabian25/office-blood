@@ -312,7 +312,104 @@ test("a call without changes gives the same bytes", async () => {
     file: deck,
     changedParts: [],
     filled: [],
+    left: [],
   });
+});
+
+test("slides come from another deck, and what stays behind is named", async () => {
+  const linked = await run((office) =>
+    office.changeDeck(deck, [
+      {
+        type: "addShape",
+        slide: { number: 2 },
+        shape: {
+          name: "Way",
+          description: "A way back",
+          area: { x: 0, y: 0, width: 90, height: 20 },
+          holds: {
+            type: "text",
+            text: {
+              paragraphs: [
+                {
+                  pieces: [
+                    {
+                      type: "run",
+                      text: "back",
+                      look: { link: { type: "slide", slide: { number: 1 } } },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    ]),
+  );
+  const { slides } = await run((office) => office.readDeck(linked.file));
+  const second = slides[1]?.id ?? "";
+  for (const formatting of ["keepSource", "useDestination"] as const) {
+    const made = await run((office) =>
+      office.changeDeck(
+        deck,
+        [
+          {
+            type: "takeSlides",
+            from: "linked",
+            slides: [second, { number: 1 }, second],
+            formatting,
+            as: ["a", "b", "c"],
+          },
+          { type: "takeSlides", from: "linked", slides: [second], formatting },
+          { type: "deleteSlide", slide: { named: "b" } },
+        ],
+        { decks: { linked: linked.file } },
+      ),
+    );
+    // The first two links had their slide until it was deleted.
+    expect(made.left.filter(({ what }) => what.type !== "section")).toEqual([
+      {
+        change: 1,
+        slide: 2,
+        shape: "Way",
+        what: { type: "link", to: 1 },
+      },
+    ]);
+    // Both slides are in a section, and each new one goes into the last section that is there.
+    expect(
+      made.left.flatMap(({ change, slide, what }) =>
+        what.type === "section" ? [[change, slide, what.name]] : [],
+      ),
+    ).toEqual([
+      [0, 2, "Summary"],
+      [0, 1, "Summary"],
+      [0, 2, "Summary"],
+      [1, 2, "Summary"],
+    ]);
+    const after = await run((office) => office.readDeck(made.file));
+    expect(after.slides.length).toBe(slides.length + 3);
+    const words = (shapes: (typeof slides)[number]["shapes"] = []) =>
+      shapes.map(({ name, holds }) => [
+        name,
+        holds.type === "text" ? wordsOf(holds.text) : holds.type,
+      ]);
+    for (const slide of after.slides.slice(-3))
+      expect(words(slide.shapes)).toEqual(words(slides[1]?.shapes));
+  }
+  const empty = await run((office) =>
+    office.makeDeck(
+      LOOK,
+      [{ type: "takeSlides", from: "linked", formatting: "keepSource" }],
+      { decks: { linked: linked.file } },
+    ),
+  );
+  const after = await run((office) => office.readDeck(empty.file));
+  expect(after.slides.length).toBe(slides.length);
+  const unread = await refusal((office) =>
+    office.changeDeck(deck, [], { decks: { "last year": book } }),
+  );
+  expect(unread).toMatchObject({ tag: "DeckFileRefusal", code: "NOT_A_DECK" });
+  expect(unread.message).toStartWith('The deck "last year" can\'t be read. ');
 });
 
 test("a text that was read can be written again, and gives its words", async () => {

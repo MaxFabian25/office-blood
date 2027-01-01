@@ -6,6 +6,7 @@ export type {
   ChangeDeckOptions,
   ChangeWorkbookOptions,
   DeckOptions,
+  Decks,
   Limits,
   OfficeOptions,
   Pictures,

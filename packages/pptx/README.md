@@ -1,6 +1,6 @@
 # pptx-blood
 
-Reads and changes PowerPoint decks (`.pptx`, `.potx`, `.ppsx`, also with macros). It fills in templates, changes words, pictures, charts and notes, adds and removes shapes, and deletes, copies, moves and adds slides. It also starts a new deck without a template. Whatever a change doesn't touch stays byte for byte.
+Reads and changes PowerPoint decks (`.pptx`, `.potx`, `.ppsx`, also with macros). It fills in templates, changes words, pictures, charts and notes, adds and removes shapes, and deletes, copies, moves and adds slides, also from another deck. It also starts a new deck without a template. Whatever a change doesn't touch stays byte for byte.
 
 ```blood
 /// An offer for one customer, from a template that has the word `{{customer}}` in it.
@@ -45,6 +45,7 @@ fn offer(move template: Vec<u8>, customer: str) -> Vec<u8> fails { pptx_blood.Fi
 | Write the notes, or choose how a slide follows the last   | `Deck.set_notes`, `Deck.set_transition`                                   |
 | Delete, copy or move a slide                              | `Deck.delete_slide`, `Deck.copy_slide`, `Deck.move_slide`                 |
 | Add a slide from a layout, with shapes, notes and tags    | `Deck.add_slide` with a `NewSlide`                                        |
+| Take slides from another deck                             | `Deck.take_slides` with a `Formatting`                                    |
 | Start a section at a slide                                | `Deck.start_section`                                                      |
 | Start a deck without a template                           | `Deck.blank` with a `DeckLook`, which says its colours, fonts and layouts |
 | Get the new file                                          | `Deck.finish`, which also says which parts changed                        |
@@ -63,26 +64,60 @@ fn offer(move template: Vec<u8>, customer: str) -> Vec<u8> fails { pptx_blood.Fi
 - **A section goes as far as the next one.** The first section of a deck puts the slides before it into one named "Default Section", as PowerPoint does.
 - **The counts in `docProps/app.xml`,** such as the number of slides, stay as the last program left them. PowerPoint writes them again when it saves the deck.
 
+### Slides from another deck
+
+`Deck.take_slides` puts slides of another deck behind the last one. It leaves the other deck as it is, and `Taken.left` names everything that didn't come along.
+
+```blood
+/// The slides of two decks in one file, each with its own look, and what the second one couldn't bring.
+fn joined(move first: Vec<u8>, move second: Vec<u8>) -> (Vec<u8>, Vec<pptx_blood.Left>) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let deck = pptx_blood.Deck.open(move first, pptx_blood.Limits {})?
+    let other = pptx_blood.Deck.open(move second, pptx_blood.Limits {})?
+    let taken = deck.take_slides(other, other.slides(), .KeepSource)?
+    (deck.finish(.Presentation)?.file.clone(), taken.left)
+}
+```
+
+| Look              | In PowerPoint's menu     | What happens                                                                                                                                       |
+| ----------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.KeepSource`     | "Keep Source Formatting" | The slides look as they did. Their slide master comes along with all of its layouts and its theme, and later calls for the same file use it again. |
+| `.UseDestination` | "Use Destination Theme"  | The slides take on the colours and fonts of this deck. Each gets the layout here that fits its own, or brings its own under the first master.      |
+
+| Comes along                                                                       | Stays behind, and `Taken.left` names it                                |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Charts with their workbooks, tables with their style, SmartArt, sounds and videos | Comments, because people wrote them about the other deck               |
+| Notes. They get the notes master of this deck, or bring theirs when it has none   | Sections and custom shows. The new slides are in the last section here |
+| Links and zooms between slides that come together                                 | A link or a zoom to any other slide. The words or the picture stay     |
+| A picture, which this deck then has once even if it had the same one before       | A click that starts a macro, and the fonts that the other deck embeds  |
+
+- **A slide of another size gets larger or smaller evenly** and stands in the middle, as in PowerPoint. The pictures and shapes of a master that comes along are stretched to the new size. Movements in an animation keep their old length.
+- **Letters keep their look where the two decks differ.** A text box takes what it doesn't say from the presentation, which stays behind, so the slide says it itself from then on.
+- **A master comes again when the two files began with the same template** and you chose `.KeepSource`, because the call doesn't compare masters.
+
+### What is refused
+
 A change that would lose or break something is refused with a code and a sentence.
 
-| The change                                                             | What happens      |
-| ---------------------------------------------------------------------- | ----------------- |
-| Deletes a slide that a zoom shows, or that something unknown uses      | `USED_ELSEWHERE`  |
-| Takes the last slide out of a section that a zoom shows                | `USED_ELSEWHERE`  |
-| Writes notes that two slides share, also with `Deck.fill` on one slide | `USED_ELSEWHERE`  |
-| Changes a slide that the presentation lists twice                      | `USED_ELSEWHERE`  |
-| Removes a shape that takes part in an animation                        | `USED_ELSEWHERE`  |
-| Gives other numbers to a chart or a workbook that is shown twice       | `USED_ELSEWHERE`  |
-| Gives numbers to a chart of points or bubbles, or to another shape     | `NOT_A_CHART`     |
-| Can't put the numbers into the workbook, or finds it outside the deck  | `CHART_WORKBOOK`  |
-| Gives a pie two series, or one series more to a chart of two kinds     | `SERIES_LENGTH`   |
-| Fills a place that the layout of the slide doesn't have                | `WRONG_PLACE`     |
-| Writes into a cell under a merged one                                  | `INSIDE_MERGE`    |
-| Has a character that XML can't hold                                    | `BAD_TEXT`        |
-| Puts back a colour, bullet, link or alignment that was read as `Other` | `ONLY_READ`       |
-| Brings a picture that isn't a PNG, a JPEG, a GIF or a well-formed SVG  | `UNKNOWN_PICTURE` |
-| Goes to a slide that was deleted before                                | `GONE`            |
-| Goes to a deck with a digital signature                                | `SIGNED`          |
+| The change                                                                                                  | What happens      |
+| ----------------------------------------------------------------------------------------------------------- | ----------------- |
+| Deletes a slide that a zoom shows, or that something unknown uses                                           | `USED_ELSEWHERE`  |
+| Takes the last slide out of a section that a zoom shows                                                     | `USED_ELSEWHERE`  |
+| Writes notes that two slides share, also with `Deck.fill` on one slide                                      | `USED_ELSEWHERE`  |
+| Changes a slide that the presentation lists twice                                                           | `USED_ELSEWHERE`  |
+| Removes a shape that takes part in an animation                                                             | `USED_ELSEWHERE`  |
+| Gives other numbers to a chart or a workbook that is shown twice                                            | `USED_ELSEWHERE`  |
+| Gives numbers to a chart of points or bubbles, or to another shape                                          | `NOT_A_CHART`     |
+| Can't put the numbers into the workbook, or finds it outside the deck                                       | `CHART_WORKBOOK`  |
+| Gives a pie two series, or one series more to a chart of two kinds                                          | `SERIES_LENGTH`   |
+| Fills a place that the layout of the slide doesn't have                                                     | `WRONG_PLACE`     |
+| Writes into a cell under a merged one                                                                       | `INSIDE_MERGE`    |
+| Has a character that XML can't hold                                                                         | `BAD_TEXT`        |
+| Puts back a colour, bullet, link or alignment that was read as `Other`                                      | `ONLY_READ`       |
+| Brings a picture that isn't a PNG, a JPEG, a GIF or a well-formed SVG                                       | `UNKNOWN_PICTURE` |
+| Takes a slide whose zoom has no picture for older programs                                                  | `USED_ELSEWHERE`  |
+| Takes slides from a deck in the strict form of the standard, or into one, when the other has the usual form | `OTHER_FORM`      |
+| Goes to a slide that was deleted before                                                                     | `GONE`            |
+| Goes to a deck with a digital signature                                                                     | `SIGNED`          |
 
 A call that is refused leaves the deck as it was, so you can go on with it. A `ChangeRefusal` says that the deck can't take this change, and a `FileRefusal` that a part is damaged or a limit is reached. A change is also refused when nobody could open the finished deck or read one of its slides within the same limits. What was over a limit before may stay so, and may get smaller.
 
@@ -96,7 +131,7 @@ A file of 1 MB can unpack to 1 GB, and a few of its bytes can ask for a million 
 
 A call that needs more ends with `TOO_LARGE`, and the sentence names the limit that allows more. `Deck.fill` on all slides of a very large deck can meet the first of them. Filling one slide after the other works then, because each call has a budget of its own.
 
-**The seconds depend on the computer.** Our tests make hostile decks of up to 1 MB, which have each thing as often as the limits allow. The slowest call on any of them took 2.5 seconds of processor time, and the largest held 465 MB of memory, on an Intel Core Ultra 7 155H under Linux.
+**The seconds depend on the computer.** Our tests make hostile decks of up to 1 MB, which have each thing as often as the limits allow. The slowest call on any of them, which takes 10,000 slides from another deck, took 5.2 seconds of processor time, and the largest held 465 MB of memory, on an Intel Core Ultra 7 155H under Linux.
 
 None of 907 public decks comes near a limit. `Limits` has a value for each, and `Limits.worker` has smaller ones for a host with 128 MB. The other limits of [the base](../opc/README.md#limits) for a file apply too.
 

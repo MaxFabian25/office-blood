@@ -1,0 +1,481 @@
+/// Slides from another deck.
+namespace pptx_blood
+
+/// `""`, or the refusal of a call that takes the slides with these places.
+fn take(mut d: Deck, from: Deck, places: Vec<u64>, formatting: Formatting) -> str {
+    let all = from.slides()
+    try { let _ = d.take_slides(from, [all[i] for i in places], formatting)?; "" } catch {
+        FileRefusal { code, part, at, message } => "${code.name()} $part $at: $message",
+        ChangeRefusal { code, shape, message, .. } => "${code.name()} $shape: $message",
+    }
+}
+
+/// A deck with slides from another one, and what stayed behind, each in a line with the place of its slide here.
+struct Joined { after: After, left: str }
+
+fn joined(here: Vec<u8>, there: Vec<u8>, places: Vec<u64>, formatting: Formatting) -> Joined {
+    let (d, from) = (open_file(here), open_file(there))
+    let all = from.slides()
+    let taken: Option<Taken> = try d.take_slides(from, [all[i] for i in places], formatting)
+    if taken.is_none() { assert take(mut d, from, places, formatting) == "" }
+    let left = ""
+    let now = d.slides()
+    if taken is .Some(taken) {
+        assert taken.slides == now.slice(now.len() - places.len(), now.len())
+        for x in taken.left { for i in 0..now.len() { if x.slide == .Some(now[i]) { left.push("${i + 1} ") } }; left.push("${x.shape}: ${told(from, x.what)}\n") }
+    }
+    Joined { after: saved(move d), left }
+}
+
+fn told(from: Deck, what: LeftBehind) -> str {
+    match what {
+        .Link { to: .Some(slide) } => { let all = from.slides(); let at: u64 = 0; while at < all.len() && all[at] != slide { at += 1 }; "link to ${at + 1}" },
+        .Link { to: .None } => "link to nothing", .Zoom => "zoom", .Comments { count } => "$count comments", .Section { name } => "section $name", .CustomShow { name } => "show $name", .Action { action } => "action $action",
+        .TableStyle { name } => "table style $name", .Font { name } => "font $name",
+    }
+}
+
+/// The file that a relation of a part leads to, as the part says it.
+fn target(file: Vec<u8>, part: str, id: str) -> str { part_between_of(part_between_of("${part_text(file, part)}Id=\"$id\" Target=\"none\"", "Id=\"$id\"", ">"), "Target=\"", "\"") }
+
+fn layouts_in_order(d: Deck) -> str { std.text.join([l.name.clone() for l in d.layouts()], ", ") }
+
+const SLIDE_2: str = "ppt/slides/slide2.xml"
+const SLIDE_LEADS: str = "ppt/slides/_rels/slide1.xml.rels"
+const SLIDE_2_LEADS: str = "ppt/slides/_rels/slide2.xml.rels"
+const LOOKS: [Formatting; 2] = [.KeepSource, .UseDestination]
+
+fn has(file: Vec<u8>, part: str) -> bool { match try opc.Package.open(file.clone(), opc.Limits {}) { .Ok(package) => package.parts().contains(part_of(part)), .Err(_) => false } }
+
+/// The same deck with another word somewhere in its presentation.
+fn in_main(file: Vec<u8>, old: str, new: str) -> Vec<u8> { with_part(file, MAIN, part_text(file, MAIN).replace(old, new)) }
+
+/// A deck whose slides have this size, and whose presentation says this about letters.
+fn sized(m: Made, width: u64, height: u64, letters: str) -> Vec<u8> { deck_file(Made { after: "<p:sldSz cx=\"$width\" cy=\"$height\"/>${m.after}${if letters.is_empty() { "" } else { "<p:defaultTextStyle>$letters</p:defaultTextStyle>" }}", ..m.clone() }) }
+
+// ---- What comes along
+
+test "slides come in the order in which they are asked for, behind those that are there" {
+    let here = two_pages()
+    let there = deck_file(Made { pages: [Page { shapes: sp("A", p("x")) }, Page { shapes: sp("A", p("y")) }, Page { shapes: sp("A", p("z")) }] })
+    for look in LOOKS {
+        let j = joined(here, there, [2, 0, 2], look)
+        assert j.left == ""
+        assert [words_on(j.after.deck, i) for i in 0..5] == ["one", "two", "z", "x", "z"]
+        // What was there keeps its bytes, apart from the list of slides and what belongs to it.
+        let (old, new) = (opc.Package.open(here.clone(), opc.Limits {})?, opc.Package.open(j.after.file, opc.Limits {})?)
+        for part in old.parts() { if old.bytes(part)? != new.bytes(part)? { assert part.text() == MAIN || part.text() == "ppt/_rels/presentation.xml.rels" } }
+        for part in j.after.changed { assert !has(here, part) || part == MAIN || part == "ppt/_rels/presentation.xml.rels" || part == "[Content_Types].xml" }
+    }
+}
+
+test "the old look brings the master with each of its layouts, and only once" {
+    let d = open_made(one(""))
+    let from = open_file(two_pages())
+    assert take(mut d, from, [0], .KeepSource) == ""
+    assert layouts_in_order(d) == "Title and text, Empty, Title and text, Empty"
+    assert take(mut d, from, [1, 0], .KeepSource) == ""
+    let a = saved(move d)
+    assert layouts_in_order(a.deck) == "Title and text, Empty, Title and text, Empty"
+    assert has(a.file, "ppt/slideMasters/slideMaster2.xml") && !has(a.file, "ppt/slideMasters/slideMaster3.xml")
+    assert target(a.file, "ppt/slides/_rels/slide4.xml.rels", "rId1") == target(a.file, SLIDE_2_LEADS, "rId1")
+}
+
+test "the new look takes the layout with the same name, or brings the old one under the master that is there" {
+    let there = deck_file(Made { pages: [Page { shapes: "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"T\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/>${p("t")}</p:txBody></p:sp>" }], layouts: [("Other", TITLE_AND_TEXT)] })
+    let j = joined(two_pages(), deck_file(Made { pages: [Page {}], layouts: [("Empty", "")] }), [0], .UseDestination)
+    assert target(j.after.file, "ppt/slides/_rels/slide3.xml.rels", "rId1").ends_with("slideLayouts/slideLayout2.xml") && !has(j.after.file, "ppt/slideLayouts/slideLayout3.xml")
+    let j = joined(two_pages(), there, [0], .UseDestination)
+    assert layouts_in_order(j.after.deck) == "Title and text, Empty, Other" && !has(j.after.file, "ppt/slideMasters/slideMaster2.xml")
+    assert target(j.after.file, "ppt/slideLayouts/_rels/slideLayout3.xml.rels", "rId1").ends_with("slideMasters/slideMaster1.xml")
+    assert part_text(j.after.file, "ppt/slideMasters/slideMaster1.xml").contains("id=\"2147483651\"")
+}
+
+test "each slide gets the same layout in every order" {
+    let words = "<p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"B\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"body\" idx=\"1\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/>${p("body")}</p:txBody></p:sp>"
+    let title = "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"T\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/>${p("title")}</p:txBody></p:sp>"
+    let here = deck_file(Made { pages: [Page {}], layouts: [("L", free_place(2, "T", "type=\"title\""))] })
+    let from = open_file(deck_file(Made { pages: [Page { shapes: words.clone() }, Page { shapes: title }], layouts: [("L", TITLE_AND_TEXT)] }))
+    let orders: Vec<Vec<u64>> = [[0, 1], [1, 0]]
+    for order in orders {
+        let d = open_file(here)
+        assert take(mut d, from, order, .UseDestination) == ""
+        let a = saved(move d)
+        for i in 0..2 { assert target(a.file, "ppt/slides/_rels/slide${i + 2}.xml.rels", "rId1").ends_with(if order[i] == 0 { "slideLayout2.xml" } else { "slideLayout1.xml" }) }
+    }
+    // The same with one call for each.
+    let d = open_file(here)
+    assert take(mut d, from, [0], .UseDestination) == "" && take(mut d, from, [1], .UseDestination) == ""
+    assert target(saved(move d).file, "ppt/slides/_rels/slide3.xml.rels", "rId1").ends_with("slideLayout1.xml")
+    // A layout that came from one deck isn't taken for one of this deck when the next one brings its slides.
+    let d = open_file(here)
+    let third = open_file(deck_file(Made { pages: [Page { shapes: words }, Page {}], layouts: [("L", TITLE_AND_TEXT)] }))
+    assert take(mut d, from, [0], .UseDestination) == "" && take(mut d, third, [0], .UseDestination) == ""
+    assert target(saved(move d).file, "ppt/slides/_rels/slide3.xml.rels", "rId1").ends_with("slideLayout3.xml")
+}
+
+/// A deck that shows one picture, in the part with this name.
+fn with_image(name: str, bytes: str) -> Vec<u8> { deck_file(Made { pages: [Page { shapes: pic("P", "<a:blip r:embed=\"rId2\"/>"), links: [("image", "ppt/media/$name")] }], parts: [image("ppt/media/$name", bytes)] }) }
+
+test "a picture that both decks have is there once, and another one with its name gets its own" {
+    for look in LOOKS {
+        let j = joined(with_image("image1.png", "same"), with_image("image1.png", "same"), [0], look)
+        assert target(j.after.file, SLIDE_2_LEADS, "rId2").ends_with("media/image1.png") && !has(j.after.file, "ppt/media/image2.png")
+        let j = joined(with_image("image1.png", "one"), with_image("image1.png", "two"), [0, 0], look)
+        let (first, second) = (target(j.after.file, SLIDE_2_LEADS, "rId2"), target(j.after.file, "ppt/slides/_rels/slide3.xml.rels", "rId2"))
+        assert first == second && part_text(j.after.file, "ppt/media/${first[first.len() - 10..first.len()]}") == "two" && part_text(j.after.file, "ppt/media/image1.png") == "one"
+    }
+}
+
+test "a chart comes with its workbook, and each copy of its slide has its own" {
+    let d = open_made(one(""))
+    let from = open_made(one(""))
+    let _ = from.add_shape(from.slides()[0], shape("C", .Chart(NewChart { kind: .Lines, data: ChartData.of(["a"], [Series { name: "s", values: [.Some(xlsx_blood.Finite.whole(4))] }])?, format: "0", has_labels: false, legend: .None, size: FontSize.points(10.0) })))?
+    assert take(mut d, from, [0, 0], .KeepSource) == ""
+    for i in 1..3 {
+        let slide = d.read(d.slides()[i])?
+        d.set_chart(slide.shapes[0].id, ChartData.of(["a"], [Series { name: "s", values: [.Some(xlsx_blood.Finite.whole(i.to_i64()))] }])?)?
+    }
+    let a = saved(move d)
+    for i in 1..3 { assert slide_of(a.deck, i).shapes[0].holds is .Chart(.Some(data)) && data.series()[0].values == [.Some(xlsx_blood.Finite.whole(i.to_i64()))] }
+    assert a.changed.filter { part => part.ends_with(".xlsx") }.len() == 2
+}
+
+/// A deck with a theme and notes on its slide.
+fn with_notes() -> Vec<u8> {
+    let theme = Extra { name: "ppt/theme/theme1.xml", content: "application/vnd.openxmlformats-officedocument.theme+xml", xml: "<a:theme $NAMES/>", from: "ppt/slideMasters/slideMaster1.xml", kind: "theme" }
+    after(Made { pages: [Page { shapes: sp("A", p("x")) }], parts: [theme] }, [.Notes(Text.plain("Say hello"))]).file
+}
+
+test "notes come along and lead to the new slide" {
+    let from = open_file(with_notes())
+    for look in LOOKS {
+        let d = open_file(with_notes())
+        assert take(mut d, from, [0], look) == ""
+        let a = saved(move d)
+        assert !a.changed.contains("ppt/notesMasters/notesMaster1.xml")
+        assert slide_of(a.deck, 1).notes is .Some(text) && text.words() == "Say hello"
+        assert has(a.file, "ppt/notesMasters/notesMaster1.xml")
+        assert part_text(a.file, "ppt/notesSlides/_rels/notesSlide2.xml.rels").contains("slides/slide2.xml") && !part_text(a.file, "ppt/notesSlides/_rels/notesSlide2.xml.rels").contains("slides/slide1.xml")
+    }
+}
+
+// ---- What stays behind
+
+fn to_slide(name: str, id: str) -> str { "<p:sp><p:nvSpPr><p:cNvPr id=\"7\" name=\"$name\"><a:hlinkClick r:id=\"$id\" action=\"ppaction://hlinksldjump\"/></p:cNvPr><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/></p:sp>" }
+
+test "a link goes along with its slide, and each one without is named" {
+    let pages: Vec<Page> = [Page { shapes: "${to_slide("B", "rId2")}${to_slide("C", "rId3")}${to_slide("C again", "rId3")}", links: [("slide", SLIDE_2), ("slide", "ppt/slides/slide3.xml")] }, Page {}, Page {}]
+    let j = joined(two_pages(), deck_file(Made { pages }), [1, 0], .KeepSource)
+    assert j.left == "4 C: link to 3\n4 C again: link to 3\n"
+    let slide = part_text(j.after.file, "ppt/slides/slide4.xml")
+    assert target(j.after.file, "ppt/slides/_rels/slide4.xml.rels", "rId2").ends_with("slide3.xml") && target(j.after.file, "ppt/slides/_rels/slide4.xml.rels", "rId3") == "none"
+    assert slide.contains("rId2") && !slide.contains("rId3") && slide.contains("name=\"C again\"")
+    // A slide that comes twice leads to itself each time.
+    let own = deck_file(Made { pages: [Page { shapes: to_slide("Me", "rId2"), links: [("slide", SLIDE)] }] })
+    let j = joined(two_pages(), own, [0, 0], .UseDestination)
+    assert j.left == "" && target(j.after.file, "ppt/slides/_rels/slide3.xml.rels", "rId2").ends_with("slide3.xml") && target(j.after.file, "ppt/slides/_rels/slide4.xml.rels", "rId2").ends_with("slide4.xml")
+}
+
+test "comments, sections, custom shows, fonts and macros are named" {
+    let sections = "<p:extLst><p:ext uri=\"{521415D9-36F7-43E2-AB2F-B90AF26B5E84}\"><p14:sectionLst xmlns:p14=\"http://schemas.microsoft.com/office/powerpoint/2010/main\"><p14:section name=\"Start\" id=\"{1}\"><p14:sldIdLst><p14:sldId id=\"256\"/></p14:sldIdLst></p14:section><p14:section name=\"End &amp; more\" id=\"{2}\"><p14:sldIdLst><p14:sldId id=\"257\"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst>"
+    let macro = "<p:sp><p:nvSpPr><p:cNvPr id=\"7\" name=\"M\"><a:hlinkClick r:id=\"\" action=\"ppaction://macro?name=Go\"/></p:cNvPr><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/></p:sp>"
+    let there = deck_file(Made {
+        pages: [Page {}, Page { shapes: macro, links: [("comments", "ppt/comments/comment1.xml")] }],
+        parts: [Extra { name: "ppt/comments/comment1.xml", content: "comments", xml: "<p:cmLst $NAMES><p:cm/><p:cm/></p:cmLst>" }],
+        after: "<p:embeddedFontLst><p:embeddedFont><p:font typeface=\"Mine\"/></p:embeddedFont></p:embeddedFontLst><p:custShowLst><p:custShow name=\"Short\" id=\"0\"><p:sldLst><p:sld r:id=\"rId3\"/><p:sld r:id=\"rId3\"/></p:sldLst></p:custShow></p:custShowLst>$sections",
+    })
+    for look in LOOKS {
+        let j = joined(two_pages(), there, [1], look)
+        assert j.left == ": font Mine\n3 : section End & more\n3 : show Short\n3 M: action ppaction://macro?name=Go\n3 : 2 comments\n"
+        assert !part_text(j.after.file, "ppt/slides/slide3.xml").contains("hlinkClick") && !part_text(j.after.file, "ppt/slides/_rels/slide3.xml.rels").contains("comments") && !has(j.after.file, "ppt/comments/comment1.xml")
+    }
+    // They join the last section of a deck that has some.
+    let j = joined(deck_file(Made { pages: [Page {}, Page {}], after: sections }), two_pages(), [0], .KeepSource)
+    assert j.after.changed.contains(MAIN) && part_between(j.after.file, MAIN, "End &amp; more", "</p14:section>").contains("<p14:sldId id=\"257\"/><p14:sldId id=\"258\"/>")
+}
+
+fn with_zoom(number: u64, old: str) -> str { "<mc:AlternateContent><mc:Choice xmlns:z=\"http://schemas.microsoft.com/office/powerpoint/2016/slidezoom\" Requires=\"z\"><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"9\" name=\"Z\"/></p:nvGraphicFramePr><a:graphic><a:graphicData uri=\"z\"><z:sldZm><z:sldZmObj sldId=\"$number\" cId=\"1\"/></z:sldZm></a:graphicData></a:graphic></p:graphicFrame></mc:Choice>$old</mc:AlternateContent>" }
+
+test "a zoom shows the new slide, or only its picture stays" {
+    let old = "<mc:Fallback>${sp("Old", p("old form"))}</mc:Fallback>"
+    let there = deck_file(Made { pages: [Page { shapes: with_zoom(257, old) }, Page {}] })
+    let j = joined(two_pages(), there, [0, 1], .KeepSource)
+    assert j.left == "" && part_text(j.after.file, "ppt/slides/slide3.xml").contains("sldId=\"259\"")
+    let j = joined(two_pages(), there, [0], .KeepSource)
+    assert j.left == "3 Z: zoom\n" && words_on(j.after.deck, 2) == "old form" && !part_text(j.after.file, "ppt/slides/slide3.xml").contains("AlternateContent")
+    let (d, from) = (open_file(two_pages()), open_made(Made { pages: [Page { shapes: with_zoom(257, "") }, Page {}] }))
+    assert take(mut d, from, [0], .KeepSource).starts_with("USED_ELSEWHERE Z: \"Z\" on ppt/slides/slide1.xml of the other deck is a zoom without an older form")
+    // The new slide is shown in a zoom now, so nothing can delete it.
+    assert take(mut d, from, [0, 1], .KeepSource) == "" && whole_slide(mut d, "delete", d.slides()[3]).starts_with("USED_ELSEWHERE: Slide 3 shows slide 4 in a zoom.")
+}
+
+/// A deck with a table, whose style looks like this.
+fn styled(look: str) -> Vec<u8> { deck_file(Made { pages: [Page { shapes: frame("T", "http://schemas.openxmlformats.org/drawingml/2006/table", "<a:tbl><a:tblPr><a:tableStyleId>{AB00}</a:tableStyleId></a:tblPr><a:tblGrid/></a:tbl>") }], parts: [Extra { name: "ppt/tableStyles.xml", content: "tableStyles", xml: "<a:tblStyleLst $NAMES def=\"{1}\"><a:tblStyle styleId=\"{ab00}\" styleName=\"Mine\">$look</a:tblStyle></a:tblStyleLst>", from: MAIN, kind: "tableStyles" }] }) }
+
+test "a table brings the style that it names" {
+    let (red, blue) = ("<a:wholeTbl/>", "<a:band1H/>")
+    let j = joined(two_pages(), styled(red), [0], .UseDestination)
+    assert part_text(j.after.file, "ppt/tableStyles.xml").contains("styleId=\"{ab00}\"") && j.left == ""
+    assert !joined(styled(red), styled(red), [0], .KeepSource).after.changed.contains("ppt/tableStyles.xml")
+    assert !joined(styled(red), styled(blue), [0], .UseDestination).after.changed.contains("ppt/tableStyles.xml")
+    let file = joined(styled(red), styled(blue), [0], .KeepSource).after.file
+    let id = part_between(file, SLIDE_2, "<a:tableStyleId>", "<")
+    assert id != "{AB00}" && part_between(file, "ppt/tableStyles.xml", "styleId=\"$id\"", "</a:tblStyle>").contains(blue)
+}
+
+/// The same deck with its styles in other prefixes, each declaring its own.
+fn spelled(look: str) -> Vec<u8> {
+    with_part(styled(""), "ppt/tableStyles.xml", "<q:tblStyleLst xmlns:q=\"$A\" def=\"{1}\"><a:tblStyle styleName='Mine' xmlns:a=\"$A\" styleId=\"{ab00}\">$look</a:tblStyle></q:tblStyleLst>")
+}
+
+test "what two decks say is compared by what it means, and not by its prefixes" {
+    let look = "<a:band1H><a:tcStyle><a:tcBdr/><a:fill val=\"1\" b=\"2\"/></a:tcStyle></a:band1H>"
+    let same = "<a:band1H ><a:tcStyle><a:tcBdr></a:tcBdr><q:fill b='2' val='&#49;'/></a:tcStyle></a:band1H>"
+    for x in [(styled(look), spelled(same)), (spelled(same), styled(look))] { assert !joined(x.0, x.1, [0], .KeepSource).after.changed.contains("ppt/tableStyles.xml") }
+    // A name for the same look that doesn't depend on its prefixes.
+    let other = styled("<a:wholeTbl/>")
+    let ids = [part_between(joined(other, x, [0], .KeepSource).after.file, SLIDE_2, "<a:tableStyleId>", "<") for x in [styled(look), spelled(same)]]
+    assert ids[0] == ids[1] && ids[0] != "{AB00}"
+    // The style says itself what its prefix is, and the list that it comes into doesn't know it.
+    let file = joined(spelled("<a:wholeTbl/>"), spelled(same), [0], .KeepSource).after.file
+    assert part_text(file, "ppt/tableStyles.xml").split("xmlns:a=").len() == 3
+    // A text without a look of its own gets nothing when the presentations only differ in their spelling.
+    let level = "<a:lvl1pPr><a:defRPr><a:solidFill><a:srgbClr val=\"112233\"/></a:solidFill></a:defRPr></a:lvl1pPr>"
+    let page = Made { pages: [Page { shapes: sp("A", p("x")) }] }
+    let respelled = "<q:lvl1pPr xmlns:q=\"$A\"><q:defRPr><q:solidFill><q:srgbClr val='112233'></q:srgbClr></q:solidFill></q:defRPr></q:lvl1pPr>"
+    assert !part_text(joined(sized(page, 9144000, 6858000, level), sized(page, 9144000, 6858000, respelled), [0], .KeepSource).after.file, SLIDE_2).contains("lvl1pPr")
+}
+
+// ---- Sizes and letters
+
+const SMALL: str = "<a:lvl1pPr><a:defRPr sz=\"1400\"><a:latin typeface=\"Mine\"/></a:defRPr></a:lvl1pPr>"
+
+test "a slide of another size grows evenly and stands in the middle, and its master fills the new size" {
+    let box = "<p:sp><p:nvSpPr><p:cNvPr id=\"7\" name=\"A\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"100\" y=\"200\"/><a:ext cx=\"300\" cy=\"400\"/></a:xfrm><a:ln w=\"12700\"/></p:spPr><p:txBody><a:bodyPr lIns=\"10\"/><a:p><a:r><a:rPr sz=\"1000\"/><a:t>x</a:t></a:r></a:p></p:txBody></p:sp>"
+    let there = sized(one(box), 1000, 1000, "")
+    for look in LOOKS {
+        let j = joined(sized(one(""), 4000, 2000, ""), there, [0], look)
+        let slide = part_text(j.after.file, SLIDE_2)
+        assert slide.contains("<a:off x=\"1200\" y=\"400\"/><a:ext cx=\"600\" cy=\"800\"/>") && slide.contains("sz=\"2000\"") && slide.contains("<a:ln w=\"12700\"/>") && slide.contains("lIns=\"20\"") && slide.contains("tIns=\"91440\"")
+    }
+    let file = joined(sized(one(""), 4000, 2000, ""), there, [0], .KeepSource).after.file
+    assert part_text(file, "ppt/slideLayouts/slideLayout3.xml").contains("<a:off x=\"400\" y=\"400\"/><a:ext cx=\"12000\" cy=\"800\"/>")
+}
+
+test "letters that take their look from the presentation keep it" {
+    let there = sized(one(sp("A", p("x"))), 1000, 1000, SMALL)
+    let new = part_between(joined(sized(one(""), 1000, 1000, ""), there, [0], .KeepSource).after.file, SLIDE_2, "<p:txBody>", "</p:txBody>")
+    assert new.contains("<a:bodyPr/><a:lstStyle><a:lvl1pPr><a:defRPr sz=\"1400\"><a:latin ") && new.contains("typeface=\"Mine\"/></a:defRPr></a:lvl1pPr></a:lstStyle>")
+    let new = part_between(joined(sized(one(""), 1000, 1000, ""), there, [0], .UseDestination).after.file, SLIDE_2, "<p:txBody>", "</p:txBody>")
+    assert new.contains("<a:lstStyle><a:lvl1pPr><a:defRPr sz=\"1400\"/></a:lvl1pPr></a:lstStyle>")
+    // The style of the shape says which font and colour it has, and it counts before the presentation.
+    let colored = SMALL.replace("<a:latin", "<a:solidFill><a:srgbClr val=\"112233\"/></a:solidFill><a:latin")
+    for (style, has_font, has_color) in [("<a:fontRef idx=\"minor\"><a:schemeClr val=\"lt1\"/></a:fontRef>", false, false), ("<a:fontRef idx=\"minor\"/>", false, true), ("<a:fontRef idx=\"none\"><a:schemeClr val=\"lt1\"/></a:fontRef>", true, false)] {
+        let shape = sp("A", p("x")).replace("<p:spPr/>", "<p:spPr/><p:style>$style</p:style>")
+        let new = part_between(joined(sized(one(""), 1000, 1000, ""), sized(one(shape), 1000, 1000, colored), [0], .KeepSource).after.file, SLIDE_2, "<p:txBody>", "</p:txBody>")
+        assert new.contains("sz=\"1400\"") && new.contains("Mine") == has_font && new.contains("112233") == has_color
+    }
+    // Nothing is written where both decks say the same.
+    assert part_text(joined(sized(one(""), 1000, 1000, SMALL), there, [0], .KeepSource).after.file, SLIDE_2) == part_text(there, SLIDE)
+}
+
+test "the size that a paragraph gives its letters counts more than the one of the presentation" {
+    let paragraph = "<a:p><a:pPr><a:defRPr sz=\"3200\"/></a:pPr><a:r><a:t>plain</a:t></a:r><a:r><a:rPr b=\"1\"/><a:t>bold</a:t></a:r><a:fld id=\"{1}\" type=\"slidenum\"><a:t>1</a:t></a:fld><a:br/></a:p>"
+    for look in LOOKS {
+        for by in [1u64, 2] {
+            let file = joined(sized(one(""), 1000 * by, 1000 * by, ""), sized(one(sp("A", paragraph)), 1000, 1000, SMALL), [0], look).after.file
+            let (new, size) = (part_between(file, SLIDE_2, "<a:p>", "</a:p>"), 3200 * by)
+            assert new.contains("<a:r><a:rPr sz=\"$size\"/><a:t>plain") && new.contains("<a:rPr sz=\"$size\" b=\"1\"/>") && new.contains("type=\"slidenum\"><a:rPr sz=\"$size\"/>") && new.contains("<a:br><a:rPr sz=\"$size\"/></a:br>") && new.contains("<a:endParaRPr sz=\"$size\"/>")
+        }
+    }
+}
+
+/// The deck with a size for the letters in tables on its master.
+fn with_sizes(file: Vec<u8>, size: u64) -> Vec<u8> {
+    let name = "ppt/slideMasters/slideMaster1.xml"
+    with_part(file, name, part_text(file, name).replace("</p:sldMaster>", "<p:txStyles><p:otherStyle><a:lvl1pPr><a:defRPr sz=\"$size\"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>"))
+}
+
+test "the letters of a table take their size from the master, never from the presentation" {
+    let cells = table("<a:tr h=\"10\"><a:tc><a:txBody><a:bodyPr/>${p("x")}</a:txBody></a:tc></a:tr>")
+    let (here, there) = (with_sizes(sized(one(""), 2000, 2000, SMALL), 2000), with_sizes(sized(one(cells), 1000, 1000, ""), 1000))
+    assert part_text(joined(here, there, [0], .UseDestination).after.file, SLIDE_2).contains("<a:r><a:rPr sz=\"4000\"/>")
+    let old = joined(here, there, [0], .KeepSource).after.file
+    assert part_text(old, SLIDE_2).contains("<a:r><a:t>x") && part_text(old, "ppt/slideMasters/slideMaster2.xml").contains("sz=\"2000\"")
+    // A master that says nothing stands for 18 points.
+    assert part_text(joined(here, sized(one(cells), 1000, 1000, SMALL), [0], .KeepSource).after.file, SLIDE_2).contains("<a:r><a:rPr sz=\"3600\"/>")
+    assert part_text(joined(here, there, [0], .KeepSource).after.file, SLIDE_2).contains("marL=\"182880\" marT=\"91440\" marR=\"182880\" marB=\"91440\"")
+}
+
+/// The levels with a font in the texts of a slide, as somebody who knows the namespaces finds them.
+fn levels_with_font(file: Vec<u8>, part: str) -> str {
+    let d = open_file(file)
+    let out = ""
+    let t: Option<PartXml> = try xml_of(d, new_budget(Limits {}), part_of(part))
+    let .Some(t) = t else { return "unread" }
+    for e in t.inside(t.root()).listed() { if t.is(e, t.known.a, "latin") && t.parent(e) is .Some(letters) && t.parent(letters) is .Some(level) && t.is(letters, t.known.a, "defRPr") && t.space(level) == t.known.a { out.push("${as_text(t.name(level))} ") } }
+    out
+}
+
+/// A text in which DrawingML has no prefix, with this around it and this list in it.
+fn without_prefixes(around: str, list: str) -> str { "<p:sp$around><p:nvSpPr><p:cNvPr id=\"7\" name=\"A\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><bodyPr xmlns=\"$A\"/>$list<p xmlns=\"$A\"><pPr lvl=\"1\"/><r><t>x</t></r></p></p:txBody></p:sp>" }
+
+test "new XML has the right namespace wherever it lands" {
+    let a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    let letters = "<a:lvl2pPr><a:defRPr><a:latin typeface=\"Mine\"/></a:defRPr></a:lvl2pPr>"
+    for around in ["", " xmlns:a=\"urn:x\""] {
+        for (list, found) in [("<lstStyle xmlns=\"$a\"/>", "lvl2pPr "), ("<lstStyle xmlns=\"$a\"></lstStyle>", "lvl2pPr "), ("", "lvl2pPr "), ("<lstStyle xmlns=\"$a\"><lvl3pPr/></lstStyle>", "lvl2pPr "), ("<lstStyle xmlns=\"$a\"><lvl2pPr/></lstStyle>", "lvl2pPr "), ("<lstStyle xmlns=\"$a\"><lvl2pPr><defRPr/></lvl2pPr></lstStyle>", "lvl2pPr "), ("<lstStyle xmlns=\"$a\"><lvl2pPr><defRPr><cs typeface=\"C\"/></defRPr></lvl2pPr></lstStyle>", "lvl2pPr ")] {
+            let j = joined(sized(one(""), 1000, 1000, ""), sized(one(without_prefixes(around, list)), 1000, 1000, letters), [0], .KeepSource)
+            assert levels_with_font(j.after.file, SLIDE_2) == found
+            assert words_on(j.after.deck, 1) == "x"
+        }
+    }
+}
+
+// ---- Numbers, names and types
+
+test "a new master gets none of the numbers that PowerPoint gives to those without one" {
+    let here = in_main(two_pages(), "<p:sldMasterId id=\"2147483648\"", "<p:sldMasterId")
+    let master = "ppt/slideMasters/slideMaster1.xml"
+    let here = with_part(here, master, part_text(here, master).replace(" id=\"2147483649\"", "").replace(" id=\"2147483650\"", ""))
+    // PowerPoint gives them 2147483648 to 2147483650.
+    let file = joined(here, two_pages(), [0], .KeepSource).after.file
+    assert part_text(file, MAIN).contains("<p:sldMasterId id=\"2147483653\"") && part_text(file, "ppt/slideMasters/slideMaster2.xml").contains("id=\"2147483651\"") && part_text(file, "ppt/slideMasters/slideMaster2.xml").contains("id=\"2147483652\"")
+    let high = in_main(two_pages(), "2147483648", "4294967295")
+    let file = joined(high, two_pages(), [0], .KeepSource).after.file
+    assert part_text(file, MAIN).contains("id=\"2147483652\"") && part_text(file, "ppt/slideMasters/slideMaster2.xml").contains("id=\"2147483648\"") && part_text(file, "ppt/slideMasters/slideMaster2.xml").contains("id=\"2147483651\"")
+}
+
+/// A slide with a picture that the deck lacks, and one with a name that a new part could take for it.
+fn with_missing() -> Vec<u8> {
+    let m = Made { pages: [Page { shapes: "${pic("P", "<a:blip r:embed=\"rId2\"/>")}${pic("Q", "<a:blip r:embed=\"rId3\"/>")}", links: [("image", "ppt/media/gone8.png"), ("image", "ppt/media/missing-gone9.png")] }], parts: [image("ppt/media/gone8.png", "eight"), image("ppt/media/missing-gone9.png", "real")] }
+    swapped_relations(deck_file(m), "ppt/slides/_rels/slide1.xml.rels", "gone8.png", "gone9.png")
+}
+
+test "a missing picture stays missing, and no new part takes its name" {
+    for look in LOOKS {
+        for here in [two_pages(), with_image("gone9.png", "other"), with_image("missing-gone9.png", "other"), with_missing()] {
+            let d = open_file(here)
+            let at = d.slides().len() + 1
+            // First alone, and then beside a picture whose own name is the missing one.
+            assert take(mut d, open_file(with_missing()), [0], look) == "" && take(mut d, open_file(with_image("gone9.png", "other")), [0], look) == ""
+            let file = saved(move d).file
+            let (gone, kept) = (target(file, "ppt/slides/_rels/slide$at.xml.rels", "rId2"), target(file, "ppt/slides/_rels/slide$at.xml.rels", "rId3"))
+            assert gone != "none" && !has(file, gone.replace("../", "ppt/").replace("/ppt", "ppt")) && part_text(file, kept.replace("../", "ppt/").replace("/ppt", "ppt")) == "real"
+            let other = target(file, "ppt/slides/_rels/slide${at + 1}.xml.rels", "rId2")
+            assert part_text(file, other.replace("../", "ppt/").replace("/ppt", "ppt")) == "other"
+        }
+    }
+    // The name that counting would give next is the missing one.
+    let d = open_file(swapped_relations(with_image("gone2.png", "other"), SLIDE_LEADS, "gone2.png", "gone1.png"))
+    assert take(mut d, open_file(with_image("gone1.png", "new")), [0], .KeepSource) == ""
+    assert target(saved(move d).file, SLIDE_2_LEADS, "rId2") != "../media/gone1.png"
+    // The presentation leads to styles that aren't there, and a table brings some.
+    let here = swapped_relations(deck_file(Made { pages: [Page {}], parts: [image("ppt/x.png", "x")] }), "ppt/_rels/presentation.xml.rels", "</Relationships>", "<Relationship Id=\"rId9\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"tableStyles.xml\"/></Relationships>")
+    let there = deck_file(Made { pages: [Page { shapes: frame("T", "http://schemas.openxmlformats.org/drawingml/2006/table", "<a:tbl><a:tblPr><a:tableStyleId>{AB00}</a:tableStyleId></a:tblPr><a:tblGrid/></a:tbl>") }], parts: [Extra { name: "ppt/tableStyles.xml", content: "tableStyles", xml: "<a:tblStyleLst $NAMES def=\"{1}\"><a:tblStyle styleId=\"{AB00}\" styleName=\"Mine\"/></a:tblStyleLst>", from: MAIN, kind: "tableStyles" }] })
+    let j = joined(here, there, [0], .KeepSource)
+    assert !has(j.after.file, "ppt/tableStyles.xml") && j.after.changed.contains("ppt/tableStyles1.xml")
+}
+
+test "after a refusal, each later call gives the bytes that it would have given alone" {
+    let broken = swapped_relations(deck_file(Made { pages: [Page { shapes: pic("P", "<a:blip r:embed=\"rId2\"/>"), links: [("image", "ppt/media/x.png")] }, Page { shapes: "<?xml version=\"1.0\"?><p:sld" }], parts: [image("ppt/media/x.png", "x")] }), "ppt/slides/_rels/slide1.xml.rels", "x.png", "gone1.png")
+    let good = deck_file(Made { pages: [Page { shapes: pic("P", "<a:blip r:embed=\"rId2\"/>"), links: [("image", "ppt/media/missing-gone1.png")] }], parts: [image("ppt/media/missing-gone1.png", "good")] })
+    for look in LOOKS {
+        for here in [two_pages(), with_missing()] {
+            let (d, plain) = (open_file(here), open_file(here))
+            assert take(mut d, open_file(broken), [0, 1], look).starts_with("DAMAGED_XML ppt/slides/slide2.xml ")
+            assert d.slides().len() == plain.slides().len() && d.layouts() == plain.layouts()
+            assert d.clone().finish(.AsItWas)?.file == here
+            assert take(mut d, open_file(good), [0], look) == "" && take(mut plain, open_file(good), [0], look) == ""
+            let _ = d.copy_slide(d.slides()[0])?
+            let _ = plain.copy_slide(plain.slides()[0])?
+            assert d.finish(.AsItWas)?.file == plain.finish(.AsItWas)?.file
+        }
+    }
+}
+
+test "a type may have something behind it" {
+    let types = "[Content_Types].xml"
+    let plain = with_notes()
+    for (old, new) in [("slideLayout+xml\"", "slideLayout+xml; charset=utf-8\""), ("slideMaster+xml\"", "slideMaster+xml; charset=utf-8\""), ("notesSlide+xml\"", "notesSlide+xml; charset=utf-8\""), ("slide+xml\"", "slide+xml; charset=utf-8\""), ("application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml", "application/xml")] {
+        let there = swapped_relations(plain, types, old, new)
+        for look in LOOKS { let j = joined(plain, there, [0], look); assert words_on(j.after.deck, 1) == "x" && slide_of(j.after.deck, 1).notes is .Some(text) && text.words() == "Say hello" }
+    }
+    // The drawing of a SmartArt grows with its slide, whatever stands behind its type.
+    let drawing = "<d:drawing xmlns:d=\"http://schemas.microsoft.com/office/drawing/2008/diagram\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><d:spTree><d:sp><d:spPr><a:xfrm><a:off x=\"1\" y=\"2\"/><a:ext cx=\"30\" cy=\"40\"/></a:xfrm></d:spPr></d:sp></d:spTree></d:drawing>"
+    let art = Made { pages: [Page { links: [("http://schemas.microsoft.com/office/2007/relationships/diagramDrawing", "ppt/diagrams/drawing1.xml")] }], parts: [Extra { name: "ppt/diagrams/drawing1.xml", content: "application/vnd.ms-office.drawingml.diagramDrawing+xml; charset=utf-8", xml: drawing }] }
+    assert part_text(joined(sized(one(""), 2000, 2000, ""), sized(art, 1000, 1000, ""), [0], .KeepSource).after.file, "ppt/diagrams/drawing1.xml").contains("<a:off x=\"2\" y=\"4\"/><a:ext cx=\"60\" cy=\"80\"/>")
+}
+
+fn one_file() -> Vec<u8> { deck_file(one("")) }
+
+// ---- What is refused
+
+test "what can't be taken is refused, and both decks stay as they were" {
+    let (d, from) = (open_file(two_pages()), open_file(two_pages()))
+    let elsewhere = open_made(one(""))
+    let other: Option<Taken> = try d.take_slides(from, elsewhere.slides(), .KeepSource)
+    assert other.is_none()
+    let first = from.slides()[0]
+    from.delete_slide(first)?
+    let code = try { let _ = d.take_slides(from, [first], .KeepSource)?; "" } catch { FileRefusal { .. } => "file", ChangeRefusal { code, .. } => code.name() }
+    assert code == "GONE"
+    let strict = strict_deck()?
+    assert take(mut d, strict, [0], .KeepSource).starts_with("OTHER_FORM") && take(mut strict, d, [0], .KeepSource).starts_with("OTHER_FORM")
+    let closed = Deck.open(signed(two_pages())?, Limits {})?
+    assert take(mut closed, d, [0], .KeepSource).starts_with("SIGNED")
+    assert take(mut d, from, [], .KeepSource) == "" && d.finish(.AsItWas)?.file == two_pages()
+}
+
+test "a damaged chart is refused with its part and the place" {
+    let there = deck_file(Made { pages: [Page { shapes: chart_frame("rId2"), links: [("chart", "ppt/charts/chart1.xml")] }], parts: [Extra { name: "ppt/charts/chart1.xml", content: CHART_TYPE, xml: "<c:chartSpace" }] })
+    for look in LOOKS {
+        let d = open_file(two_pages())
+        assert take(mut d, open_file(there), [0], look).starts_with("DAMAGED_XML ppt/charts/chart1.xml 0:")
+        assert d.finish(.AsItWas)?.file == two_pages()
+    }
+}
+
+/// Takes a slide into a deck with one limit after the other, and gives what somebody notices who reads the result with the same limit.
+fn each_limit(here: Vec<u8>, there: Vec<u8>, of: fn(u64) -> Limits, values: Vec<u64>) -> (u64, u64, str) {
+    let (kept, refused, wrong): (u64, u64, str) = (0, 0, "")
+    let from = open_file(there)
+    for look in LOOKS {
+        for n in values {
+            let opened: Option<Deck> = try Deck.open(here.clone(), of(n))
+            let .Some(d) = opened else { continue }
+            let said = take(mut d, from, [0], look)
+            let at_once: Option<Slide> = if said == "" { try d.read(d.slides()[d.slides().len() - 1]) } else { .None }
+            let done: Option<Saved> = try d.finish(.AsItWas)
+            let file = if done is .Some(done) { done.file.clone() } else { [] }
+            if said == "" { kept += 1; if at_once.is_none() || whole(file, of(n)) != "read" { wrong.push("$n can't be read: ${whole(file, of(n))}\n") } } else {
+                refused += 1
+                if !said.starts_with("TOO_LARGE") || file != here { wrong.push("$n: $said\n") }
+            }
+        }
+    }
+    (kept, refused, wrong)
+}
+
+test "nothing comes that nobody can read with the limits of the deck that takes it" {
+    let chart = chart_deck("<c:barChart>${ser(0, "s", "", points("num", "<c:pt idx=\"0\"><c:v>1</c:v></c:pt>"))}</c:barChart>")
+    let (kept, refused, wrong) = each_limit(one_file(), chart, { n => Limits { chart_cells: n, ..Limits {} } }, [0, 1, 2, 3, 4, 5, 6])
+    assert wrong == "" && kept > 0 && refused > 0
+    let long = deck_file(one(sp("A", p("x").repeat(50))))
+    let (kept, refused, wrong) = each_limit(one_file(), long, { n => Limits { package: opc.Limits { elements: n, ..Limits {}.package }, ..Limits {} } }, [100, 150, 200, 250, 300, 400])
+    assert wrong == "" && kept > 0 && refused > 0
+}
+
+test "what the layout costs beside its slide counts before the slide comes" {
+    let places = std.text.join([free_place(i + 1, "P$i", "type=\"body\" idx=\"$i\"") for i in 1..11], "")
+    let sparse = "<c:barChart>${ser(0, "s", "", "<c:val><c:numRef><c:numCache><c:ptCount val=\"4000\"/><c:pt idx=\"0\"><c:v>1</c:v></c:pt></c:numCache></c:numRef></c:val>")}</c:barChart>"
+    let there = deck_file(Made { pages: [Page { shapes: "$places${chart_frame("rId2")}", links: [("chart", "ppt/charts/chart1.xml")] }], parts: [chart_part("ppt/charts/chart1.xml", sparse)], layouts: [("L", places.clone())] })
+    let here = deck_file(Made { pages: [Page {}], layouts: [("L", places.clone())] })
+    let d = open_file(here)
+    assert take(mut d, open_file(there), [0], .KeepSource) == ""
+    // The fewest elements with which the slide can be read, in steps around it.
+    let least = least_for(saved(move d).file, 13)
+    let (kept, refused, wrong) = each_limit(here, there, { n => Limits { elements: n, ..Limits {} } }, [least + n - 30 for n in 0..60u64])
+    assert wrong == "" && kept > 0 && refused > 0
+}

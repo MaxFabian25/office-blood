@@ -35,6 +35,7 @@ const SETTLING = [
   "changed_part",
   "finish_work",
   "keep_main",
+  "keep_main_with",
   "enter",
   "put_transition",
   "write_notes",
@@ -67,6 +68,8 @@ const RULES: Readonly<Record<string, Rule>> = {
       "finish.blood: open.lookup(": "Each part goes into the file once.",
       "notes.blood: open.lookup(":
         "A copy of a slide copies each part that is the slide's alone once.",
+      "take.blood: open.lookup(":
+        "A slide of another deck brings each of its parts once.",
     },
   },
   "a buffer": {
@@ -148,6 +151,7 @@ const RULES: Readonly<Record<string, Rule>> = {
             "The whole part of a new chart.",
           ] as const,
       ),
+      ["letters.blood: a", "`a_there` declares it where it means nothing."],
       ["workbook.blood: r", "The first part of a new workbook."],
       ["new_shape.blood: p", "The part for tags, which is new."],
       ["picture.blood: asvg", "Its element declares it."],

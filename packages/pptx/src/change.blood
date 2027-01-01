@@ -76,7 +76,10 @@ priv fn changed_part(d: Deck, b: Budget, part: u32, move now: PartXml, loose: Ve
 priv fn not_found(d: Deck, part: u32) -> FileRefusal { let name = name_of(d, part); bad_part(name.text(), 0, "a change to it couldn't be read back, so it wasn't made") }
 
 /// Keeps a change to the presentation, whose list of slides has to be this one afterwards.
-priv fn keep_main(mut d: Deck, b: Budget, move w: Work, slides: Vec<Entry>) fails { FileRefusal } {
+priv fn keep_main(mut d: Deck, b: Budget, move w: Work, slides: Vec<Entry>) fails { FileRefusal } { keep_main_with(mut d, b, w, slides, Waiting { all: [], plain: 0 })? }
+
+/// The same together with changes to other parts. All of them get into the deck, or none.
+priv fn keep_main_with(mut d: Deck, b: Budget, move w: Work, slides: Vec<Entry>, move others: Waiting) fails { FileRefusal } {
     let part = w.slide.part
     let (now, loose) = read_back(d, b, w)?
     let listed = slides_in(now, d.known)
@@ -84,8 +87,8 @@ priv fn keep_main(mut d: Deck, b: Budget, move w: Work, slides: Vec<Entry>) fail
     let is_right = listed.len() == slides.len()
     for i in 0..std.num.min(listed.len(), slides.len()) { if listed[i].1 != slides[i].number.to_u64() || listed[i].2 != slides[i].relation { is_right = false } }
     if !is_right { fail not_found(d, part) }
-    let done = changed_part(d, b, part, now, loose)?
-    keep(mut d, done)?
+    wait(mut d, mut others, changed_part(d, b, part, now, loose)?)?
+    keep_all(mut d, others)?
     d.slides = slides.clone()
 }
 
@@ -130,10 +133,15 @@ priv fn take_back(mut d: Deck, before: Before) {
 
 /// Changes to many parts, which get into the deck together. Of `plain` bytes there are at most as many as a deck holds, and the parts
 /// behind them wait packed.
-priv struct Waiting { all: Vec<Changed>, plain: u64 }
+priv struct Waiting {
+    all: Vec<Changed>
+    plain: u64
+    /// What opening the deck took before, where a call has raised `Deck.opening` already.
+    opening: Option<Spent> = .None
+}
 
 priv fn wait(mut d: Deck, mut w: Waiting, move c: Changed) fails { FileRefusal } {
-    if c.form is .Plain(xml) && w.plain + xml.len() > d.limits.repeated { let one: Vec<Changed> = []; one.push(move c); check_readable(mut d, one)?; c = one.pop() ?? Changed { part: 0, form: .Plain([]), unused: [] } }
+    if c.form is .Plain(xml) && w.plain + xml.len() > d.limits.repeated { let one: Vec<Changed> = []; one.push(move c); check_readable(mut d, one, w.opening)?; c = one.pop() ?? Changed { part: 0, form: .Plain([]), unused: [] } }
     let Changed { part, form, unused } = move c
     let form = match move form {
         .Plain(xml) => if w.plain + xml.len() > d.limits.repeated { Form.Packed(checked(try d.change.pack_for(name_of(d, part), xml))?) } else { w.plain += xml.len(); Form.Plain(move xml) },
@@ -144,8 +152,8 @@ priv fn wait(mut d: Deck, mut w: Waiting, move c: Changed) fails { FileRefusal }
 
 /// What the unused relations led to goes at the end, unless something else leads there.
 priv fn keep_all(mut d: Deck, move w: Waiting) fails { FileRefusal } {
-    let Waiting { all, .. } = move w
-    check_readable(mut d, all)?
+    let Waiting { all, opening, .. } = move w
+    check_readable(mut d, all, opening)?
     let has_room: Result<(), opc.Refused> = try d.change.reserve(room_for(d, all))
     if has_room.is_err() {
         // They can still fit, because nobody knows how short XML gets before it is packed.
@@ -180,7 +188,7 @@ priv fn keep_all(mut d: Deck, move w: Waiting) fails { FileRefusal } {
 
 /// Refuses a change after which nobody could read a slide or open the deck, because that takes more than one call may. Small parts are
 /// fine without a look, and a slide that took too much before the change may stay so, or nobody could make it smaller.
-priv fn check_readable(mut d: Deck, all: Vec<Changed>) fails { FileRefusal } {
+priv fn check_readable(mut d: Deck, all: Vec<Changed>, opening: Option<Spent>) fails { FileRefusal } {
     let slides: Set<u32> = Set.new<u32>()
     // `wait` has tried what is packed already, so that counts only for what is read again.
     let (sizes, every) = (Map.new<u32, u64>(), Map.new<u32, u64>())
@@ -203,16 +211,16 @@ priv fn check_readable(mut d: Deck, all: Vec<Changed>) fails { FileRefusal } {
     }
     if !has_main && slides.len() == 0 { return }
     for c in all { if c.form is .Plain(xml) { d.trial.insert(c.part, xml.clone()) } }
-    let tried: Result<(), FileRefusal> = try try_reading(d, has_main, slides)
+    let tried: Result<(), FileRefusal> = try try_reading(d, has_main, slides, d.opening)
     d.trial.clear()
     if tried is .Err(refused) {
-        let before: Result<(), FileRefusal> = try try_reading(d, has_main, slides)
+        let before: Result<(), FileRefusal> = try try_reading(d, has_main, slides, opening ?? d.opening)
         if before is .Ok(_) { fail refused }
     }
 }
 
-priv fn try_reading(d: Deck, has_main: bool, slides: Set<u32>) fails { FileRefusal } {
-    if has_main { try_opening(d)? }
+priv fn try_reading(d: Deck, has_main: bool, slides: Set<u32>, opening: Spent) fails { FileRefusal } {
+    if has_main { try_opening(d, opening)? }
     for part in slides.items_view() { try_slide(d, part)? }
 }
 
@@ -225,13 +233,13 @@ priv fn try_slide(d: Deck, part: u32) fails { FileRefusal } {
 }
 
 /// Looks through the presentation as `Deck.open` does.
-priv fn try_opening(d: Deck) fails { FileRefusal } {
+priv fn try_opening(d: Deck, opening: Spent) fails { FileRefusal } {
     let b = new_budget(d.limits)
     let done: Result<(), FileRefusal> = try {
         let t = xml_of(d, b, d.main)?
         let _ = slides_in(t, d.known)
         let _ = masters_in(t, d.known)
-        let _ = b.spend(d.opening)
+        let _ = b.spend(opening)
         settle(d, b)?
     }
     if done is .Err(refused) && refused.code == .TooLarge { fail refuse_file(.TooLarge, d.main.text(), 0, "With this change, nobody could open the deck any more. ${refused.message}") }
@@ -405,7 +413,13 @@ priv fn new_name(mut d: Deck, like: str) -> opc.PartName fails { FileRefusal } {
     while start > 0 && like.byte(start - 1) >= '0' && like.byte(start - 1) <= '9' { start -= 1 }
     let first = "${like[0..start]}1${like[end..like.len()]}"
     let from = d.last_names.get_cloned(first) ?? part_name(first)?
+    if !d.knows_missing { read_ways(mut d)? }
     let name = checked(try d.change.free_name(from))?
+    while d.missing.contains(name) {
+        let now = name.text()
+        let n: Option<u64> = try std.num.parse_u64(now[start..now.len() - (like.len() - end)])
+        name = checked(try d.change.free_name(part_name("${like[0..start]}${(n ?? 0) + 1}${like[end..like.len()]}")?))?
+    }
     check_part_name(name)?
     d.last_names.insert(first, name.clone())
     name
@@ -436,11 +450,17 @@ priv fn relate_outside(mut d: Deck, from: u32, address: str) -> str fails { File
 /// a part without a use calls this before it changes anything, because `finish` has to know what leads where. A list of relations that
 /// nobody can read would otherwise lose the whole deck there.
 priv fn read_ways(mut d: Deck) fails { FileRefusal } {
+    if !d.knows_missing { note_missing(mut d, relations_of(d, opc.PartName.root())?) }
     for i in 0..d.parts.len() {
         if d.ways[i].is_some() || !d.change.contains(d.parts[i].name) { continue }
-        d.ways[i] = .Some(targets_of(d, relations_of(d, d.parts[i].name)?))
+        let relations = relations_of(d, d.parts[i].name)?
+        note_missing(mut d, relations)
+        d.ways[i] = .Some(targets_of(d, relations))
     }
+    d.knows_missing = true
 }
+
+priv fn note_missing(mut d: Deck, relations: opc.Relations) { for r in relations.all() { if r.target is .Missing(name) { d.missing.insert(name.clone(), true) } } }
 
 /// A relation can lead to a list of relations, which no program writes. That list goes and stays with its part, so it doesn't count.
 priv fn targets_of(d: Deck, relations: opc.Relations) -> Vec<u32> {

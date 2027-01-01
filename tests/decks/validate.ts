@@ -1,12 +1,13 @@
 /**
  * Asks the Open XML SDK about changed decks: `bun tests/decks/validate.ts SDK BEFORE FOLDER CHANGE...`, after sweep.ts
- * has written them to FOLDER. Only an error that the deck didn't have before counts.
+ * has written them to FOLDER. Only an error that the deck didn't have before counts, and for slides of another deck also not one from there.
  *
  * SDK is the program in `tests/decks/sdk`, and BEFORE holds what it says about the decks before their change.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Schema } from "effect";
+import { Made, TAKES } from "./sweep.ts";
 
 const Said = Schema.decodeUnknownSync(
   Schema.fromJsonString(
@@ -26,7 +27,7 @@ const Row = Schema.Struct({
   file: Schema.String,
   refused: Schema.Unknown,
   us: Schema.Unknown,
-  change: Schema.Unknown,
+  change: Made,
   changed: Schema.Unknown,
   gone: Schema.Unknown,
   added: Schema.Unknown,
@@ -66,15 +67,16 @@ for (const change of changes) {
   const worse: Array<string> = [];
   let clean = 0;
   let closed = 0;
-  for (const [i, { file }] of rows.entries()) {
+  for (const [i, { file, change: made }] of rows.entries()) {
     const [old, now] = [before.get(file), after[i]];
+    const from = TAKES.includes(change) ? before.get(made.shape) : undefined;
     if (old === undefined || now === undefined)
       throw new Error(`Nothing is known about ${file}`);
-    if (old.refused !== null) {
+    if (old.refused !== null || (from?.refused ?? null) !== null) {
       closed++;
       continue;
     }
-    const had = new Set(old.errors.map(plain));
+    const had = new Set([...old.errors, ...(from?.errors ?? [])].map(plain));
     const fresh =
       now.refused === null
         ? now.errors.filter((error) => !had.has(plain(error)))

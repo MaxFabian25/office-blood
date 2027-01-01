@@ -300,15 +300,23 @@ priv fn last_section(t: PartXml, k: Known) -> Option<opc.Element> {
 }
 
 /// The number of a new slide: one more than the highest, or the first free one. PowerPoint takes those from 256 to 2147483647.
-priv fn free_number(numbers: Vec<u64>) -> u32 {
+priv fn free_number(numbers: Vec<u64>) -> u32 { free_numbers(numbers, 1)[0] }
+
+/// The same for several slides. Once the highest number is taken, all of them are the first free ones.
+priv fn free_numbers(numbers: Vec<u64>, count: u64) -> Vec<u32> {
     let highest: u64 = 255
     for n in numbers { highest = std.num.max(highest, n) }
-    if highest < 0x7fffffff { return highest.to_u32() + 1 }
+    if highest < 0x7fffffff && count <= 0x7fffffff - highest { return [(highest + 1 + i).to_u32() for i in 0..count] }
     let sorted = numbers.clone()
     sorted.sort()
-    let out: u64 = 256
-    for n in sorted { if n == out { out += 1 } }
-    out.to_u32()
+    let out: Vec<u32> = []
+    let (next, at): (u64, u64) = (256, 0)
+    while out.len() < count {
+        while at < sorted.len() && sorted[at] < next { at += 1 }
+        if at == sorted.len() || sorted[at] != next { out.push(next.to_u32()) }
+        next += 1
+    }
+    out
 }
 
 /// Puts a slide elsewhere. `to` is the place that it has afterwards, and 0 is the first. It joins the section of the slide before it. It is

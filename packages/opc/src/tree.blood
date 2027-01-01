@@ -374,6 +374,19 @@ pub fn Tree.attribute_place(t: Tree, e: Element, space: Space, name: str) -> Opt
     .Some((a.value.to_u64(), a.value_end.to_u64()))
 }
 
+/// The attributes of an element in their order: the namespace, the name without its prefix, and the value. What only declares a prefix is left out.
+///
+/// ```blood
+/// fn has_same_attributes(a: opc.Tree, b: opc.Tree) -> bool { a.attributes(a.root()) == b.attributes(b.root()) }
+/// ```
+pub fn Tree.attributes(t: Tree, e: Element) -> Vec<(Space, str, str)> {
+    let (from, to) = attributes_of(t, e.at)
+    let xml = t.xml.view_of()
+    let out: Vec<(Space, str, str)> = []
+    for a in t.attributes.view_of()[from..to] { if a.means.is_none() { out.push((a.space, std.text.from_utf8_lossy(xml[a.name.to_u64()..a.name_end.to_u64()]), attribute_text(xml[a.value.to_u64()..a.value_end.to_u64()]))) } }
+    out
+}
+
 /// The values of all attributes in one namespace, of an element and of everything in it. Those in the namespace of relations are the
 /// IDs that it uses, as `r:id`, `r:embed` and `r:link` do.
 ///

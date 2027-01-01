@@ -220,10 +220,10 @@ const README = fs.readFileSync(path.join(PACKAGE, "README.md"), "utf8");
 const EXAMPLES = [...README.matchAll(/```ts\n(.*?)```/gs)].map(
   ([, code = ""], i) => ({ name: `readme-${String(i)}.ts`, code }),
 );
-const [offer, report, orders, refused, browser, worker] = EXAMPLES;
+const [offer, report, joined, orders, refused, browser, worker] = EXAMPLES;
 
 test("every example of the README has the right types", async () => {
-  expect(EXAMPLES).toHaveLength(6);
+  expect(EXAMPLES).toHaveLength(7);
   for (const { name, code } of EXAMPLES)
     fs.writeFileSync(path.join(project, name), code);
   fs.writeFileSync(
@@ -325,6 +325,20 @@ test("the README changes a deck", async () => {
     "Logo",
   ]);
   expect(JSON.stringify(slides[1]?.notes)).toContain("Start with the north.");
+});
+
+test("the README takes a slide from another deck", async () => {
+  const { read, out } = await example(joined, {
+    "report.pptx": await deckWith("Sales"),
+    "offer.pptx": await deckWith("For you"),
+  });
+  const { slides } = await office((it) =>
+    it.readDeck(read("report with offer.pptx")),
+  );
+  expect(slides).toHaveLength(3);
+  expect(JSON.stringify(slides[0])).toContain('"For you"');
+  expect(JSON.stringify(slides[1])).toContain('"Sales"');
+  expect(out).toContain("section");
 });
 
 test("the README writes a workbook, and says why another change is refused", async () => {

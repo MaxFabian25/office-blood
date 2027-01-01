@@ -11,9 +11,9 @@ namespace checks.deck_cost
 @derive(std.Json) struct Calls { file: str, calls: Vec<Call> }
 
 /// Calls that follow each other on one deck. `finish` comes behind the last.
-const PLANS: [str; 29] = [
+const PLANS: [str; 33] = [
     "read", "read-last", "layouts", "text text", "echo", "cell", "png picture picture", "svg picture", "pixels", "fill", "fill-first", "notes notes", "notes-last", "morph fade none", "group remove-new", "table", "place", "chart", "numbers", "remove", "section",
-    "section-first", "copy copy-copy delete-copy delete-copy", "copy delete", "delete-second", "delete-last", "move", "move-first", "add",
+    "section-first", "copy copy-copy delete-copy delete-copy", "copy delete", "delete-second", "delete-last", "move", "move-first", "add", "take", "adopt", "away", "away-new",
 ]
 
 /// What the calls are about, besides the shapes of the first slide as it was opened. Those are there once, because they can be most of what
@@ -98,6 +98,14 @@ fn call(mut d: pptx_blood.Deck, what: str, shapes: Vec<pptx_blood.Shape>, mut a:
         "delete-last" => d.delete_slide(end)?,
         "move" => d.move_slide(end, 0)?,
         "move-first" => d.move_slide(first, a.slides.len().to_u32() - 1)?,
+        // Every slide goes into the same deck again, so each thing is there as often as it comes.
+        "take" | "adopt" => { let from = d.clone(); let _ = d.take_slides(from, a.slides, if what == "take" { .KeepSource } else { .UseDestination })? },
+        // Into an empty deck of another size, so that each size and each text is asked about.
+        "away" | "away-new" => {
+            let from = d.clone()
+            d = pptx_blood.Deck.blank(checks.recipe.look_of(720.0, 540.0) ?? return false)?
+            let _ = d.take_slides(from, a.slides, if what == "away" { .KeepSource } else { .UseDestination })?
+        },
         "add" => { let c = checks.pptx.Change {}; checks.pptx.add(mut d, mut c)? },
         _ => return false,
     }

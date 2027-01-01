@@ -183,6 +183,9 @@ fn PartXml.place_inside(p: PartXml, e: opc.Element) -> (u64, u64) { p.t.place_in
 /// How many bytes the part had when it was read.
 fn PartXml.length(p: PartXml) -> u64 { p.t.xml().len }
 
+/// The steps that reading the part took.
+fn PartXml.cost(p: PartXml) -> u64 { p.t.count() * STEPS }
+
 fn PartXml.parent(p: PartXml, e: opc.Element) -> Option<opc.Element> { if p.budget.walk(1) { p.t.parent(e) } else { .None } }
 
 /// Elements of a part, one after the other.
@@ -239,6 +242,33 @@ fn PartXml.values_in(p: PartXml, e: opc.Element, space: opc.Space) -> Vec<str> {
 fn PartXml.text(p: PartXml, e: opc.Element) -> str {
     let (from, to) = p.t.place_inside(e)
     if p.budget.walk(1 + (to - from) / BYTES) { p.t.text(e) } else { "" }
+}
+
+/// An element of DrawingML with everything in it, in one form whatever its prefixes are and in whichever order its attributes stand. Two decks
+/// whose elements have the same one say the same. `skipped` is an attribute of the element itself that doesn't count. `.None` when something
+/// of another namespace is in it.
+fn PartXml.meaning_of(p: PartXml, e: opc.Element, skipped: str) -> Option<str> {
+    let a = p.known.a
+    let out = new_draft()
+    let ends: Vec<u64> = []
+    let all = p.inside(e).listed()
+    for i in 0..all.len() + 1 {
+        let x = if i == 0 { e } else { all[i - 1] }
+        let ((from, to), (open, close)) = (p.t.place(x), p.t.place_inside(x))
+        while ends.len() > 0 && ends[ends.len() - 1] <= from { let _ = try ends.pop(); out.put(p.budget, ">") }
+        ends.push(to)
+        if p.t.space(x) != a || !p.budget.walk(1 + p.t.attribute_count(x) + (open - from) / BYTES) { return .None }
+        out.put(p.budget, "<${as_text(p.t.name(x))}")
+        let values: Vec<(str, str)> = []
+        for v in p.t.attributes(x) {
+            if v.0 != opc.Space.other() { return .None }
+            if i > 0 || v.1 != skipped { values.push((v.1.clone(), v.2.clone())) }
+        }
+        values.sort()
+        for v in values { out.put(p.budget, " ${v.0}=\"${opc.escape_attribute(v.1)}\"") }
+        if i == all.len() || p.t.place(all[i]).0 >= to { let words = p.text(x); if close > open && !words.trim().is_empty() { out.put(p.budget, opc.escape_text(words)) } }
+    }
+    .Some(out.into_text())
 }
 
 /// Whether some letters stand between two places.

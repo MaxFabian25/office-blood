@@ -1,5 +1,5 @@
 /**
- * Makes the 27 decks that PowerPoint itself should open before a release, and a list of what each one should show:
+ * Makes the 30 decks that PowerPoint itself should open before a release, and a list of what each one should show:
  * `bun tests/powerpoint/decks.ts FOLDER`, where FOLDER is new or empty. `bun run build` and `bun run files` have to run first.
  *
  * The decks come from public files, so they never go into this repository.
@@ -15,6 +15,8 @@ interface Row {
   readonly name: string;
   /** A public deck, or a scene in `tests/decks/golden`. */
   readonly from: string;
+  /** The public deck that the slides at the end come from. */
+  readonly other?: string;
   /** The command of `checks` and its word. */
   readonly make: readonly ["gallery" | "deck", string] | "scene";
   readonly look: string;
@@ -185,6 +187,27 @@ const ROWS: ReadonlyArray<Row> = [
     make: "scene",
     look: "A deck made without a template, with a stacked bar chart on slide 1 and a column chart on slide 2.",
   },
+  {
+    name: "slides-in-their-old-look",
+    from: "2411-Performance_Up.pptx",
+    other: "45541_Footer.pptx",
+    make: ["deck", "take"],
+    look: "The slides at the end look as in the other deck. The slide master shows two masters, and the first of them had no number in its file.",
+  },
+  {
+    name: "charts-in-the-new-look",
+    from: "typical.pptx",
+    other: "cht-datalabels.pptx",
+    make: ["deck", "adopt"],
+    look: 'The slides at the end have the colours and fonts of this deck. "Edit Data" opens the workbook of each chart.',
+  },
+  {
+    name: "smartart-in-its-old-look",
+    from: "table-with-theme.pptx",
+    other: "tdf84205.pptx",
+    make: ["deck", "take"],
+    look: "The SmartArt at the end looks as in the other deck and can be changed.",
+  },
 ];
 
 /** A chequered board of 320 by 240 pixels. */
@@ -229,15 +252,18 @@ const work = fs.mkdtempSync(path.join(folder, "work-"));
 const png = path.join(work, "board.png");
 fs.writeFileSync(png, board());
 const decks = publicFiles("deck");
+const publicDeck = (name: string) => {
+  const file = decks.find((deck) => path.basename(deck) === name);
+  if (file === undefined) throw new Error(`No public deck is called ${name}.`);
+  return file;
+};
 const sourceOf = ({ from, make }: Row) => {
   if (make === "scene")
     return path.resolve(
       import.meta.dirname,
       `../decks/golden/${from}.scene.json`,
     );
-  const file = decks.find((deck) => path.basename(deck) === from);
-  if (file === undefined) throw new Error(`No public deck is called ${from}.`);
-  return file;
+  return publicDeck(from);
 };
 
 async function make(row: Row, i: number): Promise<string> {
@@ -246,11 +272,13 @@ async function make(row: Row, i: number): Promise<string> {
   const to = path.join(folder, name);
   const own = path.join(work, String(i));
   fs.mkdirSync(own);
-  const made = path.join(own, "0.pptx");
+  // `checks deck take` takes slides from the file before in its list.
+  const others = row.other === undefined ? [] : [publicDeck(row.other)];
+  const made = path.join(own, `${String(others.length)}.pptx`);
   const { code, out, err } = await (row.make === "scene"
     ? run("scene", own, from)
     : row.make[0] === "deck"
-      ? run("deck", row.make[1], own, from)
+      ? run("deck", row.make[1], own, ...others, from)
       : run("gallery", row.make[1], from, made, png));
   if (code !== 0 || !fs.existsSync(made))
     throw new Error(`${name} wasn't made: ${err}${out}`);
@@ -259,7 +287,12 @@ async function make(row: Row, i: number): Promise<string> {
   const faults =
     row.make === "scene"
       ? []
-      : judge(fs.readFileSync(from), fs.readFileSync(to), []).faults.filter(
+      : judge(
+          fs.readFileSync(from),
+          fs.readFileSync(to),
+          [],
+          ...others.map((other) => fs.readFileSync(other)),
+        ).faults.filter(
           // `checks gallery` doesn't say which old parts it changed.
           (fault) => !fault.endsWith("nobody said so"),
         );
@@ -267,7 +300,7 @@ async function make(row: Row, i: number): Promise<string> {
     console.error(`${name}: ${fault}`);
     process.exitCode = 1;
   }
-  return `| \`${name}\` | ${row.from} | ${row.look} |`;
+  return `| \`${name}\` | ${[row.from, ...others.map((other) => path.basename(other))].join(" and ")} | ${row.look} |`;
 }
 
 const lines: Array<string> = [];

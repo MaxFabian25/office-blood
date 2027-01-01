@@ -40,7 +40,7 @@ const MOST_MILLISECONDS = Number(SECONDS) * 1000 * (DEEP ? 1 : 4);
 const MOST_MEGABYTES = Number(MEGABYTES) * (DEEP ? 1 : 2);
 const MEGABYTE = 1_000_000;
 /** How many different calls the program makes, with `finish` behind them. */
-const CALLS = 70;
+const CALLS = 78;
 
 let root = "";
 beforeAll(() => {
