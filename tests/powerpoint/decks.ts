@@ -222,7 +222,7 @@ const folder = process.argv[2] ?? "";
 if (folder === "")
   throw new Error("usage: bun tests/powerpoint/decks.ts FOLDER");
 fs.mkdirSync(folder, { recursive: true });
-// Nothing is overwritten, and no result of an earlier run lies beside a new deck.
+// Nothing is overwritten.
 if (fs.readdirSync(folder).length > 0)
   throw new Error(`${folder} isn't empty. Name a new folder.`);
 const work = fs.mkdtempSync(path.join(folder, "work-"));
