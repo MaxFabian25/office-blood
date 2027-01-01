@@ -248,7 +248,7 @@ fn run() -> u8 needs { Processor, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails
 
 fn answer_all(args: Vec<str>) -> u8 needs { Processor, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if args.len() < 2 {
-        std.sys.Stdio.eprintln("usage: checks parts|zip|relations|xml|same|cells FILE... | checks new|written|deck-new OUT | checks change|edited|deck-edited|book|rename FOLDER FILE... | checks edit|write|call FOLDER JOBS | checks formulas OUT COLUMN | checks report OUT ROWS | checks cost|cost-worker read|edit|rename|calls FILE... | checks measure cells|unpack|pack|std|change|book|batch|edit FILE")
+        std.sys.Stdio.eprintln("usage: checks parts|zip|relations|xml|same|cells FILE... | checks new|written|deck-new OUT | checks change|edited|deck-edited|book|rename FOLDER FILE... | checks gallery WHAT FROM OUT PNG | checks edit|write|call FOLDER JOBS | checks formulas OUT COLUMN | checks report OUT ROWS | checks cost|cost-worker read|edit|rename|calls FILE... | checks measure cells|unpack|pack|std|change|book|batch|edit FILE")
         return 2
     }
     if args[0] == "new" {
@@ -321,6 +321,7 @@ fn answer_all(args: Vec<str>) -> u8 needs { Processor, std.sys.Fs, std.sys.Stdio
     }
     if args[0] == "call" { return answer_requests(args[1], args[2])? }
     if args[0] == "deck" { return checks.pptx.run(args[1..args.len()].to_vec())? }
+    if args[0] == "gallery" && args.len() == 5 { return checks.gallery.run(args[1..args.len()].to_vec())? }
     if args[0] == "scene" { return checks.scene.run(args[1..args.len()].to_vec())? }
     if args[0] == "rename" {
         for i in 2..args.len() {

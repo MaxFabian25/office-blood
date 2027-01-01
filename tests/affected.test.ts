@@ -100,5 +100,8 @@ test("every file that affects no other test is one that nobody runs here", () =>
     "tests/excel/typed.ts",
     "tests/excel/written.ts",
     "tests/modules.d.ts",
+    "tests/powerpoint/README.md",
+    "tests/powerpoint/decks.ts",
+    "tests/powerpoint/numbers.ts",
   ]);
 });
