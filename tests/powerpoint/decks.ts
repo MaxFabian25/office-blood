@@ -1,6 +1,6 @@
 /**
  * Makes the 27 decks that PowerPoint itself should open before a release, and a list of what each one should show:
- * `bun tests/powerpoint/decks.ts FOLDER`. `bun run build` and `bun run files` have to run first.
+ * `bun tests/powerpoint/decks.ts FOLDER`, where FOLDER is new or empty. `bun run build` and `bun run files` have to run first.
  *
  * The decks come from public files, so they never go into this repository.
  */
@@ -222,6 +222,9 @@ const folder = process.argv[2] ?? "";
 if (folder === "")
   throw new Error("usage: bun tests/powerpoint/decks.ts FOLDER");
 fs.mkdirSync(folder, { recursive: true });
+// Nothing is overwritten, and no result of an earlier run lies beside a new deck.
+if (fs.readdirSync(folder).length > 0)
+  throw new Error(`${folder} isn't empty. Name a new folder.`);
 const work = fs.mkdtempSync(path.join(folder, "work-"));
 const png = path.join(work, "board.png");
 fs.writeFileSync(png, board());

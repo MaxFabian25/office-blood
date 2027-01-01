@@ -1,6 +1,7 @@
 /**
  * Compares three things for each chart that `one.ps1 -Charts` has opened: the numbers in the file, what PowerPoint shows after "Edit Data", and the
  * cells of the workbook that it opened. `bun tests/powerpoint/numbers.ts FOLDER`, where FOLDER has each deck with the JSON that one.ps1 wrote.
+ * A deck without one is a fault. `numbers.ts FOLDER 26 27` looks only at the decks whose names start so.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -13,33 +14,41 @@ const Series = Schema.Struct({
   categories: Schema.Array(Schema.String),
   formula: Schema.String,
 });
-const Charts = Schema.Array(
-  Schema.Struct({
-    slide: Schema.Finite,
-    shape: Schema.String,
-    error: Schema.String,
-    book: Schema.optional(Schema.String),
-    sheets: Schema.optional(
-      Schema.Array(
-        Schema.Struct({
-          name: Schema.String,
-          range: Schema.String,
-          /** Each cell, such as `B2=6`. */
-          text: Schema.Array(Schema.String),
-        }),
+const Report = Schema.Struct({
+  /** Of the deck that PowerPoint opened. */
+  sha256: Schema.String,
+  charts: Schema.Array(
+    Schema.Struct({
+      slide: Schema.Finite,
+      shape: Schema.String,
+      error: Schema.String,
+      book: Schema.optional(Schema.String),
+      sheets: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            name: Schema.String,
+            range: Schema.String,
+            /** Each cell, such as `B2=6`. */
+            text: Schema.Array(Schema.String),
+          }),
+        ),
       ),
-    ),
-    before: Schema.optional(Schema.Array(Series)),
-    after: Schema.optional(Schema.Array(Series)),
-    /** What came back at first, when it was empty and one.ps1 asked again. */
-    early: Schema.optional(Schema.Array(Series)),
-  }),
-);
-const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Charts), {
+      before: Schema.optional(Schema.Array(Series)),
+      after: Schema.optional(Schema.Array(Series)),
+      /** What came back at first, when it was empty and one.ps1 asked again. */
+      early: Schema.optional(Schema.Array(Series)),
+    }),
+  ),
+});
+const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Report), {
   onExcessProperty: "error",
 });
 
-type Numbers = ReadonlyArray<ReadonlyArray<string>>;
+interface Chart {
+  readonly numbers: ReadonlyArray<ReadonlyArray<string>>;
+  /** Its workbook is a file outside of the deck, so "Edit Data" has nothing to open here. */
+  readonly outside: boolean;
+}
 
 /** One spelling for a number. Windows writes it as the user's language does, and a workbook can hold more digits than a chart. */
 const plain = (text: string) => {
@@ -49,7 +58,7 @@ const plain = (text: string) => {
 };
 
 /** The numbers in the file, for each slide in its order, and there for each chart. */
-function saved(file: string): ReadonlyArray<ReadonlyArray<Numbers>> {
+function saved(file: string): ReadonlyArray<ReadonlyArray<Chart>> {
   const parts = new Map(
     readZip(fs.readFileSync(file)).map(({ name, bytes }) => [name, bytes]),
   );
@@ -58,8 +67,13 @@ function saved(file: string): ReadonlyArray<ReadonlyArray<Numbers>> {
     if (bytes === undefined) throw new Error(`${file} has no ${part}.`);
     return bytes().toString("utf8");
   };
-  /** The parts that the relations of this kind with these IDs lead to. */
-  const follow = (part: string, ids: ReadonlyArray<string>) => {
+  /** Where the relations lead that these elements of a part name. */
+  const named = (part: string, element: string) => {
+    const ids = [
+      ...text(part).matchAll(
+        new RegExp(`<${element}\\b[^>]*r:id="([^"]*)"`, "g"),
+      ),
+    ].map(([, id = ""]) => id);
     if (ids.length === 0) return [];
     const [folder, name] = [
       path.posix.dirname(part),
@@ -69,38 +83,34 @@ function saved(file: string): ReadonlyArray<ReadonlyArray<Numbers>> {
       /<Relationship\b[^>]*>/g,
     );
     return ids.map((id) => {
-      const target = relations
-        ?.find((one) => one.includes(`Id="${id}"`))
-        ?.match(/Target="([^"]*)"/)?.[1];
-      if (target === undefined)
+      const relation = relations?.find((one) => one.includes(`Id="${id}"`));
+      const target = relation?.match(/Target="([^"]*)"/)?.[1];
+      if (relation === undefined || target === undefined)
         throw new Error(`${file}: ${part} has no relation ${id}.`);
-      return path.posix.resolve("/", folder, target).slice(1);
+      return {
+        part: path.posix.resolve("/", folder, target).slice(1),
+        outside: relation.includes('TargetMode="External"'),
+      };
     });
   };
-  const named = (part: string, element: string) =>
-    follow(
-      part,
-      [
-        ...text(part).matchAll(
-          new RegExp(`<${element}\\b[^>]*r:id="([^"]*)"`, "g"),
-        ),
-      ].map(([, id = ""]) => id),
-    );
   return named("ppt/presentation.xml", "p:sldId").map((slide) =>
-    named(slide, "c:chart").map((chart) =>
-      [...text(chart).matchAll(/<c:ser>[\s\S]*?<\/c:ser>/g)].map(([series]) => {
-        const values = /<c:val>[\s\S]*?<\/c:val>/.exec(series)?.[0] ?? "";
-        const out = Array.from(
-          { length: Number(/<c:ptCount val="(\d+)"/.exec(values)?.[1] ?? 0) },
-          () => "blank",
-        );
-        for (const [, at, value = ""] of values.matchAll(
-          /<c:pt idx="(\d+)"[^>]*>\s*<c:v>([^<]*)/g,
-        ))
-          out[Number(at)] = plain(value);
-        return out;
-      }),
-    ),
+    named(slide.part, "c:chart").map(({ part }) => ({
+      outside: named(part, "c:externalData").some(({ outside }) => outside),
+      numbers: [...text(part).matchAll(/<c:ser>[\s\S]*?<\/c:ser>/g)].map(
+        ([series]) => {
+          const values = /<c:val>[\s\S]*?<\/c:val>/.exec(series)?.[0] ?? "";
+          const out = Array.from(
+            { length: Number(/<c:ptCount val="(\d+)"/.exec(values)?.[1] ?? 0) },
+            () => "blank",
+          );
+          for (const [, at, value = ""] of values.matchAll(
+            /<c:pt idx="(\d+)"[^>]*>\s*<c:v>([^<]*)/g,
+          ))
+            out[Number(at)] = plain(value);
+          return out;
+        },
+      ),
+    })),
   );
 }
 
@@ -122,28 +132,48 @@ function cellsOf(
   return out;
 }
 
-const [folder] = process.argv.slice(2);
+const [folder, ...only] = process.argv.slice(2);
 if (folder === undefined)
-  throw new Error("usage: bun tests/powerpoint/numbers.ts FOLDER");
+  throw new Error(
+    "usage: bun tests/powerpoint/numbers.ts FOLDER [START OF A NAME]...",
+  );
 const decks = fs
   .readdirSync(folder)
   .filter((name) => /\.pp[ts][xm]$/.test(name))
-  .filter((name) =>
-    fs.existsSync(path.join(folder, `${path.parse(name).name}.json`)),
+  .filter(
+    (name) => only.length === 0 || only.some((start) => name.startsWith(start)),
   )
   .toSorted();
-if (decks.length === 0)
-  throw new Error(`${folder} has no deck with the JSON of one.ps1 beside it.`);
+for (const start of only.length === 0 ? [""] : only)
+  if (!decks.some((name) => name.startsWith(start)))
+    throw new Error(`${folder} has no deck whose name starts with "${start}".`);
+/** What keeps a deck from being compared at all. */
+const fault = (deck: string, why: string) => {
+  process.exitCode = 1;
+  console.log(`${deck}: NOT CHECKED, ${why}`);
+};
 for (const deck of decks) {
-  const seen = decode(
-    fs.readFileSync(path.join(folder, `${path.parse(deck).name}.json`), "utf8"),
-  );
+  const json = path.join(folder, `${path.parse(deck).name}.json`);
+  if (!fs.existsSync(json)) {
+    fault(deck, "one.ps1 -Charts left no result for it");
+    continue;
+  }
+  const { sha256, charts: seen } = decode(fs.readFileSync(json, "utf8"));
+  const sum = new Bun.CryptoHasher("sha256")
+    .update(fs.readFileSync(path.join(folder, deck)))
+    .digest("hex");
+  if (sha256 !== sum) {
+    fault(deck, "its result is of another file");
+    continue;
+  }
   const file = saved(path.join(folder, deck));
   const at = new Map<number, number>();
   let same = 0;
   for (const chart of seen) {
     const place = at.get(chart.slide) ?? 0;
     at.set(chart.slide, place + 1);
+    const own = file[chart.slide - 1]?.[place];
+    if (own?.outside === true) continue;
     const series = chart.after ?? [];
     const cells = new Map(
       (chart.sheets ?? []).flatMap(({ name, text }) =>
@@ -154,7 +184,7 @@ for (const deck of decks) {
       ),
     );
     const numbers = {
-      file: JSON.stringify(file[chart.slide - 1]?.[place] ?? []),
+      file: JSON.stringify(own?.numbers ?? []),
       shows: JSON.stringify(series.map(({ values }) => values.map(plain))),
       cells: JSON.stringify(
         series.map(({ formula }) => cellsOf(formula, cells)),
@@ -174,9 +204,14 @@ for (const deck of decks) {
       );
     }
   }
-  const all = file.flat().length;
-  if (seen.length !== all) process.exitCode = 1;
+  const all = file.flat();
+  const outside = all.filter((chart) => chart.outside).length;
+  if (seen.length !== all.length)
+    fault(
+      deck,
+      `its result has ${String(seen.length)} of ${String(all.length)} charts`,
+    );
   console.log(
-    `${deck}: ${String(same)} of ${String(all)} charts have the same numbers in all three places`,
+    `${deck}: ${String(same)} of ${String(all.length - outside)} charts have the same numbers in all three places${outside === 0 ? "" : `, and ${String(outside)} more weren't compared, because their workbooks lie outside of the deck`}`,
   );
 }

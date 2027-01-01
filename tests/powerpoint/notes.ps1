@@ -1,6 +1,6 @@
 param([string]$Dir)
 . "$PSScriptRoot\own-powerpoint.ps1"
-$before = Measure-PowerPoint; if ($before -ne 0) { 'PowerPoint is open'; exit 3 }
+$before = Measure-PowerPoint; if ($before -ne 0 -or @(Get-Process EXCEL -ea 0).Count -ne 0) { 'Office is open'; exit 3 }
 $record = New-Record $before; Save-Record $Dir $record
 $app = New-Object -ComObject PowerPoint.Application; Add-Own $record $app; Save-Record $Dir $record
 try { foreach ($n in '01*.pptx', '12*.pptx', '13*.pptx') {
