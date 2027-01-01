@@ -21,13 +21,21 @@ const skip = powershell === null && process.env["CI"] === undefined;
 
 // --- Made-up decks ----------------------------------------------------------------------------------------------
 
-type Parts = Map<string, string>;
+type Parts = Map<string, string | Buffer>;
+const RELATION =
+  "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const DECK = "ppt/presentation.xml";
 /** A deck with two slides, and a section that names one of them again. */
 const partsOf = (row: number): Parts =>
   new Map([
+    ["[Content_Types].xml", "<Types></Types>"],
     [
-      "ppt/presentation.xml",
-      '<p:presentation xmlns:p="p"><p:sldIdLst><p:sldId id="256"/><p:sldId id="257"/></p:sldIdLst><p:section><p:sldIdLst><p:sldId id="256"/></p:sldIdLst></p:section></p:presentation>',
+      "_rels/.rels",
+      `<Relationships><Relationship Id="a" Type="${RELATION}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
+    ],
+    [
+      DECK,
+      '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:s="http://schemas.microsoft.com/office/powerpoint/2010/main"><p:sldIdLst><p:sldId id="256"/><p:sldId id="257"/></p:sldIdLst><p:extLst><s:section><s:sldIdLst><s:sldId id="256"/></s:sldIdLst></s:section></p:extLst></p:presentation>',
     ],
     ["ppt/_rels/presentation.xml.rels", "<Relationships></Relationships>"],
     ...((NAMES[row] ?? "").endsWith("m")
@@ -35,12 +43,7 @@ const partsOf = (row: number): Parts =>
       : []),
   ]);
 const packed = (parts: Parts) =>
-  writeZip(
-    [...parts].map(([name, data]) => ({
-      name,
-      data: name.endsWith(".xlsx") ? Buffer.from(data, "latin1") : data,
-    })),
-  );
+  writeZip([...parts].map(([name, data]) => ({ name, data })));
 
 const change = (
   parts: Parts,
@@ -48,7 +51,7 @@ const change = (
   from: string | RegExp,
   to: string,
 ) => {
-  const old = parts.get(name) ?? "";
+  const old = String(parts.get(name) ?? "");
   const made = old.replace(from, to);
   expect(made).not.toBe(old);
   parts.set(name, made);
@@ -216,6 +219,10 @@ async function open(one: Case) {
 
 const check = (name: string, run: () => Promise<void>) => {
   test.skipIf(skip)(name, run, 240_000);
+};
+const wide = (xml: string, encoding: "utf-16le" | "utf-16be") => {
+  const bytes = Buffer.from(`\uFEFF${xml}`, "utf16le");
+  return encoding === "utf-16le" ? bytes : bytes.swap16();
 };
 /** A run that ends without a fault and leaves nothing open. */
 function expectGood({
@@ -510,6 +517,45 @@ test.skipIf(skip || onWindows)(
   },
   240_000,
 );
+for (const [moment, decks] of [
+  ["new", 0],
+  ["clicked", 1],
+] as const)
+  test.skipIf(skip || onWindows)(
+    `a clean-up that gives up before anything is known keeps the copies and says so (${moment})`,
+    async () => {
+      const { code, said, place, world, kept } = await open({
+        pace: { worker: 0.5 },
+        scenario: `if ($event -eq '${moment}' -and $count -eq 1) {
+  $old = Start-Process (Get-Process -Id $PID).Path -PassThru -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 600'
+  [IO.File]::WriteAllText((Join-Path $place 'old'), "$($old.Id)")
+  Write-Json (Join-Path $dir 'worker.json') @{ id = $old.Id; started = "$($old.StartTime.ToUniversalTime().Ticks)" }
+  Wait-Forever
+}`,
+      });
+      process.kill(
+        Number(fs.readFileSync(path.join(place.temp, "old"), "utf8")),
+      );
+      expect(code).toBe(1);
+      expect(said).toContain(
+        "Nothing says what 27-golden-charts.pptx left open",
+      );
+      expect(said).toContain("still runs");
+      expect(world.decks).toHaveLength(decks);
+      expect(kept).toHaveLength(1);
+    },
+    240_000,
+  );
+check(
+  "a double-click without a PowerPoint keeps the copy of its deck",
+  async () => {
+    const { code, said, kept } = await open({ world: { noClick: true } });
+    expect(code).toBe(1);
+    expect(said).toContain("no PowerPoint came up for it");
+    expect(said).toContain("Nothing says what 27-golden-charts.pptx left open");
+    expect(kept).toHaveLength(1);
+  },
+);
 check("a record of another opening closes nothing", async () => {
   const { code, said, world } = await open({
     decks: [3, 24],
@@ -577,6 +623,92 @@ check("a deck that PowerPoint refuses is a fault with its words", async () => {
   );
   expect(world.processes).toEqual([]);
 });
+const EXTRA = (parts: Parts) => {
+  change(
+    parts,
+    DECK,
+    "</p:sldIdLst>",
+    '<x:more xmlns:x="urn:x"/></p:sldIdLst>',
+  );
+};
+check("something else in the list of slides is no slide", async () => {
+  expectGood(await open({ parts: EXTRA }));
+  const { code, said } = await open({ parts: EXTRA, slides: 3 });
+  expect(code).toBe(1);
+  expect(said).toContain("PowerPoint has 3 slides, and the file 2");
+});
+check("a deck in the strict form has the same slides", async () => {
+  expectGood(
+    await open({
+      parts: (parts) => {
+        change(
+          parts,
+          DECK,
+          "http://schemas.openxmlformats.org/presentationml/2006/main",
+          "http://purl.oclc.org/ooxml/presentationml/main",
+        );
+      },
+    }),
+  );
+});
+for (const [what, change_, words] of [
+  [
+    "two lists of slides",
+    (parts: Parts) => {
+      change(parts, DECK, "<p:extLst>", "<p:sldIdLst/><p:extLst>");
+    },
+    "which of its lists of slides counts",
+  ],
+  [
+    "a slide in a choice of its list",
+    (parts: Parts) => {
+      change(parts, DECK, '<p:sldId id="257"/>', '<c><p:sldId id="257"/></c>');
+    },
+    "which of its lists of slides counts",
+  ],
+  [
+    "another main part",
+    (parts: Parts) => {
+      change(parts, "_rels/.rels", "ppt/presentation.xml", "ppt/other.xml");
+    },
+    "its main part isn't ppt/presentation.xml",
+  ],
+  [
+    "one part twice",
+    (parts: Parts) => {
+      parts.set("PPT/presentation.xml", parts.get(DECK) ?? "");
+    },
+    "two of its parts have the same name",
+  ],
+  [
+    "UTF-16 without its mark",
+    (parts: Parts) => {
+      parts.set(
+        "[Content_Types].xml",
+        Buffer.from(String(parts.get("[Content_Types].xml")), "utf16le"),
+      );
+    },
+    "The XML doesn't end",
+  ],
+  [
+    "a document type with words of its own",
+    (parts: Parts) => {
+      change(
+        parts,
+        "[Content_Types].xml",
+        "<Types>",
+        '<!DOCTYPE Types [<!ENTITY m "vbaProject">]><Types>',
+      );
+    },
+    "[content_types].xml has no Types",
+  ],
+] as const)
+  check(`${what} can be read in two ways, so nothing is opened`, async () => {
+    const { code, said, world } = await open({ parts: change_ });
+    expect(code).toBe(1);
+    expect(said).toContain(words);
+    expect(world.log).toEqual([]);
+  });
 check("another number of slides in PowerPoint is a fault", async () => {
   const { code, said } = await open({ slides: 3 });
   expect(code).toBe(1);
@@ -697,6 +829,38 @@ for (const [name, number, parts] of [
       all.set(
         "[Content_Types].xml",
         '<Types><Override PartName="/ppt/p.bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>',
+      );
+    },
+  ],
+  ...(["utf-16le", "utf-16be"] as const).map(
+    (encoding) =>
+      [
+        `${encoding} in the parts that name them`,
+        24,
+        (all: Parts) => {
+          all.set("ppt/project.bin", "macros");
+          change(
+            all,
+            "ppt/_rels/presentation.xml.rels",
+            "</Relationships>",
+            '<Relationship Id="m" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="project.bin"/></Relationships>',
+          );
+          for (const part of [
+            "ppt/_rels/presentation.xml.rels",
+            "[Content_Types].xml",
+            DECK,
+          ])
+            all.set(part, wide(String(all.get(part)), encoding));
+        },
+      ] as const,
+  ),
+  [
+    "a letter of their name as a number",
+    24,
+    (all: Parts) => {
+      all.set(
+        "[Content_Types].xml",
+        '<Types><Override PartName="/ppt/p.bin" ContentType="application/vnd.ms-office.vba&#80;roject"/></Types>',
       );
     },
   ],

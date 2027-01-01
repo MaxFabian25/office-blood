@@ -9,8 +9,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { Schema } from "effect";
-import { parse } from "../decks/prefixes.ts";
-import { readZip } from "../zip.ts";
+import { parse, xmlOf } from "../decks/prefixes.ts";
+import { plainName, readZip } from "../zip.ts";
 import { NAMES } from "./decks.ts";
 
 const USAGE = `usage: bun tests/powerpoint/open.ts DECKS RESULTS [--only 06,25] [--stand-ins FOLDER]
@@ -290,7 +290,12 @@ async function perform(
       const closed =
         !fs.existsSync(path.join(folder, "record.json")) ||
         (left !== undefined && readOwn(step, "clean.json", End) !== undefined);
-      outcomes.push({ seen, left, closed, broke });
+      outcomes.push({
+        seen,
+        left,
+        closed,
+        broke: closed ? broke : `${broke} The clean-up: ${errors()}`,
+      });
       break;
     }
   }
@@ -381,33 +386,77 @@ function judgeClick(
     faults.push("It didn't open by a double-click.");
 }
 
-/** What the file says: how many slides it has, and whether it can have macros. PowerPoint goes by the name too. */
+const DECKS = new Set([
+  "http://schemas.openxmlformats.org/presentationml/2006/main",
+  "http://purl.oclc.org/ooxml/presentationml/main",
+]);
+type Element = ReturnType<typeof parse>;
+const children = (element: Element) =>
+  element.inside.filter((one) => typeof one !== "string");
+const all = (element: Element): ReadonlyArray<Element> => [
+  element,
+  ...children(element).flatMap(all),
+];
+
+/**
+ * What the file says: how many slides it has, and whether it can have macros. PowerPoint goes by the name too. Whatever can be read in two
+ * ways is refused here, because PowerPoint may take the other one.
+ */
 function readDeck(name: string, bytes: Buffer) {
-  const parts = readZip(bytes);
-  const main = parts.filter((part) =>
-    /^ppt\/presentation\.xml$/i.test(part.name),
+  const parts = new Map(
+    readZip(bytes).map((part) => [plainName(part.name), part] as const),
   );
-  const [deck] = main;
-  if (deck === undefined || main.length > 1)
-    throw new Error("it has no main part of a deck, or two");
+  if (parts.size !== readZip(bytes).length)
+    throw new Error("two of its parts have the same name");
+  const xml = (part: string, root: string) => {
+    const text = xmlOf(part, parts.get(part)?.bytes() ?? Buffer.alloc(0));
+    const read =
+      text === undefined || text.includes("<!DOCTYPE")
+        ? undefined
+        : parse(text);
+    if (read?.name !== root) throw new Error(`${part} has no ${root}`);
+    return read;
+  };
+  const values = (element: Element) =>
+    element.attributes.map(({ value }) => value);
   const macros =
     !name.endsWith(".pptx") ||
-    parts.some(
+    [...parts.keys()].some(
       (part) =>
-        /vbaproject/i.test(part.name) ||
-        (/(?:\.rels|^\[content_types\]\.xml)$/i.test(part.name) &&
-          /vbaProject|macroEnabled/i.test(part.bytes().toString())),
-    );
-  // A section has a list of its own, which names the same slides again.
-  const list = parse(deck.bytes().toString()).inside.find(
-    (one) => typeof one !== "string" && one.name === "sldIdLst",
+        part.includes("vbaproject") ||
+        (part.endsWith(".rels") &&
+          all(xml(part, "Relationships"))
+            .flatMap(values)
+            .some((value) => MACROS.test(value))),
+    ) ||
+    all(xml("[content_types].xml", "Types"))
+      .flatMap(values)
+      .some((value) => MACROS.test(value));
+  const main = children(xml("_rels/.rels", "Relationships")).filter((one) =>
+    one.attributes.some(
+      (type) => type.name === "Type" && type.value.endsWith("/officeDocument"),
+    ),
   );
-  const slides =
-    list === undefined || typeof list === "string"
-      ? 0
-      : list.inside.filter((one) => typeof one !== "string").length;
-  return { slides, macros };
+  const target = main[0]?.attributes.find(({ name: key }) => key === "Target");
+  if (main.length !== 1 || plainName(target?.value ?? "") !== DECK)
+    throw new Error(`its main part isn't ${DECK}`);
+  const deck = xml(DECK, "presentation");
+  // A section has a list with the same name and the same slides, in a namespace of its own.
+  const named = (element: Element, what: string) =>
+    element.name === what && DECKS.has(element.space);
+  const lists = all(deck).filter((one) => named(one, "sldIdLst"));
+  const slides = all(deck).filter((one) => named(one, "sldId"));
+  const [list] = lists;
+  if (
+    lists.length > 1 ||
+    (list !== undefined && !children(deck).includes(list)) ||
+    !slides.every((one) => list !== undefined && children(list).includes(one))
+  )
+    throw new Error("nobody can say which of its lists of slides counts");
+  return { slides: slides.length, macros };
 }
+const DECK = "ppt/presentation.xml";
+const MACROS = /vbaProject|macroEnabled/i;
 
 // --- The command ------------------------------------------------------------------------------------------------
 
@@ -575,11 +624,18 @@ async function main(): Promise<number> {
         `${key} stays open since ${entry.name}: ${reason}.`,
       );
     }
-    if (!closed && left === undefined) {
+    // A double-click can bring up its PowerPoint later than anybody waited for it.
+    const missing =
+      step.mode === "click" &&
+      left !== undefined &&
+      left.programs.length === 0 &&
+      (outcome.seen?.skipped ?? "") === "";
+    if (!closed || missing) {
       keep = true;
-      general.push(
-        `Nothing says what ${entry.name} left open. Look for a PowerPoint without a window in the Task Manager.`,
-      );
+      if (!left?.programs.some(({ state }) => state !== "ended"))
+        general.push(
+          `Nothing says what ${entry.name} left open. Look for a PowerPoint that isn't named here, also for one without a window in the Task Manager.`,
+        );
     }
     const unsure =
       broke !== "" || (outcome.seen?.faults ?? []).length > 0 || !closed;
