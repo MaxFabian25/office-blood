@@ -735,8 +735,8 @@ priv fn order_layouts(mut d: Deck, masters: Vec<u32>) {
     for i in 0..d.layouts.len() { d.parts[d.layouts[i].layout.id.part.to_u64()].role = .Layout(i.to_u32()) }
 }
 
-/// Reads a slide as somebody who reads it alone would, and takes what that cost from the call. Notes and charts count here, which often come
-/// along without anybody looking into them again.
+/// Reads a slide with what the call has left of its limits, and stops when nothing is. A slide that fits into that can also be read alone. Notes
+/// and charts count here, which often come along without anybody looking into them again.
 priv fn read_alone(d: Deck, call: Budget, slide: SlideId) fails { FileRefusal } {
     let _ = read_slide(d, call, slide)?
 }
