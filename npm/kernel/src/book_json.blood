@@ -1,0 +1,150 @@
+/// The JSON of a workbook: what a program gets when it reads one, and what it says when it changes or writes one. A sheet goes by its name, and a
+/// cell by its name in Excel, such as `B7`.
+namespace office_kernel
+
+// ---- What is in a cell
+
+/// What a cell shows besides numbers, texts and truths.
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub enum Shown { Error { error: str } }
+
+/// What a cell gets besides numbers, texts and truths.
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub enum Special {
+    Error { error: str }
+    /// Such as `2026-12-24` or `2026-12-24T18:30:00.125`, without a time zone, because Excel stores none.
+    Date { date: str }
+    Formula { formula: str, result: Option<Plain<Shown>> = .None, fills: bool = false }
+}
+
+/// What a number means whose format shows a date or a time.
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase")
+@derive(std.Json)
+pub enum Dated { Date { date: str }, TimeOfDay { milliseconds: u32 }, Elapsed { milliseconds: i64 }, LeapDay1900 }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+pub struct ReadCell {
+    cell: str
+    @std.Json(omit_empty) value: Option<Plain<Shown>>
+    @std.Json(omit_empty) dated: Option<Dated>
+    @std.Json(omit_empty) formula: Option<str>
+    @std.Json(omit_empty) fills: Option<Fills>
+    /// The format of the number in Excel's code. It isn't there for `General`.
+    @std.Json(omit_empty) format: Option<str>
+}
+
+/// The cells that a formula fills, when they are more than its own.
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase")
+@derive(std.Json)
+pub enum Fills { Spill { area: str }, Fixed { area: str }, WhatIf { area: str } }
+
+// ---- A workbook
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy)
+pub enum DateSystem { From1900, From1904 }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+pub struct Sheet { name: str, visible: Visible }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy)
+pub enum Visible { Shown, Hidden, VeryHidden }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+pub struct Name { name: str, @std.Json(omit_empty) sheet: Option<str>, formula: str, is_hidden: bool }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+pub struct Table {
+    name: str
+    sheet: str
+    area: str
+    /// The rows between the headers and the totals, unless it has none.
+    @std.Json(omit_empty) data: Option<str>
+    has_header: bool
+    has_totals: bool
+    columns: Vec<str>
+}
+
+// ---- Changes
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Style {
+    format: Option<str> = .None
+    bold: Option<bool> = .None
+    italic: Option<bool> = .None
+    /// In points, also half ones.
+    size: Option<f64> = .None
+    font: Option<str> = .None
+    color: Option<str> = .None
+    fill: Option<str> = .None
+    top: Option<Line> = .None
+    right: Option<Line> = .None
+    bottom: Option<Line> = .None
+    left: Option<Line> = .None
+    horizontal: Option<Horizontal> = .None
+    vertical: Option<Vertical> = .None
+    wrap: Option<bool> = .None
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Line { None, Thin, Medium, Thick, Double }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Horizontal { Left, Center, Right }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Vertical { Top, Center, Bottom }
+
+/// One change of a workbook. `null` in a row leaves the cell blank.
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub enum BookChange {
+    Put { sheet: str, cell: str, value: Plain<Special> }
+    Clear { sheet: str, cell: str }
+    Restyle { sheet: str, cell: str, style: Style }
+    Append { table: str, rows: Vec<Vec<Option<Plain<Special>>>> }
+    AddSheet { name: str }
+}
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Rename { table: str, column: str, name: str }
+
+// ---- New workbooks
+
+/// A style with the name by which columns and cells ask for it.
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct NamedStyle { name: str, style: Style }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct SheetColumn { width: Option<u32> = .None, style: Option<str> = .None }
+
+/// One step of writing a workbook. The style of a row is one name for all of it, or `styles` has one for each cell.
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub enum Step {
+    AddSheet { name: str, columns: Vec<SheetColumn> = [], freeze: Option<str> = .None }
+    AddRows { sheet: str, rows: Vec<Vec<Option<Plain<Special>>>>, style: Option<str> = .None, styles: Option<Vec<Option<str>>> = .None }
+    Put { sheet: str, cell: str, value: Option<Plain<Special>> = .None, style: Option<str> = .None }
+    AddTable { sheet: str, cell: str, name: str, columns: Vec<str> }
+    Append { table: str, rows: Vec<Vec<Option<Plain<Special>>>>, style: Option<str> = .None, styles: Option<Vec<Option<str>>> = .None }
+    Merge { sheet: str, area: str }
+    Link { sheet: str, cell: str, to: Destination, tip: Option<str> = .None }
+}
+
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub enum Destination { Address { address: str }, Cell { sheet: str, cell: str } }

@@ -1,0 +1,146 @@
+/// What a cell can hold, for reading and for writing.
+namespace xlsx_blood
+
+/// A number that a file can hold. There is no other way to a cell, so neither NaN nor an infinity gets into one.
+@derive(Copy, Eq, Show)
+pub struct Finite { priv value: f64 }
+
+/// The number, unless it is NaN or infinite.
+///
+/// ```blood
+/// assert xlsx_blood.Finite.of(0.5).is_some()
+/// assert xlsx_blood.Finite.of(std.f64.INFINITY).is_none()
+/// ```
+@inline
+pub fn Finite.of(value: f64) -> Option<Finite> { if std.f64.is_finite(value) { .Some(Finite { value }) } else { .None } }
+
+/// A whole number. Beyond 9,007,199,254,740,992 only the first 15 to 17 digits stay, so keep a long order number as a text.
+///
+/// ```blood
+/// assert xlsx_blood.Finite.whole(42).value() == 42.0
+/// ```
+pub fn Finite.whole(value: i64) -> Finite { Finite { value: value.to_f64() } }
+
+/// The number as Blood calculates with it.
+///
+/// ```blood
+/// fn doubled(n: xlsx_blood.Finite) -> f64 { n.value() * 2.0 }
+/// ```
+@inline
+pub fn Finite.value(n: Finite) -> f64 { n.value }
+
+/// Writes the shortest digits that give the same number again. Excel reads -0 as 0, so that is what is written.
+priv fn push_number(mut out: std.bytes.Bytes, n: Finite) {
+    let whole = n.value.to_i64()
+    if whole.to_f64() == n.value && whole > -9007199254740992 && whole < 9007199254740992 { out.push_i64(whole); return }
+    let digits = ""
+    std.text.push_f64_shortest(mut digits, n.value)
+    out.push_str(digits)
+}
+
+/// The errors that a file may hold as they are. Excel repairs a file that holds any other this way, so the list is closed.
+@derive(Copy, Eq, Show)
+pub enum ErrorCode { Null, Div0, Value, Ref, Name, Num, NotAvailable, GettingData, Busy }
+
+priv const ERRORS: [(ErrorCode, str); 9] = [
+    (.Null, "#NULL!"), (.Div0, "#DIV/0!"), (.Value, "#VALUE!"), (.Ref, "#REF!"), (.Name, "#NAME?"), (.Num, "#NUM!"),
+    (.NotAvailable, "#N/A"), (.GettingData, "#GETTING_DATA"), (.Busy, "#BUSY!"),
+]
+
+/// The error as Excel shows it, such as `#DIV/0!`.
+///
+/// ```blood
+/// assert xlsx_blood.ErrorCode.Div0.text() == "#DIV/0!"
+/// ```
+pub fn ErrorCode.text(e: ErrorCode) -> str {
+    for x in ERRORS { if x.0 == e { return x.1.clone() } }
+    ""
+}
+
+/// The error with this text. As in Excel, the letters can be small.
+///
+/// ```blood
+/// assert xlsx_blood.ErrorCode.parse("#n/a") == .Some(xlsx_blood.ErrorCode.NotAvailable)
+/// assert xlsx_blood.ErrorCode.parse("#SPILL!").is_none()
+/// ```
+pub fn ErrorCode.parse(text: [u8]) -> Option<ErrorCode> {
+    for x in ERRORS { if std.bytes.eq_ignore_ascii_case(text, 0, text.len, x.1) { return .Some(x.0) } }
+    .None
+}
+
+/// The errors that Excel got after 2019. A file holds `#VALUE!` in their place, for older programs, and says in another part
+/// what the error is. They come from a formula and can't be written into a cell. Excel can get more of them, so end a `match` over
+/// them with `_`.
+@derive(Copy, Eq, Show)
+pub enum NewErrorCode { Spill, Connect, Blocked, Unknown, Field, Calc }
+
+/// The error as Excel shows it, such as `#SPILL!`.
+///
+/// ```blood
+/// assert xlsx_blood.NewErrorCode.Spill.text() == "#SPILL!"
+/// ```
+pub fn NewErrorCode.text(e: NewErrorCode) -> str {
+    match e {
+        .Spill => "#SPILL!", .Connect => "#CONNECT!", .Blocked => "#BLOCKED!",
+        .Unknown => "#UNKNOWN!", .Field => "#FIELD!", .Calc => "#CALC!",
+    }
+}
+
+/// The number that the file gives the error, or `.None` for one that this package doesn't know.
+priv fn new_error(kind: u64) -> Option<NewErrorCode> {
+    match kind { 8 => .Some(.Spill), 9 => .Some(.Connect), 10 => .Some(.Blocked), 11 => .Some(.Unknown), 12 => .Some(.Field), 13 => .Some(.Calc), _ => .None }
+}
+
+/// What a cell shows. A date is a number whose format shows a date, and `Book.dated` turns it into one. The list is closed, because
+/// a file knows nothing else.
+@derive(Eq, Show)
+pub enum Value { Number(Finite), Text(str), Bool(bool), Error(ErrorCode), NewError(NewErrorCode) }
+
+/// The number of a style in one workbook. The same number means another style in another workbook, which refuses it with
+/// `FileCode.OtherWorkbook`.
+@derive(Copy, Eq, Hash, Show)
+pub struct StyleId { priv id: u32, priv book: u32 }
+
+/// A cell of a file. All four combinations of `value` and `has_formula` exist: with neither, it is a cell with only a style,
+/// and a formula alone has no result yet.
+@derive(Eq, Show)
+pub struct Cell {
+    pub place: Place
+    pub style: StyleId
+    pub value: Option<Value>
+    pub has_formula: bool
+}
+
+/// What a program puts into a cell. A text stays a text: `=1+1` never becomes a formula, and `2026-12-24` never a date. A later
+/// version can have more, so a `match` over it ends with `_`.
+@derive(Eq, Show)
+pub enum Content {
+    Number(Finite)
+    Text(str)
+    Bool(bool)
+    Error(ErrorCode)
+    /// A date and time. The cell gets a format that shows a date, unless it has one already.
+    Moment(Moment)
+    Formula(NewFormula)
+}
+
+/// A formula for a cell. Only its text has to be there, and a later version can have more fields.
+///
+/// ```blood
+/// fn sorted() -> xlsx_blood.Content { .Formula(xlsx_blood.NewFormula { text: "SORT(A2:A9)", fills: true }) }
+/// ```
+@derive(Eq, Show)
+pub struct NewFormula {
+    /// In Excel's English form, with commas between arguments, and with or without the equals sign.
+    pub text: str
+    /// What programs show that don't calculate. Excel calculates it again when it opens the file.
+    pub result: Option<Value> = .None
+    /// Whether it can fill several cells, as `SORT(A2:A9)` does, or calculates with whole areas, as `SUM((A1:A9>3)*B1:B9)` does.
+    /// Without this, Excel takes one cell of each area, as Excel 2019 and older ones do. The first shows only one value and an
+    /// `@`, and the second gives `#VALUE!`.
+    ///
+    /// A formula with a `LAMBDA`, or one that calls a name of the workbook, as `Discount(A2)` does, is written as if this were `true`.
+    /// Excel does the same with one that somebody types, and could show an empty cell otherwise. It fills the free cells beside its own
+    /// when it gives several values. Where one of these cells isn't free, Excel overwrites nothing and shows `#SPILL!`.
+    pub fills: bool = false
+}

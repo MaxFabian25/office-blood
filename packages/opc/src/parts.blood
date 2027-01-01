@@ -1,0 +1,567 @@
+/// A package: the parts of a file, their types, and the relations between them.
+namespace opc
+
+priv const TYPES_SPACE: str = "http://schemas.openxmlformats.org/package/2006/content-types"
+priv const RELATIONS_SPACE: str = "http://schemas.openxmlformats.org/package/2006/relationships"
+priv const OFFICE_RELATION: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+priv const RELATIONS_TYPE: str = "application/vnd.openxmlformats-package.relationships+xml"
+
+/// How many bytes the type of a part, the kind of a relation and the ID of a relation can have. A list says each of them once, and it can count
+/// for thousands of parts or be copied with a part again and again. RFC 6838 gives a type 127 letters on each side of its slash. The standard
+/// sets no length for the other two. The longest kind in 1,418 public files has 92 letters, and the longest ID 79.
+priv const MAX_WORD: u64 = 255
+
+priv fn check_word(list: str, from: u64, what: str, word: str) fails { Refused } {
+    if word.len() > MAX_WORD { fail refuse(.TooLarge, list, from, "${short(list)} has $what of ${grouped(word.len())} bytes, ${short(word)}. No honest one has more than $MAX_WORD.") }
+}
+
+/// A file of Office that was checked: its directory, every header and its limits, and the list of types. Its parts are
+/// unpacked only when they are asked for.
+///
+/// ```blood
+/// fn main_type(move file: Vec<u8>) -> str fails { opc.Refused } {
+///     let package = opc.Package.open(move file, opc.Limits {})?
+///     let main = package.main_part()?
+///     package.content_type(main) ?? "none"
+/// }
+/// ```
+pub struct Package {
+    priv file: Vec<u8>
+    priv limits: Limits
+    priv directory: Directory
+    priv types: Types
+    /// What the file takes of the limits that count all of it.
+    priv used: Used
+    priv rels_slack: RelsSlack
+}
+
+priv struct Types {
+    /// Extension and type, in the order of the extensions.
+    defaults: Vec<(str, str)>
+    /// The type that is given for one part by name, or `""`. In the order of the records.
+    named: Vec<str>
+}
+
+/// Checks a file and takes it over. Nothing but the list of types is unpacked, so this takes a few milliseconds even for a
+/// large file. The checksum of each other part is checked when the part is read.
+///
+/// ```blood
+/// fn part_count(move file: Vec<u8>) -> u64 fails { opc.Refused } {
+///     opc.Package.open(move file, opc.Limits {})?.parts().len()
+/// }
+/// ```
+pub fn Package.open(move file: Vec<u8>, limits: Limits) -> Package fails { Refused } {
+    let directory = read_directory(file, limits)?
+    let p = Package { file, limits, directory, types: Types { defaults: [], named: [] }, used: Used {}, rels_slack: RelsSlack {} }
+    let .Some(list) = find_record(p.file, p.directory, LIST) else {
+        fail refuse(.NotAPackage, "", 0, "This is not an Office file. It is a ZIP archive without a list of types ($LIST).")
+    }
+    p.types = read_types(p, list)?
+    let (used, slack) = used_by_file(p)?
+    p.used = used
+    p.rels_slack = slack
+    p
+}
+
+/// The names of all parts, in the order of the file. The lists of relations are parts too. Folders aren't, and neither are
+/// the list of types and an entry whose name no part can have, such as `xl//a.xml`.
+///
+/// ```blood
+/// fn images(package: opc.Package) -> Vec<opc.PartName> {
+///     [name.clone() for name in package.parts() if (package.content_type(name) ?? "").starts_with("image/")]
+/// }
+/// ```
+pub fn Package.parts(p: Package) -> Vec<PartName> {
+    let out: Vec<PartName> = Vec.with_capacity<PartName>(p.directory.by_name.len())
+    for r in p.directory.records {
+        if !r.is_part { continue }
+        let name = part_name(p.file, r)
+        if !same_name(name.text, LIST) { out.push(move name) }
+    }
+    out
+}
+
+/// The name of a record, which was read once before.
+priv fn part_name(file: [u8], r: Record) -> PartName { PartName.parse(as_text(record_name(file, r))) ?? PartName { text: "" } }
+
+/// Whether the file has this part.
+///
+/// ```blood
+/// fn has_macros(package: opc.Package) -> bool {
+///     if opc.PartName.parse("xl/vbaProject.bin") is .Some(name) { package.contains(name) } else { false }
+/// }
+/// ```
+pub fn Package.contains(p: Package, part: PartName) -> bool { find_record(p.file, p.directory, part.text).is_some() }
+
+/// How many bytes a part unpacks to. This is known without unpacking it.
+///
+/// ```blood
+/// fn fits(package: opc.Package, part: opc.PartName) -> bool fails { opc.Refused } { package.size(part)? <= 1048576 }
+/// ```
+pub fn Package.size(p: Package, part: PartName) -> u64 fails { Refused } { p.directory.records[need_record(p, part)?].size }
+
+/// The type of a part, such as `image/png`, from its own entry in the list of types or from its extension. `.None` when the
+/// list has neither, or when there is no such part.
+///
+/// ```blood
+/// fn is_image(package: opc.Package, part: opc.PartName) -> bool {
+///     (package.content_type(part) ?? "").starts_with("image/")
+/// }
+/// ```
+pub fn Package.content_type(p: Package, part: PartName) -> Option<str> {
+    let k = find_record(p.file, p.directory, part.text)?
+    if p.types.named.len() > k && p.types.named[k].len() > 0 { return .Some(p.types.named[k].clone()) }
+    default_type(p.types, part.extension())
+}
+
+priv fn default_type(types: Types, extension: str) -> Option<str> {
+    let low: u64 = 0
+    let high = types.defaults.len()
+    while low < high {
+        let middle = (low + high) / 2
+        match name_order(types.defaults[middle].0, extension) {
+            .Equal => return .Some(types.defaults[middle].1.clone()),
+            .Less => low = middle + 1,
+            .Greater => high = middle,
+        }
+    }
+    .None
+}
+
+/// The bytes of a part, unpacked and checked.
+///
+/// ```blood
+/// fn first_image(package: opc.Package) -> Vec<u8> fails { opc.Refused } {
+///     for name in package.parts() { if name.extension() == "png" { return package.bytes(name)? } }
+///     []
+/// }
+/// ```
+pub fn Package.bytes(p: Package, part: PartName) -> Vec<u8> fails { Refused } {
+    let r = p.directory.records[need_record(p, part)?]
+    check_whole(r.size, part.text, p.limits.whole_bytes)?
+    unpack_all(p.file.view_of()[r.data..r.data_end], r.packing, r.size, r.crc, part.text)?
+}
+
+/// The packed bytes of a part as they are in the file, for a copy into another file. They aren't checked, which happens
+/// when somebody reads the part there.
+///
+/// ```blood
+/// fn copy_video(from: opc.Package, mut to: opc.Change, video: opc.PartName) fails { opc.Refused } {
+///     to.add_packed(video, "video/mp4", from.packed(video)?)?
+/// }
+/// ```
+pub fn Package.packed(p: Package, part: PartName) -> Packed fails { Refused } {
+    let r = p.directory.records[need_record(p, part)?]
+    Packed { packing: r.packing, crc: r.crc, size: r.size, bytes: p.file.view_of()[r.data..r.data_end].to_vec() }
+}
+
+/// The XML of a part in UTF-8, which is what the places of a `Cursor` count in. These are the bytes of the part, unless it
+/// is in UTF-16 or ISO-8859-1. Then the text is turned into UTF-8, and its declaration says so.
+///
+/// ```blood
+/// fn starts_with_tag(package: opc.Package, part: opc.PartName) -> bool fails { opc.Refused } {
+///     let xml = package.xml(part)?
+///     xml.len() > 0 && xml[0] == '<'
+/// }
+/// ```
+pub fn Package.xml(p: Package, part: PartName) -> Vec<u8> fails { Refused } { in_utf8(p.bytes(part)?, part.text)? }
+
+priv fn in_utf8(move bytes: Vec<u8>, part: str) -> Vec<u8> fails { Refused } {
+    let d = new_decoder()
+    decode_piece(mut d, part, bytes)?
+    if d.form == .Utf8 { return bytes }
+    if !is_complete(d) { fail bad_xml(part, d.text.len(), "it ends inside a character") }
+    d.text.into_vec()
+}
+
+/// Goes through the XML of a part as it unpacks, which needs little memory even for a large one.
+///
+/// ```blood
+/// fn is_word(package: opc.Package) -> bool fails { opc.Refused } {
+///     let spaces = opc.Spaces.new()
+///     let word = spaces.add("http://schemas.openxmlformats.org/wordprocessingml/2006/main")
+///     let cursor = package.cursor(package.main_part()?, spaces)?
+///     cursor.next()? is .Open { space, .. } && space == word
+/// }
+/// ```
+pub fn Package.cursor(p: Package, part: PartName, spaces: Spaces) -> Cursor fails { Refused } {
+    open_cursor(p, need_record(p, part)?, part.text, spaces)
+}
+
+priv fn open_cursor(p: Package, k: u64, part: str, spaces: Spaces) -> Cursor {
+    let r = p.directory.records[k]
+    new_cursor(part, r, p.file.view_of()[r.data..r.data_end].to_vec(), spaces, p.limits)
+}
+
+priv fn need_record(p: Package, part: PartName) -> u64 fails { Refused } {
+    find_record(p.file, p.directory, part.text) ?? fail no_part(part.text)
+}
+
+priv fn no_part(name: str) -> Refused { refuse(.MissingPart, name, 0, "This file has no part ${short(name)}.") }
+
+priv fn check_whole(size: u64, part: str, limit: u64) fails { Refused } {
+    if size > limit { fail refuse(.TooLarge, part, 0, "${short(part)} unpacks to ${grouped(size)} bytes. The limit for reading it is ${grouped(limit)}.") }
+}
+
+/// The part that everything else hangs on: the workbook, the presentation or the document. It is found through the
+/// relations, because its name isn't the same in every file.
+///
+/// ```blood
+/// fn is_workbook(package: opc.Package) -> bool fails { opc.Refused } {
+///     (package.content_type(package.main_part()?) ?? "").contains("spreadsheetml")
+/// }
+/// ```
+pub fn Package.main_part(p: Package) -> PartName fails { Refused } {
+    let all = p.relations(PartName.root())?
+    let .Some(main) = all.first("officeDocument") else {
+        fail refuse(.NotAPackage, "", 0, "This is not an Office file. Nothing in it says which part is the main one.")
+    }
+    all.part(main)?
+}
+
+/// Whether the file uses the strict form of the standard, in which the namespaces and relations of Office have other names. The
+/// XML that you add to such a file needs those too. `Cursor`, `Relation.is` and `Change.relate` know both forms.
+///
+/// ```blood
+/// fn sheet_namespace(package: opc.Package) -> str fails { opc.Refused } {
+///     if package.is_strict()? { "http://purl.oclc.org/ooxml/spreadsheetml/main" } else { "http://schemas.openxmlformats.org/spreadsheetml/2006/main" }
+/// }
+/// ```
+pub fn Package.is_strict(p: Package) -> bool fails { Refused } {
+    // The first relations of the file show it.
+    for r in p.relations(PartName.root())?.list { if r.kind.starts_with(STRICT) { return true } }
+    false
+}
+
+/// Stands for the package itself, where the relations start. No part has this name.
+///
+/// ```blood
+/// fn has_thumbnail(package: opc.Package) -> bool fails { opc.Refused } {
+///     let kind = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"
+///     package.relations(opc.PartName.root())?.first(kind).is_some()
+/// }
+/// ```
+pub fn PartName.root() -> PartName { PartName { text: "" } }
+
+/// Where a relation leads.
+@derive(Eq, Show)
+pub enum Target {
+    /// A part of this file, with its name as the archive writes it.
+    Part(PartName)
+    /// A part that the file doesn't have.
+    Missing(PartName)
+    /// Something outside of the file, such as a web page.
+    Outside(str)
+    /// Something that can't be a part, as it is written.
+    Bad(str)
+}
+
+/// A relation from the package or a part to another part or to something outside.
+@derive(Show)
+pub struct Relation {
+    /// What the XML of the source calls it, such as `rId3`.
+    pub id: str
+    /// What it means, as a whole address. `Relation.is` compares it.
+    pub kind: str
+    pub target: Target
+    /// The target as the file writes it. It can end with a place inside the part, such as `#Sheet2!A1`.
+    pub written: str
+    /// Where its element starts in the list.
+    priv from: u64
+}
+
+/// Whether a relation means `kind`. Give a short name such as `worksheet` for the ones of the standard, in both of its
+/// forms, or a whole address for any other.
+///
+/// ```blood
+/// fn links(relations: opc.Relations) -> u64 {
+///     let n: u64 = 0
+///     for r in relations.all() { if r.is("hyperlink") { n += 1 } }
+///     n
+/// }
+/// ```
+pub fn Relation.is(r: Relation, kind: str) -> bool {
+    let whole = whole_kind(kind)
+    r.kind == whole || r.kind == strict_form(whole)
+}
+
+priv fn whole_kind(kind: str) -> str { if kind.contains(":") { kind.clone() } else { "$OFFICE_RELATION$kind" } }
+
+/// The relations of the package or of one part.
+///
+/// ```blood
+/// fn sheet_parts(package: opc.Package) -> Vec<opc.PartName> fails { opc.Refused } {
+///     let relations = package.relations(package.main_part()?)?
+///     let out: Vec<opc.PartName> = []
+///     for r in relations.all() { if r.is("worksheet") { out.push(relations.part(r)?) } }
+///     out
+/// }
+/// ```
+pub struct Relations {
+    /// The part that they belong to. It is here once, because its name can have 65,535 bytes.
+    priv source: str
+    priv list: Vec<Relation>
+    /// Their places in `list`, in the order of the IDs.
+    priv by_id: Vec<u32>
+    /// How long the names of their targets are together, for a list that was read.
+    priv name_bytes: u64
+}
+
+/// All of them, in the order of the file.
+///
+/// ```blood
+/// fn count(relations: opc.Relations) -> u64 { relations.all().len }
+/// ```
+pub fn Relations.all(r: Relations) -> [Relation] { r.list.view_of() }
+
+/// The one with this ID. An ID counts for one part only, so ask the relations of the part whose XML names it.
+///
+/// ```blood
+/// fn has_first(relations: opc.Relations) -> bool { relations.by_id("rId1").is_some() }
+/// ```
+pub fn Relations.by_id(r: Relations, id: str) -> Option<view Relation> { if r.place(id) is .Some(k) { .Some(r.list[k]) } else { .None } }
+
+/// Where the one with this ID is in `Relations.all`. To mark many of them, a list of marks beside that one is enough. Whoever makes a file
+/// chooses its IDs, and with them a `Map` or a `Set` can take very long.
+///
+/// ```blood
+/// /// The relations that no element names.
+/// fn unused(relations: opc.Relations, named: Vec<str>) -> u64 {
+///     let is_used = Vec.filled<bool>(relations.all().len, false)
+///     for id in named { if relations.place(id) is .Some(i) { is_used[i] = true } }
+///     let n: u64 = 0
+///     for used in is_used { if !used { n += 1 } }
+///     n
+/// }
+/// ```
+pub fn Relations.place(r: Relations, id: str) -> Option<u64> {
+    let low: u64 = 0
+    let high = r.by_id.len()
+    while low < high {
+        let middle = (low + high) / 2
+        let k = r.by_id[middle].to_u64()
+        match std.bytes.cmp(r.list[k].id, id) {
+            .Equal => return .Some(k),
+            .Less => low = middle + 1,
+            .Greater => high = middle,
+        }
+    }
+    .None
+}
+
+/// The part that one of these relations leads to, or a refusal that names what it leads to instead.
+///
+/// ```blood
+/// fn follow(relations: opc.Relations, id: str) -> Option<opc.PartName> fails { opc.Refused } {
+///     if relations.by_id(id) is .Some(r) { .Some(relations.part(r)?) } else { .None }
+/// }
+/// ```
+pub fn Relations.part(r: Relations, one: Relation) -> PartName fails { Refused } {
+    let source = source_name(r.source)
+    match one.target {
+        .Part(name) => name.clone(),
+        .Missing(name) => fail refuse(.MissingPart, name.text, one.from, "$source points at ${short(name.text)}, which isn't in the file."),
+        .Outside(address) => fail refuse(.BadTarget, r.source, one.from, "$source points at ${short(address)}, which is outside of the file."),
+        .Bad(address) => fail refuse(.BadTarget, r.source, one.from, "$source points at \"${short(address)}\", which can't be a part."),
+    }
+}
+
+/// The first one that means `kind`, as `Relation.is` reads it.
+///
+/// ```blood
+/// fn styles(package: opc.Package) -> Option<opc.PartName> fails { opc.Refused } {
+///     let relations = package.relations(package.main_part()?)?
+///     if relations.first("styles") is .Some(r) { .Some(relations.part(r)?) } else { .None }
+/// }
+/// ```
+pub fn Relations.first(r: Relations, kind: str) -> Option<view Relation> {
+    for i in 0..r.list.len() { if r.list[i].is(kind) { return .Some(r.list[i]) } }
+    .None
+}
+
+/// The relations of a part, or of the package itself with `PartName.root()`. A part without any gives an empty list. A
+/// relation that leads nowhere is in the list too, because Office opens such a file, and `Relations.part` refuses it.
+///
+/// ```blood
+/// fn outside_links(package: opc.Package, part: opc.PartName) -> Vec<str> fails { opc.Refused } {
+///     let out: Vec<str> = []
+///     for r in package.relations(part)?.all() { if r.target is .Outside(address) { out.push(address.clone()) } }
+///     out
+/// }
+/// ```
+pub fn Package.relations(p: Package, part: PartName) -> Relations fails { Refused } {
+    if part.text.len() > 0 { let _ = need_record(p, part)? }
+    let name = relations_name(part.text)
+    let .Some(k) = find_record(p.file, p.directory, name) else { return new_relations(part.text, []) }
+    read_relations(p, k, name, part.text)?
+}
+
+priv fn read_relations(p: Package, k: u64, name: str, source: str) -> Relations fails { Refused } {
+    collect_relations(p, open_relations(p, k, name, source)?, source)?
+}
+
+priv fn collect_relations(p: Package, move l: RelationReader, source: str) -> Relations fails { Refused } {
+    let list: Vec<Relation> = []
+    let l = move l
+    while next_relation(p, mut l)? is .Some(r) { list.push(move r) }
+    let all = new_relations(source, move list)
+    all.name_bytes = l.name_bytes
+    for i in 1..all.by_id.len() {
+        let r = all.list[all.by_id[i].to_u64()]
+        if r.id.len() > 0 && r.id == all.list[all.by_id[i - 1].to_u64()].id { fail bad_xml(l.name, r.from, "two relations have the ID ${short(r.id)}") }
+    }
+    all
+}
+
+priv fn new_relations(source: str, move list: Vec<Relation>) -> Relations {
+    let by_id: Vec<u32> = [i.to_u32() for i in 0..list.len()]
+    by_id.sort_by { (a: u32, b: u32) -> std.Ordering => std.bytes.cmp(list[a.to_u64()].id, list[b.to_u64()].id) }
+    Relations { source: source.clone(), list, by_id, name_bytes: 0 }
+}
+
+/// Goes through the relations of a part one by one, so that a search needs no memory for all of them.
+priv struct RelationReader { list: ListReader, name: str, folder: Folder, count: u64, name_bytes: u64 }
+
+priv fn open_relations(p: Package, k: u64, name: str, source: str) -> RelationReader fails { Refused } {
+    open_relations_in(p, p.directory.records[k], p.file.view_of()[p.directory.records[k].data..p.directory.records[k].data_end].to_vec(), name, source)?
+}
+
+/// The same for a list that isn't in the file. `r` says how it is packed.
+priv fn open_relations_in(p: Package, r: Record, move bytes: Vec<u8>, name: str, source: str) -> RelationReader fails { Refused } {
+    let list = open_list_in(p, r, move bytes, name, RELATIONS_SPACE, "Relationships")?
+    RelationReader { list, name: name.clone(), folder: open_folder(source), count: 0, name_bytes: 0 }
+}
+
+priv fn next_relation(p: Package, mut l: RelationReader) -> Option<Relation> fails { Refused } {
+    let from = next_entry(mut l.list)? ?? return .None
+    while !l.list.cursor.name_is("Relationship") { from = next_entry(mut l.list)? ?? return .None }
+    l.count += 1
+    if l.count > p.limits.relations { fail refuse(.TooLarge, l.name, from, "${short(l.name)} has more than ${grouped(p.limits.relations)} relations, the limit for one part.") }
+    let c = l.list.cursor
+    // Office opens files in which one of these is missing, so only the use of such a relation is refused.
+    let id = c.attribute("Id") ?? ""
+    let kind = c.attribute("Type") ?? ""
+    check_word(l.name, from, "an ID", id)?
+    check_word(l.name, from, "a kind of relation", kind)?
+    let written = c.attribute("Target") ?? ""
+    let mode = c.attribute("TargetMode") ?? "Internal"
+    // A short target from a long folder gives a long name, and each relation has its own. The name counts as the list gives it, and not as the
+    // archive writes it, so that a part which is added later makes no list longer.
+    let (target, length): (Target, u64) = if written.len() == 0 { (Target.Bad(""), 0) }
+        else if mode == "External" { (Target.Outside(written.clone()), 0) }
+        else if mode == "Internal" { find_target(p, l.folder, written) }
+        else { fail bad_xml(l.name, from, "TargetMode is neither Internal nor External") }
+    l.name_bytes += length
+    if l.name_bytes > p.limits.list_bytes { fail refuse(.TooLarge, l.name, from, "The targets in ${short(l.name)} have names of more than ${grouped(p.limits.list_bytes)} bytes together, the limit for one list.") }
+    .Some(Relation { id, kind, target, written, from })
+}
+
+/// Where a target leads that is written in the relations of a part in `folder`, and the length of the name that it stands for.
+priv fn find_target(p: Package, folder: Folder, written: str) -> (Target, u64) {
+    let .Some(name) = resolve(folder, written) else { return (.Bad(written.clone()), 0) }
+    let length = name.text.len()
+    match find_record(p.file, p.directory, name.text) {
+        .Some(k) => (.Part(part_name(p.file, p.directory.records[k])), length),
+        .None => (.Missing(name), length),
+    }
+}
+
+/// The folder of a part, with the places of the slashes in the name of that part.
+priv struct Folder { source: str, slashes: Vec<u64> }
+
+priv fn open_folder(source: str) -> Folder {
+    let all: [u8] = source
+    Folder { source: source.clone(), slashes: [i for i in 0..all.len if all[i] == '/'] }
+}
+
+/// The part that an address stands for, seen from a folder.
+priv fn resolve(folder: Folder, written: str) -> Option<PartName> {
+    // What follows `#` is a place inside the part.
+    let to = written.find("#") ?? written.len()
+    let path = written[0..to].trim()
+    let all: [u8] = path
+    // Only `#place` is left out here, which means the source itself.
+    if all.len == 0 { return if to < written.len() { PartName.parse(folder.source) } else { .None } }
+    if all.len > MAX_NAME { return .None }
+    // `http:` or `C:` at the start, or a query.
+    let colon = std.bytes.find_byte(all, 0, all.len, ':')
+    if colon < std.bytes.find_byte(all, 0, all.len, '/') || std.bytes.find_byte(all, 0, all.len, '?') < all.len { return .None }
+    // How many steps of the folder stay, and what comes behind them.
+    let kept = if all[0] == '/' || all[0] == '\\' { 0 } else { folder.slashes.len() }
+    let rest = std.bytes.Bytes.with_capacity(all.len + 1)
+    let steps: Vec<u64> = []
+    let at: u64 = 0
+    while at < all.len {
+        let end = at
+        while end < all.len && all[end] != '/' && all[end] != '\\' { end += 1 }
+        let step = all[at..end]
+        at = end + 1
+        if step.len == 0 || std.bytes.eq(step, b".") { continue }
+        if std.bytes.eq(step, b"..") {
+            // Above the top there is nothing to go to, and an address stays at the top, as the standard for addresses says.
+            if steps.len() > 0 { rest.truncate(steps[steps.len() - 1]); steps.truncate(steps.len() - 1) } else if kept > 0 { kept -= 1 }
+            continue
+        }
+        steps.push(rest.len())
+        rest.push_byte('/')
+        rest.push_bytes(step)
+    }
+    let head = if kept == 0 { 0 } else { folder.slashes[kept - 1] }
+    PartName.parse("${folder.source[0..head]}${rest.into_str_lossy()}")
+}
+
+/// Goes through a list whose entries are directly inside its first element.
+priv struct ListReader { cursor: Cursor, main: Space }
+
+priv fn open_list(p: Package, k: u64, name: str, uri: str, root: str) -> ListReader fails { Refused } {
+    let r = p.directory.records[k]
+    open_list_in(p, r, p.file.view_of()[r.data..r.data_end].to_vec(), name, uri, root)?
+}
+
+priv fn open_list_in(p: Package, r: Record, move bytes: Vec<u8>, name: str, uri: str, root: str) -> ListReader fails { Refused } {
+    check_whole(r.size, name, p.limits.list_bytes)?
+    let spaces = Spaces.new()
+    let main = spaces.add(uri)
+    let cursor = new_cursor(name, r, move bytes, spaces, p.limits)
+    let first = cursor.next()?
+    if !(first is .Open { space, .. } && space == main && cursor.name_is(root)) { fail bad_xml(name, 0, "its first element isn't <$root>") }
+    ListReader { cursor, main }
+}
+
+/// Goes to the next entry and gives its place. The cursor then has its attributes.
+priv fn next_entry(mut l: ListReader) -> Option<u64> fails { Refused } {
+    loop {
+        match l.cursor.next()? {
+            .Open { space, from, .. } => if space == l.main && l.cursor.open.len() == 2 { return .Some(from) },
+            .Text { .. } | .Close { .. } => {},
+            .End => return .None,
+        }
+    }
+}
+
+priv fn read_types(p: Package, k: u64) -> Types fails { Refused } {
+    let types = Types { defaults: [], named: Vec.filled<str>(p.directory.records.len(), "") }
+    let l = open_list(p, k, LIST, TYPES_SPACE, "Types")?
+    while next_entry(mut l)? is .Some(from) {
+        let c = l.cursor
+        let kind = c.attribute("ContentType") ?? fail bad_xml(LIST, from, "an entry has no type")
+        check_word(LIST, from, "a type", kind)?
+        if c.name_is("Default") {
+            types.defaults.push((c.attribute("Extension") ?? fail bad_xml(LIST, from, "an entry has no extension"), kind))
+        } else if c.name_is("Override") {
+            let written = c.attribute("PartName") ?? fail bad_xml(LIST, from, "an entry names no part")
+            // An entry for a part that isn't there changes nothing, and Office opens such a file.
+            let .Some(name) = PartName.parse(written) else { continue }
+            let .Some(part) = find_record(p.file, p.directory, name.text) else { continue }
+            if types.named[part].len() > 0 && types.named[part] != kind { fail bad_xml(LIST, from, "${short(written)} has two types") }
+            types.named[part] = kind
+        }
+    }
+    types.defaults.sort_by { (a: (str, str), b: (str, str)) -> std.Ordering => name_order(a.0, b.0) }
+    for i in 1..types.defaults.len() {
+        if same_name(types.defaults[i - 1].0, types.defaults[i].0) && types.defaults[i - 1].1 != types.defaults[i].1 {
+            fail bad_xml(LIST, 0, "the extension ${short(types.defaults[i].0)} has two types")
+        }
+    }
+    types
+}

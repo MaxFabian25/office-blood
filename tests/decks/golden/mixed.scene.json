@@ -1,0 +1,438 @@
+{
+  "lineage": "5d0c9a41-7f2e-4b8a-a3c6-1e2094d7b815",
+  "export_id": "4c1f0e6a9b2d7385e1c4a6f09d8b3e2715a6c9d04f8e1b7a3c5d92e6f0a4b18c",
+  "committed_at": "2026-11-19T12:00:00Z",
+  "width": 12192000,
+  "height": 6858000,
+  "theme": {
+    "title_font": "Arial",
+    "body_font": "Arial",
+    "foreground": [24, 40, 51],
+    "background": [255, 255, 255],
+    "accent": [15, 113, 109]
+  },
+  "sections": [
+    {
+      "id": "alignment",
+      "name": "Alignment",
+      "slides": [
+        {
+          "id": "grid",
+          "layout": "aligned",
+          "title": {
+            "rect": { "x": 508000, "y": 254000, "w": 11176000, "h": 609600 },
+            "text": {
+              "runs": {
+                "Uniform": {
+                  "style": {
+                    "face": { "family": "Arial", "measured": null },
+                    "points_hundredths": 2800,
+                    "color": null,
+                    "bold": false,
+                    "italic": false,
+                    "language": "en-GB"
+                  },
+                  "paragraphs": [
+                    { "lines": ["Every alignment and anchor"], "align": "Left" }
+                  ]
+                }
+              },
+              "insets": [0, 0, 0, 0],
+              "policy": "Planned",
+              "anchor": "Top"
+            }
+          },
+          "number": null,
+          "source": null,
+          "tracker": [],
+          "parts": [
+            {
+              "id": "sentence",
+              "role": "text",
+              "rect": { "x": 508000, "y": 1016000, "w": 5080000, "h": 1016000 },
+              "description": null,
+              "decorative": false,
+              "content": {
+                "Text": {
+                  "runs": {
+                    "Mixed": {
+                      "end": {
+                        "face": { "family": "Arial", "measured": null },
+                        "points_hundredths": 1400,
+                        "color": null,
+                        "bold": false,
+                        "italic": false,
+                        "language": "en-GB"
+                      },
+                      "paragraphs": [
+                        {
+                          "runs": [
+                            {
+                              "text": "Costs fell ",
+                              "style": {
+                                "face": { "family": "Arial", "measured": null },
+                                "points_hundredths": 1400,
+                                "color": null,
+                                "bold": false,
+                                "italic": false,
+                                "language": "en-GB"
+                              }
+                            },
+                            {
+                              "text": "by a third",
+                              "style": {
+                                "face": { "family": "Arial", "measured": null },
+                                "points_hundredths": 1400,
+                                "color": null,
+                                "bold": true,
+                                "italic": false,
+                                "language": "en-GB"
+                              }
+                            },
+                            {
+                              "text": " in spring",
+                              "style": {
+                                "face": { "family": "Arial", "measured": null },
+                                "points_hundredths": 1600,
+                                "color": [49, 91, 166],
+                                "bold": false,
+                                "italic": true,
+                                "language": "da-DK"
+                              }
+                            }
+                          ],
+                          "align": "Left"
+                        },
+                        {
+                          "runs": [
+                            {
+                              "text": "Source: ledger",
+                              "style": {
+                                "face": { "family": "Arial", "measured": null },
+                                "points_hundredths": 1400,
+                                "color": null,
+                                "bold": false,
+                                "italic": false,
+                                "language": "en-GB"
+                              }
+                            }
+                          ],
+                          "align": "Right"
+                        }
+                      ]
+                    }
+                  },
+                  "insets": [0, 0, 0, 0],
+                  "policy": "Planned",
+                  "anchor": "Top"
+                }
+              }
+            },
+            {
+              "id": "label",
+              "role": "text",
+              "rect": {
+                "x": 6096000,
+                "y": 1016000,
+                "w": 3810000,
+                "h": 1016000
+              },
+              "description": null,
+              "decorative": false,
+              "content": {
+                "StyledShape": {
+                  "preset": "Rectangle",
+                  "fill": null,
+                  "stroke": null,
+                  "text": {
+                    "runs": {
+                      "Mixed": {
+                        "end": {
+                          "face": { "family": "Arial", "measured": null },
+                          "points_hundredths": 1400,
+                          "color": null,
+                          "bold": false,
+                          "italic": false,
+                          "language": "en-GB"
+                        },
+                        "paragraphs": [
+                          {
+                            "runs": [
+                              {
+                                "text": "Costs fell ",
+                                "style": {
+                                  "face": {
+                                    "family": "Arial",
+                                    "measured": null
+                                  },
+                                  "points_hundredths": 1400,
+                                  "color": null,
+                                  "bold": false,
+                                  "italic": false,
+                                  "language": "en-GB"
+                                }
+                              },
+                              {
+                                "text": "by a third",
+                                "style": {
+                                  "face": {
+                                    "family": "Arial",
+                                    "measured": null
+                                  },
+                                  "points_hundredths": 1400,
+                                  "color": null,
+                                  "bold": true,
+                                  "italic": false,
+                                  "language": "en-GB"
+                                }
+                              },
+                              {
+                                "text": " in spring",
+                                "style": {
+                                  "face": {
+                                    "family": "Arial",
+                                    "measured": null
+                                  },
+                                  "points_hundredths": 1600,
+                                  "color": [49, 91, 166],
+                                  "bold": false,
+                                  "italic": true,
+                                  "language": "da-DK"
+                                }
+                              }
+                            ],
+                            "align": "Left"
+                          },
+                          {
+                            "runs": [
+                              {
+                                "text": "Source: ledger",
+                                "style": {
+                                  "face": {
+                                    "family": "Arial",
+                                    "measured": null
+                                  },
+                                  "points_hundredths": 1400,
+                                  "color": null,
+                                  "bold": false,
+                                  "italic": false,
+                                  "language": "en-GB"
+                                }
+                              }
+                            ],
+                            "align": "Right"
+                          }
+                        ]
+                      }
+                    },
+                    "insets": [0, 0, 0, 0],
+                    "policy": "Planned",
+                    "anchor": "Top"
+                  }
+                }
+              }
+            },
+            {
+              "id": "counts",
+              "role": "text",
+              "rect": { "x": 508000, "y": 2540000, "w": 5080000, "h": 2032000 },
+              "description": null,
+              "decorative": false,
+              "content": {
+                "Table": {
+                  "header_rows": 1,
+                  "columns": [{ "id": "only", "width": 5080000 }],
+                  "rows": [
+                    {
+                      "id": "head",
+                      "height": 1016000,
+                      "cells": [
+                        {
+                          "runs": {
+                            "Mixed": {
+                              "end": {
+                                "face": { "family": "Arial", "measured": null },
+                                "points_hundredths": 1400,
+                                "color": null,
+                                "bold": false,
+                                "italic": false,
+                                "language": "en-GB"
+                              },
+                              "paragraphs": [
+                                {
+                                  "runs": [
+                                    {
+                                      "text": "Costs fell ",
+                                      "style": {
+                                        "face": {
+                                          "family": "Arial",
+                                          "measured": null
+                                        },
+                                        "points_hundredths": 1400,
+                                        "color": null,
+                                        "bold": false,
+                                        "italic": false,
+                                        "language": "en-GB"
+                                      }
+                                    },
+                                    {
+                                      "text": "by a third",
+                                      "style": {
+                                        "face": {
+                                          "family": "Arial",
+                                          "measured": null
+                                        },
+                                        "points_hundredths": 1400,
+                                        "color": null,
+                                        "bold": true,
+                                        "italic": false,
+                                        "language": "en-GB"
+                                      }
+                                    },
+                                    {
+                                      "text": " in spring",
+                                      "style": {
+                                        "face": {
+                                          "family": "Arial",
+                                          "measured": null
+                                        },
+                                        "points_hundredths": 1600,
+                                        "color": [49, 91, 166],
+                                        "bold": false,
+                                        "italic": true,
+                                        "language": "da-DK"
+                                      }
+                                    }
+                                  ],
+                                  "align": "Left"
+                                },
+                                {
+                                  "runs": [
+                                    {
+                                      "text": "Source: ledger",
+                                      "style": {
+                                        "face": {
+                                          "family": "Arial",
+                                          "measured": null
+                                        },
+                                        "points_hundredths": 1400,
+                                        "color": null,
+                                        "bold": false,
+                                        "italic": false,
+                                        "language": "en-GB"
+                                      }
+                                    }
+                                  ],
+                                  "align": "Right"
+                                }
+                              ]
+                            }
+                          },
+                          "insets": [0, 0, 0, 0],
+                          "policy": "Native",
+                          "anchor": "Top"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "body",
+                      "height": 1016000,
+                      "cells": [
+                        {
+                          "runs": {
+                            "Mixed": {
+                              "end": {
+                                "face": { "family": "Arial", "measured": null },
+                                "points_hundredths": 1400,
+                                "color": null,
+                                "bold": false,
+                                "italic": false,
+                                "language": "en-GB"
+                              },
+                              "paragraphs": [
+                                {
+                                  "runs": [
+                                    {
+                                      "text": "Costs fell ",
+                                      "style": {
+                                        "face": {
+                                          "family": "Arial",
+                                          "measured": null
+                                        },
+                                        "points_hundredths": 1400,
+                                        "color": null,
+                                        "bold": false,
+                                        "italic": false,
+                                        "language": "en-GB"
+                                      }
+                                    },
+                                    {
+                                      "text": "by a third",
+                                      "style": {
+                                        "face": {
+                                          "family": "Arial",
+                                          "measured": null
+                                        },
+                                        "points_hundredths": 1400,
+                                        "color": null,
+                                        "bold": true,
+                                        "italic": false,
+                                        "language": "en-GB"
+                                      }
+                                    },
+                                    {
+                                      "text": " in spring",
+                                      "style": {
+                                        "face": {
+                                          "family": "Arial",
+                                          "measured": null
+                                        },
+                                        "points_hundredths": 1600,
+                                        "color": [49, 91, 166],
+                                        "bold": false,
+                                        "italic": true,
+                                        "language": "da-DK"
+                                      }
+                                    }
+                                  ],
+                                  "align": "Left"
+                                },
+                                {
+                                  "runs": [
+                                    {
+                                      "text": "Source: ledger",
+                                      "style": {
+                                        "face": {
+                                          "family": "Arial",
+                                          "measured": null
+                                        },
+                                        "points_hundredths": 1400,
+                                        "color": null,
+                                        "bold": false,
+                                        "italic": false,
+                                        "language": "en-GB"
+                                      }
+                                    }
+                                  ],
+                                  "align": "Right"
+                                }
+                              ]
+                            }
+                          },
+                          "insets": [0, 0, 0, 0],
+                          "policy": "Native",
+                          "anchor": "Top"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "notes": []
+        }
+      ]
+    }
+  ]
+}

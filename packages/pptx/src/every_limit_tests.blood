@@ -1,0 +1,141 @@
+/// Every limit of a deck with calls that the dice choose: what `finish` gives opens again within it, and a refused call leaves nothing behind.
+namespace pptx_blood
+
+const LIMITS: [str; 16] = ["file_bytes", "part_bytes", "all_bytes", "package.xml_bytes", "package.relation_bytes", "list_bytes", "relations", "token_bytes", "parts", "whole_bytes", "package.elements", "xml_bytes", "relation_bytes", "elements", "chart_cells", "repeated"]
+
+/// The usual limits with `n` in place of one of them.
+fn one_limit(i: u64, n: u64) -> Limits {
+    let l = Limits {}
+    match i {
+        0 => l.package.file_bytes = n, 1 => l.package.part_bytes = n, 2 => l.package.all_bytes = n, 3 => l.package.xml_bytes = n, 4 => l.package.relation_bytes = n,
+        5 => l.package.list_bytes = n, 6 => l.package.relations = n, 7 => l.package.token_bytes = n, 8 => l.package.parts = n, 9 => l.package.whole_bytes = n, 10 => l.package.elements = n,
+        11 => l.xml_bytes = n, 12 => l.relation_bytes = n, 13 => l.elements = n, 14 => l.chart_cells = n, _ => l.repeated = n,
+    }
+    l
+}
+
+/// The smallest value of a limit within which the deck opens and each slide can be read.
+fn least_for(file: Vec<u8>, i: u64) -> u64 {
+    let (from, to): (u64, u64) = (0, 4194304)
+    while from < to { let middle = (from + to) / 2; if whole(file, one_limit(i, middle)) == "read" { to = middle } else { from = middle + 1 } }
+    from
+}
+
+/// One call that changes the deck, as the dice say. The dice roll as often whether it is taken or not.
+fn any_call(mut d: Deck, mut dice: Dice, picture: MediaId, is_made: bool) -> str {
+    let (kind, a, b, n) = (dice.roll(13), dice.roll(5040), dice.roll(5040), dice.roll(300))
+    let new = any_shape(mut dice, picture, 1)
+    let chart = any_chart(mut dice).data
+    let slides = d.slides()
+    if !is_made || slides.is_empty() && kind != 7 { return "not made" }
+    let words = "w ".repeat(n)
+    try {
+        let slide = if slides.is_empty() { SlideId { key: 0, part: 0 } } else { slides[a % slides.len()] }
+        match kind {
+            0 | 11 => for s in d.read(slide)?.shapes { match s.holds { .Text(_) => if kind == 0 { d.set_text(s.id, words)?; break }, .Chart(_) => if kind == 11 { d.set_chart(s.id, chart)?; break }, _ => {} } },
+            1 => { let _ = d.fill(.None, "a", "b ${"\n".repeat(n % 7)}")? },
+            2 => d.set_notes(slide, Text.plain(words))?,
+            3 => d.set_transition(slide, if n % 3 == 0 { .None } else { .Some(.Morph) })?,
+            4 | 12 => { let _ = d.copy_slide(slide)? },
+            5 => d.move_slide(slide, (b % slides.len()).to_u32())?,
+            6 => d.delete_slide(slide)?,
+            7 => if d.layouts().len() > 0 {
+                let layout = d.layouts()[b % d.layouts().len()].id
+                let _ = d.add_slide(NewSlide { layout, shapes: [new], notes: if n % 2 == 0 { .Some(Text.plain(words)) } else { .None }, transition: if n % 3 == 0 { .Some(.Fade) } else { .None } })?
+            },
+            8 => { let _ = d.add_shape(slide, new)? },
+            9 => { let shapes = d.read(slide)?.shapes; if shapes.len() > 0 { d.remove_shape(shapes[b % shapes.len()].id)? } },
+            _ => d.start_section(slide, "part $n")?,
+        }
+        ""
+    } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+}
+
+/// Makes the calls that the dice say, with those that were taken before when `takes` names them. Gives the file.
+fn changed_by_dice(file: Vec<u8>, limits: Limits, seed: u64, takes: Vec<bool>, mut said: Vec<str>) -> Vec<u8> fails { FileRefusal, ChangeRefusal } {
+    let d = Deck.open(file.clone(), limits)?
+    let dice = Dice { state: seed }
+    let media = d.add_picture(PIXEL)?
+    for k in 0..6 { said.push(any_call(mut d, mut dice, media, takes.is_empty() || takes[k])) }
+    d.finish(if seed % 2 == 0 { .AsItWas } else { .Presentation })?.file.clone()
+}
+
+/// What each slide shows, and the parts with their lengths.
+fn listed_whole(file: Vec<u8>) -> str {
+    try {
+        let out = shown_in(Deck.open(file.clone(), Limits {})?)
+        let package = checked(try opc.Package.open(file.clone(), opc.Limits {}))?
+        for part in package.parts() { out.push("${part.text()} ${checked(try package.size(part))?}\n") }
+        out
+    } catch { FileRefusal { message, .. } => message }
+}
+
+fn first_difference(a: str, b: str) -> str {
+    let (left, right) = (a.lines(), b.lines())
+    for i in 0..std.num.max(left.len(), right.len()) { let (x, y) = (left.get_cloned(i) ?? "", right.get_cloned(i) ?? ""); if x != y { return "\"$x\" in place of \"$y\"" } }
+    ""
+}
+
+/// Tries one limit with some decks, and gives what went wrong. Each time it is as low as the finished file allows, or a little lower.
+fn hold_to(i: u64) -> str {
+    let file = deck_file(rich_made())
+    let (wrong, kept, refused): (str, u64, u64) = ("", 0, 0)
+    for seed in 0..12u64 {
+        let all: Vec<str> = []
+        let first: Option<Vec<u8>> = try changed_by_dice(file, Limits {}, 100 * i + seed, [], mut all)
+        let .Some(after) = first else { wrong.push("$seed is refused without a limit\n"); continue }
+        let least = least_for(after, i)
+        for below in [0u64, 1, 40] {
+            if least < below { continue }
+            let limits = one_limit(i, least - below)
+            if whole(file, limits) != "read" { continue }
+            let said: Vec<str> = []
+            let done: Option<Vec<u8>> = try changed_by_dice(file, limits, 100 * i + seed, [], mut said)
+            let .Some(out) = done else {
+                // The picture comes first, and without it nothing else is tried.
+                if said.len() > 0 { wrong.push("$seed, $below below ${opc.grouped(least)}: finish refuses\n") }
+                continue
+            }
+            if said == all { kept += 1 } else { refused += 1 }
+            let opens = whole(out, limits)
+            if opens != "read" { wrong.push("$seed, $below below ${opc.grouped(least)}: $opens\n") }
+            let same: Vec<str> = []
+            let again: Option<Vec<u8>> = try changed_by_dice(file, Limits {}, 100 * i + seed, [x == "" for x in said], mut same)
+            let left = if again is .Some(other) { first_difference(listed_whole(out), listed_whole(other)) } else { "it can't be made again" }
+            if left.len() > 0 { wrong.push("$seed, $below below ${opc.grouped(least)}: a refused call left something behind, $left, $said\n") }
+        }
+    }
+    if wrong.len() > 0 { dbg("${LIMITS[i]}, $kept kept and $refused refused:\n$wrong"); "${LIMITS[i]}, $kept kept and $refused refused:\n$wrong" } else { "" }
+}
+
+test "whatever the calls are, a finished deck opens again within file_bytes" { assert hold_to(0) == "" }
+
+test "whatever the calls are, a finished deck opens again within part_bytes" { assert hold_to(1) == "" }
+
+test "whatever the calls are, a finished deck opens again within all_bytes" { assert hold_to(2) == "" }
+
+test "whatever the calls are, a finished deck opens again within package.xml_bytes" { assert hold_to(3) == "" }
+
+test "whatever the calls are, a finished deck opens again within package.relation_bytes" { assert hold_to(4) == "" }
+
+test "whatever the calls are, a finished deck opens again within list_bytes" { assert hold_to(5) == "" }
+
+test "whatever the calls are, a finished deck opens again within relations" { assert hold_to(6) == "" }
+
+test "whatever the calls are, a finished deck opens again within token_bytes" { assert hold_to(7) == "" }
+
+test "whatever the calls are, a finished deck opens again within parts" { assert hold_to(8) == "" }
+
+test "whatever the calls are, a finished deck opens again within whole_bytes" { assert hold_to(9) == "" }
+
+test "whatever the calls are, a finished deck opens again within package.elements" { assert hold_to(10) == "" }
+
+test "whatever the calls are, a finished deck opens again within xml_bytes" { assert hold_to(11) == "" }
+
+test "whatever the calls are, a finished deck opens again within relation_bytes" { assert hold_to(12) == "" }
+
+test "whatever the calls are, a finished deck opens again within elements" { assert hold_to(13) == "" }
+
+test "whatever the calls are, a finished deck opens again within chart_cells" { assert hold_to(14) == "" }
+
+test "whatever the calls are, a finished deck opens again within repeated" { assert hold_to(15) == "" }

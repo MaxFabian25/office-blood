@@ -1,0 +1,5654 @@
+{
+  "poi/0-www-crossref-org.lib.rivier.edu_education-files_suffix-generator.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 110,
+      "sha256": "5400b15f5b74a90da91c27b65dc36694e1b8322da3a9164853e2b5e07df2b34a"
+    },
+    "formulas": {
+      "count": 91,
+      "sha256": "3e889735747fe55d2a47d06a055c97e412c5a06460fabb9d2fb35afeb7ed6128"
+    }
+  },
+  "poi/123233_charts.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/1_NoIden.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 23,
+      "sha256": "6094f39ad480cf5cdb63aad3519d93efb8f5c06cd23c7aa1533270badde9215a"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/45430.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/45431.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/45540_classic_Footer.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 591,
+      "sha256": "4eb544c4732600769bd19cfe7f3fdc53cff54e2d3e81a9cca71e9348a5ccce4e"
+    },
+    "formulas": {
+      "count": 104,
+      "sha256": "530b9f749b36964628a5aba492f607c49f414fa92420e89933892d078de8385c"
+    }
+  },
+  "poi/45540_classic_Header.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 591,
+      "sha256": "4eb544c4732600769bd19cfe7f3fdc53cff54e2d3e81a9cca71e9348a5ccce4e"
+    },
+    "formulas": {
+      "count": 104,
+      "sha256": "530b9f749b36964628a5aba492f607c49f414fa92420e89933892d078de8385c"
+    }
+  },
+  "poi/45540_form_Footer.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 87,
+      "sha256": "6fa174f433139db8f9df097cd71527c3a4cf0155d20bdcc3630e9769b9fa3685"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/45540_form_Header.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 87,
+      "sha256": "6fa174f433139db8f9df097cd71527c3a4cf0155d20bdcc3630e9769b9fa3685"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/45544.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 589,
+      "sha256": "bc8d7e51627984c07c2b59ca6bd9d980b3c9ecf844e76ed44ef2401f2ee0deb7"
+    },
+    "formulas": {
+      "count": 104,
+      "sha256": "530b9f749b36964628a5aba492f607c49f414fa92420e89933892d078de8385c"
+    }
+  },
+  "poi/46535.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 7155,
+      "sha256": "e3bf5bac150a0a858375262b0e6254cb92d09f8619abe2247234f5468d0c342f"
+    },
+    "formulas": {
+      "count": 342,
+      "sha256": "ceb89071d122b57e18b447d0c0bbd4b339ba3da98961d645e4aa0d5648a1409c"
+    }
+  },
+  "poi/46536.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 15,
+      "sha256": "ba6ea5ed0c7f56e87d4bebcf2f7a5cc1b54e33827505173176918b347d6c9d00"
+    },
+    "formulas": {
+      "count": 3,
+      "sha256": "7a425178a3aa7f8515eef740bc64cfffcff3a117dc88b98b72292f69a7e311aa"
+    }
+  },
+  "poi/47026.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "be4c49ef0e0cd11b96927b06fc6f866802074130a59f4961c7e253dda19bf381"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "b4d46f1e55dc298ad361669c1be7544e9652e907fcf1f2f8b3008675c9770f3d"
+    }
+  },
+  "poi/47089.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/47090.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/47504.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/47668.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/47737.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 31,
+      "sha256": "bbff66b021b93750b5ba676493a2ebc31960e961ff751b6e546416052eeaad23"
+    },
+    "formulas": {
+      "count": 11,
+      "sha256": "de37bbc401cfddc277b3a285209110c4647214c05efc523f2edeea5390e42376"
+    }
+  },
+  "poi/47804.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 18,
+      "sha256": "a0bc053948e2ec168582f71981e4551b980de7d8dd9479d525e29da398cf4189"
+    },
+    "formulas": {
+      "count": 9,
+      "sha256": "c568c98e13a8bc189cfe56e65c44efd1b839a6b7d2b9e5612781c37ce1f00017"
+    }
+  },
+  "poi/47813.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2164,
+      "sha256": "8beac39210b605988f83ba0c8a106641c8dcd019c8924b15c8f1dca4dbfdf2f8"
+    },
+    "formulas": {
+      "count": 1440,
+      "sha256": "4e6bab97aa6cb9be2a9ecc8264e6a17a8a013c7235072703cdb7dfa8d184dcc0"
+    }
+  },
+  "poi/47862.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 5,
+      "sha256": "8af0c5d30dfee4f9ef9cb79a7d0b66f0487972f2b7ec7147827797a5a1fd4a13"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/47889.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 13,
+      "sha256": "a101a0b0894ef692d5bc96ba0952b389e8dbb27491fdfd68f7d3fdd00b87824e"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/48495.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 18,
+      "sha256": "fc51ea243652c847282b810242065231dbf78eb9470126700d2a95780518f316"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/48539.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 107,
+      "sha256": "97f21ab0f3e0c7217e3d3ffa3c22badd5878c30a29df446b44f0154a0bb0b04c"
+    },
+    "formulas": {
+      "count": 27,
+      "sha256": "f4350aedc9d8af91e0a6742fb781c125e02bc5c0393408dccb04a7c8afb43228"
+    }
+  },
+  "poi/48703.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "d7fb38f0c6fcbc6b92ce49d97cc2429e7798a8b690eaa2bee9ed104696ad1752"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "a234efa5d433eb52008ebd851122058515395e180a696c94293649e74d2f5627"
+    }
+  },
+  "poi/48779.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/48923.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 5,
+      "sha256": "624373d5bfd25e00f3052726636364feb6946e4890b4802f064f3306c6fb592e"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/48962.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 91,
+      "sha256": "b32ed5acfe683a4d977c872ebb9b3c412eacf1961f938ecbf9275e34d92656a3"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/49156.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 101,
+      "sha256": "22407910b19ecc60242b8d00eb42355305fbc382b99d345f5de0853e56e71987"
+    },
+    "formulas": {
+      "count": 20,
+      "sha256": "af5cb475b1debc60ead075368daba8335e711b160f35771dba13c9838c7bf842"
+    }
+  },
+  "poi/49273.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 53,
+      "sha256": "180aab6ddd4a1f1a0d1f69414d8db45f978d5fbea53c59d1d0d41617a85c4100"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/49325.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "5cc989ecec0e2b65bf388841757e8207927de227928bae2067837b3621eb5d8a"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/49609.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 7566,
+      "sha256": "cfa315b3414271c17796f3e47cb8bce1d17e2c1a97ea4a903356697f6c2f5de7"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/49783.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 3,
+      "sha256": "b98bdfd448b53e96c10944f43001bfc6945d38cce6a2b16ed889cfb59a946f54"
+    },
+    "formulas": {
+      "count": 3,
+      "sha256": "7165b1ba57d7b24f39665a861b99b6f7a970892ed69e49b83047241b664f65ea"
+    }
+  },
+  "poi/49872.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 12,
+      "sha256": "d8c156bf2de88ee504bf803ff5726535512699dfbae1fb691caca6b0f78fd115"
+    },
+    "formulas": {
+      "count": 4,
+      "sha256": "a4f61dbb784a827d30f0c4b187562bb6c5d26a7c2c39453d6f82b6fdc0ff717f"
+    }
+  },
+  "poi/49928.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "1afe9bec165b47fc01686356dea0f7960448a23e4e094eacef27e0a83d908dd8"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/49966.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 5,
+      "sha256": "7e0d0a597cbf0b69a9ddfb06b2230dc8def503d9fe54398ac9a6ed62f0345ff1"
+    },
+    "formulas": {
+      "count": 3,
+      "sha256": "21573bec74e91be731a461b13ecfe88c537c575eb8b6eaac061887ed10407840"
+    }
+  },
+  "poi/50096.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 600,
+      "sha256": "fa193fbd84ca50961f5ac674229e9d5077ef60ff28b9a2ddb13f0999690be902"
+    },
+    "formulas": {
+      "count": 300,
+      "sha256": "ae120c4f8735bf7bd7cca73d171ab05cc6b4d14c70747c6791fd51b73bf6d4b6"
+    }
+  },
+  "poi/50299.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 205,
+      "sha256": "8ac21a9f88f1deb195d9b94c1b485c1d1940651d4732c78db262e1837bbae8b0"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/50755_workday_formula_example.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 8,
+      "sha256": "720ba9814c08c82f7cc99a5610fcb9ecea70c4b907e8ab473564a984bf22b1b7"
+    },
+    "formulas": {
+      "count": 3,
+      "sha256": "1c61a1d021bb139c5c20874638c872a5c67f4ebd65ad7c0c188ff81cd69fadb4"
+    }
+  },
+  "poi/50784-font_theme_colours.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "114a4fe9ce637bd780a5ce9a027c4e5da5e71fab2e37eb9215e32a7f49e25c31"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/50786-indexed_colours.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "f59be6988b36deec10085c43061e693a4227d47672c13d87baefdc2da2b080d1"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/50795.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "c843e4506f52ba801a89325008ec2e4b837b71dea861c8d7522dd52d2e4a5859"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/50846-border_colours.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "27a03ac4de684facd1c4a61cc6ffc81a80c5710290447a697147ec70edb74de9"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/50867_with_table.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "89fb53d8f386e898b18f1f18bc071a7ae3bae613f7369fecd10fa25e2bd8b545"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/51222.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 7,
+      "sha256": "8d121057efb8d1e374bcc143aed6b46825fe2eefc0c4f93b9b24c050d922c7f1"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/51470.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/51519.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 72,
+      "sha256": "45b63a2165481a56e28ad08f56cc57d92df2e5a7d944a93b37f736b4073f26f0"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/51585.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/51626.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 27,
+      "sha256": "fffd702e4d1a23a3cce2de103b6aa18b52bd12312fecd6a342a1704e0c76656f"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/51626_contact.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 25,
+      "sha256": "80ec58ad57572281a584bdac2606bae444ccacdb75b54c98db70e6d681e3f974"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/51710.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 13688,
+      "sha256": "097e4da6ed8f6087d2fc73beba5f7b25a6b06400f8fa7cbbd10336e33da4e373"
+    },
+    "formulas": {
+      "count": 13176,
+      "sha256": "55df1b7f9c8d46b6077bb2ec4d2030b068d10bd7ea1d31af8a15720b40931699"
+    }
+  },
+  "poi/51850.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 8,
+      "sha256": "f117f9448453495df5a3a7791426217561f989f170d23fd3953876b641f3c785"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/51963.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "679c2ffb2bd201b8a11c3249821571338cd93269a4dfc1c0f91308524eec18a1"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/51998.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "9f5d4a67e43db7c2154fab5e52faf0c7c1c2ff308de4a1f76c33c57e0c6592ac"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "e298cb0762db1819b1c99749863ee57e5cde0e274d9e88c320cd32449a932cc3"
+    }
+  },
+  "poi/52348.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 50,
+      "sha256": "a21bbb75f58f909a32f3fbf980b0370a4006a857b2b99de0a290afccdafef152"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/52425.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/52575_main.xlsx": {
+    "load": "repair",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "fba8d61ff31db0532b9251e3220db5aa86290875a77d9379b65148908f53af6e"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/52716.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 219,
+      "sha256": "edf7b5e1aa177ed7a7f596e9bdf3882e2ce810dab439f439948e45a6f4ae2a42"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/53101.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 262,
+      "sha256": "b72f13c365f0a26335a352f040f24e9ac2ec27967238ff5f2592d13b2a34b31b"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "3df2585a72db8508c02bb2b7b1d6c13ef0808952e30b1c652ab246256e4e14bf"
+    }
+  },
+  "poi/53105.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 16385,
+      "sha256": "8b5894e89bab7734e4651c09534c2ffa6b448f81e1df138a3eb5ac42b9042716"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "a908931b8b3587ba9caae13fd3c5ba58a99cb8c87a7c5d2c36e9fc78f8f55d47"
+    }
+  },
+  "poi/53282.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 8,
+      "sha256": "e1cd2a97b945ca4d4a0f83c447a3c756572fbe058ab8e86e582e3450d62320e5"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/53282b.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "94623a6ed272d3ca9297980d0c979d9019b2b00eb31788571a60e49dfa0f4508"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/53568.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/53734.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "e88438c4650bcc480f2fbf9aa5847a8fcf84109d09f6c9a43bedde26604e5c36"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/53798.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "a126203f561c003f9d37f30dde82edb460409692b7ac9ed370a3629a13c76a94"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/53798_shiftNegative_TMPL.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "a126203f561c003f9d37f30dde82edb460409692b7ac9ed370a3629a13c76a94"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/54034.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 12,
+      "sha256": "a6bd1d02e2af0b460988ab95517ce42f55e86fc650d7a2870c8a66156a6f503a"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/54071.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 20,
+      "sha256": "1a2cb41bd49dcdb9ac16c0f172b961016a6d704fcef4d94333867c708958130e"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/54084 - Greek - beyond BMP.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "6398238f587d4c7a646dce97ab7ccfb3dd448f7eca76280c0c660c9eee663779"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/54206.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 133,
+      "sha256": "c6f5911f6e6d0641a0d582e05c9d497bb98a321f2690af89e816c2af796ff418"
+    },
+    "formulas": {
+      "count": 176,
+      "sha256": "3c73a3e92186b715385b6d0cffb97f1a0aff7632c2af82607d302378fd4c637e"
+    }
+  },
+  "poi/54288-ref.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1331,
+      "sha256": "11567d73995b0cad0b1a907b9a5b69830d40aa782f1404edfae698bc40658962"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/54288.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1331,
+      "sha256": "11567d73995b0cad0b1a907b9a5b69830d40aa782f1404edfae698bc40658962"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/54399.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "a920ffc69e1a5595e08c7184335c3fb59f9a095b655961a010b64aa359ebab92"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/54436.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 28,
+      "sha256": "527c580605608bdb6b61bf08fa3cd2474bb3c713de74e1e62974bed14d820e9e"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "99d6af3144d6c4b4a03121652b009de91c4e899cb08b5d147120741fae028bcc"
+    }
+  },
+  "poi/54524.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 11,
+      "sha256": "c4af3bdbdb50326be68b596bd1497548c13b1fea5473c4b349fc7c6f483e32ae"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "c687bdb9b39a34be151b02896de8560eaded751bda6f70414f834bfd9b1ba28f"
+    }
+  },
+  "poi/54607.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 3,
+      "sha256": "d4b0274a72337904a21bb78c481bf6aede6745c01c9c1e9e6106b3adc89fddaa"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/54764-2.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/54764.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/55406_Conditional_formatting_sample.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/55640.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "bdbbed49406218809dad0e8c9fbbbf7701bba492bb110cce1ab531e89f043de8"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/55745.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "287713cc785bf172ecf3651f61e366913beb67e6c58347d4abd85e71fd87377e"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/55814.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "a78d41e56d3ddc1792bf3e3dcff5eecb42f00e4bc0c554fcef33777bab60e3d4"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/55850.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 5,
+      "sha256": "53179d8d05c8393b04931b78b40b88126b8ce0e6e735a4aeebb0d28c069d406a"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/55864.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "97d85d5baef6ff6814c85c1f813d4318bcd660b209b08f343f374231853d7933"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/55906-MultiSheetRefs.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 23,
+      "sha256": "b66260352afbcf28f3bd7a14fb56e8710e1bb2e9e1cca0ab9732c9c4570fc04e"
+    },
+    "formulas": {
+      "count": 13,
+      "sha256": "2f8fc4d57e845bdf58145ffed5bf189328f532d14d514d82a1b81fcd6ffa091f"
+    }
+  },
+  "poi/55923.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "e5f9b6c89232790df6722a38c88dc0b500f3fdf98ee808b20ea652aa7d3d22f2"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/55924.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "1afe9bec165b47fc01686356dea0f7960448a23e4e094eacef27e0a83d908dd8"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/55926.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "853b2baca2d8ea3486d03bff4d78844b54973f702541efae0c14ce773a689ab1"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "977ca462f140782de7d6dc6c1c8795c339c0b11e2ffbd3903eec7e779dc4b4b9"
+    }
+  },
+  "poi/55927.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "294f9699d941d727474906316c7ee9b95f35d9a763eb66a167acaf11da5f6555"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "caabba205799708959ee4e627ab6ba2f6e282dd06995ef2e3d028e50f76deb5f"
+    }
+  },
+  "poi/56011.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "ace250a41300ff282b5e42ec3bd15f589b2721f68bcc0225ff88e5a770ae23d5"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/56017.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/56169.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "e5f9b6c89232790df6722a38c88dc0b500f3fdf98ee808b20ea652aa7d3d22f2"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/56170.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "0988505c163e38f99f86945bf70c0e6a0949119f64119827495b59ae8b1aba2e"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/56274.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 5,
+      "sha256": "3124a0412cabfbb19951e77a1ac47e522973e63f6b3cfe9ebb2632939d42df1a"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/56278.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 588,
+      "sha256": "1a016e1617dce0867e18bbfe8e9ebf32846021ead5c5176d59539c84652d6b91"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/56295.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "7a5be1bd0fafb4f649252dc0fb797e4c9466948a555ffa54d1b9820dee2154c7"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/56315.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "769d4202d94499e85301d2d07766ef73f1bb552dbd8f1c1961758c7359eeeed7"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "5a09e5fac64f558d1495172138123db8ef09df7970203f4448d564fbc76380f6"
+    }
+  },
+  "poi/56420.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 7,
+      "sha256": "31e6d44d6ff53d7ecb3824de31c9f3b173ee75f70d524fd08f9ec83e8b30c77f"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "b0e9e839ce4e49f7dc786be90c82d97da281baebb3fa3e76d39185cb138abe6d"
+    }
+  },
+  "poi/56502.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "4ee63c874651ff9123552af7d0cb2b057f24ae147321fd8aa6453858f82ecc93"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "19ed9bc991b3dc4270d3fc4fd2eec8551df223f3bf309fc77c74a97388dfe365"
+    }
+  },
+  "poi/56511.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "01e3991580d0e4dc1be6c9344ce78a56c4e457c9fe5e5b68cc591f3ecd1b2da5"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/56514.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/56557.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/56574.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 69,
+      "sha256": "6fc3ac35d0f27e8f0640e5f14f8b645030a5408dfcb50006ef37d69e24587c76"
+    },
+    "formulas": {
+      "count": 49,
+      "sha256": "2058ec62911fcd0a8ac3a727ecb86b97da650a82fd7f33c07d263e5b54fd7f2f"
+    }
+  },
+  "poi/56644.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 212,
+      "sha256": "03c85b5f91fb6f4350bfd637f52122920f9fe8587b1f835405fcec165408edea"
+    },
+    "formulas": {
+      "count": 4,
+      "sha256": "b97051a8b1181bf8d07ee3115bac4885cd7ef022f16679d4200df59685578275"
+    }
+  },
+  "poi/56688_1.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "94ec356650f5dacd4a59370072f3b49c03fb4aca3e9796bbb584d52f7ecb4498"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "ea1fcc60923504917ec389c5267b6f39d92f412a9cbf8a5f30f78906abcad2c8"
+    }
+  },
+  "poi/56688_2.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "f83e867c200f86d977f110d0534ebe33bbd23dfd832250bb9de11fbf73628ff5"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "ea1fcc60923504917ec389c5267b6f39d92f412a9cbf8a5f30f78906abcad2c8"
+    }
+  },
+  "poi/56688_3.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "8f97aed534aad14bb515f18f138df6bde06029815feeb46b87a7ebca194e6e03"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "ea1fcc60923504917ec389c5267b6f39d92f412a9cbf8a5f30f78906abcad2c8"
+    }
+  },
+  "poi/56688_4.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 3,
+      "sha256": "bc5fb888f03f6c3663d8184e59230f36fa6dabed43c7cb259ffd13434f9c0971"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "036679a83a2bee4d5bbc1774e7c4f34214e8a0bf97caeeb1cd417b9388626881"
+    }
+  },
+  "poi/56702.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4250,
+      "sha256": "269301c4218fb588bca26333333ce4242e4ee71e0e395d7174777f5e9db68b41"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/56730.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "d82afd60f566d4be67b53b81e31003482121e32ef4d5549496bc06ab51d21ee9"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/56737.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 13,
+      "sha256": "50a1ff156f6d198a742cfeaed30778b11b41b1802abd2c55c9bc35861f72f2a0"
+    },
+    "formulas": {
+      "count": 8,
+      "sha256": "3603959b50f88dd55a63f5d075a0fc6171a13ca4cca5a26d97a8eb25804e9f63"
+    }
+  },
+  "poi/56822-Countifs.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 14,
+      "sha256": "c57b6400f351937290a626e43c4d4161bc7bbd39e8e38983c6482a8d121a16aa"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "34965c45486631ad0f83b081d111d6e90b71c804e21baa1936ad2d5ffcc04e57"
+    }
+  },
+  "poi/56957.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "9966f0add1afd2a93564dd5557221fbccf4710fef62f0553ae9b2416ef7f9b8c"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/57171_57163_57165.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "427de7c92251cb753cdf7524812a9a4821d6fed0eaf762caeeb5db43178f2a87"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/57176.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "0a8425cedf419445a4c76b4362c5a44b1b77f2a387d122566ed43ba3c02e0071"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/57181.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 10998,
+      "sha256": "203eb76f3fdfd6ee8954b1f382dde8db8c667536648b5a14a5910f6caf1e3c3c"
+    },
+    "formulas": {
+      "count": 3149,
+      "sha256": "d7128564e2abcf691e99d14516239cd3ec862f4152c98c162e81dda2a13f7ab4"
+    }
+  },
+  "poi/57196.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 62,
+      "sha256": "306e3e45c325e6faec5969a277457eb042bd2a2a9b0871e67ecdb7ae0d00880c"
+    },
+    "formulas": {
+      "count": 62,
+      "sha256": "5ce941ee96dc2f847a309ee042772859603d00bf40354285d3f359b202603238"
+    }
+  },
+  "poi/57236.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 3,
+      "sha256": "825530749fb9f8650469f0b632237b95248c9852d5d61dc7f303883980833c5b"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/57362.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "902c6ff79f58980c5d2ca8438ada553033e866b86519cc700f2c8abe6b33a56e"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/57423.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 19,
+      "sha256": "5d30713171c258b572103bae94601ecbb67352881b5ddfa3d3c97a305c9e5bb4"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/57482-OnlyNumeric.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 11,
+      "sha256": "df3dd67ec91d864749dd81256cbd2218acfca233c5d6b2cbc1e9e66a9ef5d78e"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/57523.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1226,
+      "sha256": "96679458784ea6db5d84c803c848b587f7c1804711451a7c2d4845002801c3ad"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/57535.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 25,
+      "sha256": "d19c0b38bf3ea7198f747083b40c137a2a15aabfda958ad4bae1fbd5fe79051c"
+    },
+    "formulas": {
+      "count": 5,
+      "sha256": "627ecab32d7301027f12b24e47551303ce1bb56fb8ac454bc32e1c23da7afc98"
+    }
+  },
+  "poi/57798.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "96333ff1c6883aa9b20901d839bf2597f7fe543a1a390ddc5a5787294bd08889"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "7c234fcedf3ac155d31dc9c48b59e6832c9ba9015d811326acd753f6fdd3bbaf"
+    }
+  },
+  "poi/57826.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/57828.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 12,
+      "sha256": "93e06158f085fd6b36cbe9afec983c84210c1e4476cdd994290931cd1f570792"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/57838.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 16,
+      "sha256": "b3f4646f440eef7f274bcc11f3669d62b14b7dfc6bf34851c2b2fcb9518228f9"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/57890.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "e4ccce9765044a2be693d41a854c310133e25f7bedeebd8605fad6c9145d63b9"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/57893-many-merges.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/57914.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "99793009309ed6a62cc8a043b1c93db48668645f3418482f6f177bf999f5182d"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/58106.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 91,
+      "sha256": "ed700dee62104712f863f56d1873cbb53392c2a9e0ce14f94cf10e1715ead2d0"
+    },
+    "formulas": {
+      "count": 7,
+      "sha256": "c3626c1a6d99f16899d5951fb7bebd7dca66954fbae778ed161c398ca5570bd9"
+    }
+  },
+  "poi/58315.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "0e02a349932d14c560a5c15d94d3e1c1d542347f1dd1c2e1c106f5bef0faeb7d"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/58325_db.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "01c75d85e33d650cf8dc3d590685196243943a62fa4105bd61ee6f99ecb30f22"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/58325_lt.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "01c75d85e33d650cf8dc3d590685196243943a62fa4105bd61ee6f99ecb30f22"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/58616.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 3923,
+      "sha256": "6d73817d30610ee1e2e64294d402a9b1ad39fbdd6a24a2ce0c7476b64044d2b6"
+    },
+    "formulas": {
+      "count": 1035,
+      "sha256": "cd9e1fdd83ba16eabd6c003784742c6ade6811e1da5e127f20a8be2c3ed69717"
+    }
+  },
+  "poi/58648.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 8,
+      "sha256": "8fcfdc6f84b252ccb03dd3355d6b5ed8bdcd2417bdae5fbf9ed666dfcf8146f7"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "f529e129a7879bbe15f20f55d13fe59a1fdd21bcd499659c889c14b181eebc91"
+    }
+  },
+  "poi/58731.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 16,
+      "sha256": "61d6f13f280595958d22fcd66cbc6a9b71afee45e0f75fd382a17cb3c86a4a36"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/58747.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 59,
+      "sha256": "6946ced30f5b7ce6348b53cf3998d5d93417365ba9252cc0e65934bddf07458a"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/58760.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/58896.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 8501,
+      "sha256": "aa220ef39f9631e3cf0ae40bba01bb57437d89036d8d6a59c4dd4d51a65b1fd9"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/59021.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 15,
+      "sha256": "5e8ebd4f01210e6a1f1ded373f31d30f250163f84b37048f0cc7c2a467d91525"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/59026.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 18,
+      "sha256": "ec4ff93a1a8e4d1247d5c4e7b7af5c9785e324f9901ab17db30dd8c5f018e392"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/59106.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 11,
+      "sha256": "9ea47310f769d067ef7005067d1240fbf147cdd37783c63dc1258b23e229291c"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "476fa0c1c4d8e04e50de4403d187108bbcf7b7374ea5ea50def65776b8a723c3"
+    }
+  },
+  "poi/59132.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "e657501d0d8f0456f08fb3298acf8faa82cb64cc81ef62039f551056da44bd0f"
+    },
+    "formulas": {
+      "count": 5,
+      "sha256": "c6892322e3ba3a64476ed3a3f24cd1da4eaf46b486ffbeeeef58d92125b1d7fd"
+    }
+  },
+  "poi/59264.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 14,
+      "sha256": "fffb0bde964153daaf3ea9c08d74c827cfc74179d6dc7404bcd235d7a1491167"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/59388.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "06a40ab369aaddb8afa7f9ed993ba6b1c2224aa76c2a38c592e25e1ebf254e1a"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/59687.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "c59220db2715c0084a7dc31171e34a014bd31a3be92905aaad9e4aa7060d15ca"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/59736.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 3,
+      "sha256": "105b45f8afa27fcb764a8bbebb6f44ccb0999d7710a5037bd751713513adf1d3"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "4694dabcb5af1090195624eac67ec4b221861a7d1dae3e808ecf9dc2bcaa082e"
+    }
+  },
+  "poi/59746_NoRowNums.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 571,
+      "sha256": "b81acd8e2ef520fdb78082710544f9425af4f38e8198da3f998ae99a18fcfdf9"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/59775.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "81bb422a0004b62d2d6b4f37f487537d452152011151a7d2094df7bb766fa79e"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/60255_extra_drawingparts.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 10,
+      "sha256": "1c8f4dfacd1d4cdd1840d5863b34624f8c27fa6ef4919f2cc209e1fdfaa52294"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/60289.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "4622dd53be91fa26681123b68c2828d07347a981e408be51e72b3146973dccc1"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/60384.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 10,
+      "sha256": "265de1fed462796ebf483397dd38d28df5a4628633114f2f87f531f71a4a57ba"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/60509.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 17,
+      "sha256": "60452f6be96e04d97480f2e78f77a2ccfbf1ffa71bddbe4f39c677979423cb53"
+    },
+    "formulas": {
+      "count": 7,
+      "sha256": "9e5b63fd22740b65fb625144cfb14ba9ed82a415d6eec916c1d01ddfd71f20dd"
+    }
+  },
+  "poi/60512.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 459,
+      "sha256": "31dd238d1a2925f696eae2b3d0db9ea266e68a0133b73a5cc7f33aceee2de251"
+    },
+    "formulas": {
+      "count": 219,
+      "sha256": "e95c43528d02690aa0e9cd73e15ff256fc0c62822d23e7c9153fd366e3c97308"
+    }
+  },
+  "poi/60709.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "898ca9333bda803967c674533515d62d1e26e6d492fc996b8bab185fe6d6f786"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/60825.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/61034.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/61060-conditional-number-formatting.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 5,
+      "sha256": "48dc2706d96168d0b413a58de6811f911cc1bbd1cea9c6c9b1e451c2004d08af"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/61063.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 5,
+      "sha256": "e8dab5a14b7e4df74b0f457744645740e9d8de064b2ed69c80e9434a1f5e262d"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "f28b3ca87b2e2f492c5d5559468b81a89086ef4545476f720bf29ce5da3d1d71"
+    }
+  },
+  "poi/61281.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "6e817d6ec44c06ed2f21eeee2b8f8ff28c3b3e0fccaaa8d0e4101d094c4e288c"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/61495-test.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "344507031b5cbdcceeddfce9eefe1d33eeda403c5032ffb6d5cb7e2b5260ffa0"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "39f82d92b937d22aba05e2b5dcebda1776c11d9466243998517db0888fb44116"
+    }
+  },
+  "poi/61605.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "f6bae4547c7c4f89827d56e9c857af0d345fd3ffd3e482f89566286a8f9315aa"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/61652.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 14,
+      "sha256": "b4e3aace02e3ec161cd592aa1d2a16700f0c2a97df7e73fd63fe71527cacba4c"
+    },
+    "formulas": {
+      "count": 13,
+      "sha256": "550f232d233e9fb9ddeecbd5d8beb249e6daf423ef7f1fb99a16e9f28977ca44"
+    }
+  },
+  "poi/61869.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "9ffce4b0adfe7bd9c02fd350fbdd73ad1f5fcbf416a9feccc768f67b19a5222d"
+    },
+    "formulas": {
+      "count": 3,
+      "sha256": "fd2c9b31f168d8b90fab0ac699d6d3e5ee366e07d604045e700f5506a67b3b6d"
+    }
+  },
+  "poi/62272.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "f091f65b8d0a73577dfd0a6ca0e058cdc02e83a9f9f8850f9b0eacb1b2d80598"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/62629_target.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/62629_toMerge.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 3,
+      "sha256": "20c8efe91d4d604365d4706611861a35237d56eb6b8c861df2cc8cda84a16938"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/62834.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 5,
+      "sha256": "cbba68956fb5c915902b6f8b0baeac304a0b43f51c6408cce3f9de2e90764a70"
+    },
+    "formulas": {
+      "count": 3,
+      "sha256": "2baf6794f1d4cad5cd516f9295e2e20e1af40ba317640eb214431e87d447853d"
+    }
+  },
+  "poi/63934.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 14,
+      "sha256": "fad3c04a09ac9332f7c5c84aa06ee4f96b993bdc89915095f61918d8af59a19a"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "5a8b4a8cc338d59984077da73989210628f0d4ef4587be48f95aabcc4a3ac9e2"
+    }
+  },
+  "poi/64420.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "ef44f2d307685d2cb47a64c7d7a17bc03a0f30c2f631583bc2163e162d6bc52e"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/64450.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 42,
+      "sha256": "bdfaa18a29534511157006740da833c15cec92fc69ff5b951e2838d871086578"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/64508.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 31,
+      "sha256": "63bbd0035ee7d5b3bde648abc12e776b1b44d034a53e5ac20a4e356ecc3bf6c6"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/64667.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 31,
+      "sha256": "63bbd0035ee7d5b3bde648abc12e776b1b44d034a53e5ac20a4e356ecc3bf6c6"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/64750.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "7205bd9b869f76a14a85609f4663a3b1d2c665bc327aac746be2c9926d69d3cd"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/64759.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "fcf3fb01d2dc2be55ff96ef6b1f8af898de486288f79cea8f73256d10f3f6e99"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/65016.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/66365.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "ae4080d0fa68158fee99e14b9ab3d784f0dd3d2e5a104d1a19284f091cd60354"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "b3798b5ce3c38b3160b0b7685c34a066d19ea607fb6ce4b885a164b540500b50"
+    }
+  },
+  "poi/69864.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "9b67a181f9a4cec46982e67e029311174ece51a7e7a73942fc0fc7b562b2c213"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/70005-countifs.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "903675865a6788d3d123783df9164e1cffa3c458625e8245cc584d7fb1296b03"
+    },
+    "formulas": {
+      "count": 4,
+      "sha256": "8c91e788c1c73d4ae5e537467313421f6175ede8c8e5b32300175a0c06c2f79d"
+    }
+  },
+  "poi/AmpersandHeader.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/AverageTaxRates.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1110,
+      "sha256": "05ad9e9620cd085cae3b6379483b3f5afe73088e6def5ce23441f16d4a9ed97f"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/Booleans.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 8,
+      "sha256": "649a21c3c1bf9bf162621fb645d8258ebeab21b9ec8bfc272d3a9b8862ce6050"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "4b9112acae1de587718b27adf11d6f70b29a5c3ebcf738762af873c651d30561"
+    }
+  },
+  "poi/BrNotClosed.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/CVLKRA-KYC_Download_File_Structure_V3.1.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2987,
+      "sha256": "2e517e5a11b48bb5f07ba2e237d98e82f47e7e6f5141a54730e1295b7e340fe0"
+    },
+    "formulas": {
+      "count": 103,
+      "sha256": "3938e191611b925dbd0dac02b7f089509772d080c5e8b3cba1096580e4ab63c6"
+    }
+  },
+  "poi/ConditionalFormattingSamples.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1723,
+      "sha256": "375cceabdae2baa4b82c234a7c626918ad7bd08fd28d90ed0409fcf772b11081"
+    },
+    "formulas": {
+      "count": 352,
+      "sha256": "32c3e944e645b8c3df27561289fa8aa9144692105f249bb2f498e90aba4b197b"
+    }
+  },
+  "poi/CustomXMLMapping-singleattributenamespace.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 7,
+      "sha256": "076323c206b961924dcbf140b9b4329305b4773d3fccdd1d17ecdbfcd2d4d969"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/CustomXMLMappings-complex-type.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 69,
+      "sha256": "bccddce5024db680630ee3fb37dd7a4bb3ce90d8f15b0726ddbe0311ed89fc3c"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/CustomXMLMappings.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 16,
+      "sha256": "021077f9a2dcc8c2a67173e878e6abc48656150cacf90a1729401e57cfa0917c"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/CustomXmlMappings-inverse-order.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 16,
+      "sha256": "021077f9a2dcc8c2a67173e878e6abc48656150cacf90a1729401e57cfa0917c"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/DataTableCities.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 185,
+      "sha256": "3ebf947ef75097e64d72bc07f2c49406cde0cc96897ee801f44a52745d5ce5cf"
+    },
+    "formulas": {
+      "count": 14,
+      "sha256": "a8a4391027e18a3ce89639f18b8e9516ec4f4824cd6a48f0fddacdd6db5228d7"
+    }
+  },
+  "poi/DataValidationEvaluations.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 139,
+      "sha256": "47588b05ef38e5d2beaa2eb39f982f12b34eaa5ad8c9966028f72c985f43f743"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "f82c0d87fbe95893d739c876165fe62dda4587957d73f3aa2d65a4fc12db51c8"
+    }
+  },
+  "poi/DataValidationListTooLong.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "49c9bec6629974035884b2433a9ce61556376587ba9f4c798053c2662518c485"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/DataValidations-49244.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 138,
+      "sha256": "a8dbb629853134ac7c4a10b7c7c0f7bae76fe3a529124cd539bdd93f344ea5b1"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/DateFormatNumberTests.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 54,
+      "sha256": "df0320f3422c6fba64d93f7f40c4fb132e2e5122638833a57e15ffb797095b59"
+    },
+    "formulas": {
+      "count": 10,
+      "sha256": "a269e141ff952df6750eb336cce4f70022e5eb35d1a4432ddf57d238359cece0"
+    }
+  },
+  "poi/DateFormatTests.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 194,
+      "sha256": "c827a4990e0b3af5467b5d5436382934b529b1fbb7b937fdfb24f7957193d1ef"
+    },
+    "formulas": {
+      "count": 45,
+      "sha256": "1ffb3c71c5d393472eae9d951eb6ad075fb855a8cd24826b7ab07453fc9f1146"
+    }
+  },
+  "poi/ElapsedFormatTests.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 214,
+      "sha256": "bd946dc974c3f6b6816e34900ff41ea20f2af940974c6137f4054c94ecad90b8"
+    },
+    "formulas": {
+      "count": 234,
+      "sha256": "f234cca3044b9b52208a78cd2575ccd03d9b3e10770301089c4d3be163987612"
+    }
+  },
+  "poi/ExcelPivotTableSample.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 50,
+      "sha256": "3f1d592f3db80a4585e1f0265a464844fb2b9b11b22902f4fcf7b4d8693962d7"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/ExcelTables.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 24,
+      "sha256": "0beb2177b2139ca87989bbb9a209c08826489d2edb8c292256b9c3d3c8b9c3ee"
+    },
+    "formulas": {
+      "count": 6,
+      "sha256": "945a3fffcdf3dccf2723b1501c9e4e637c711b1fc1496b3d16354308e772770c"
+    }
+  },
+  "poi/ExcelWithAttachments.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "6d43e9ed1a126f6969c407164748826715d5c5f0968d2a771343b861f936fff4"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/Excel_file_with_trash_item.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 5440,
+      "sha256": "1bb9320f6322fe0aac36734e5aef1af1514a5b8063c23e0295af30ba7459fba8"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/FillWithoutColor.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 39,
+      "sha256": "2d96636cd86f990a0a2f92f8adde28e521bc171b575cf4f8b9f353b7c5cc5863"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/ForShifting.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 51,
+      "sha256": "1782657c7ebc01fb9789e36b93cd0fca47dfed6c257317eb2213ed58883dc6b9"
+    },
+    "formulas": {
+      "count": 31,
+      "sha256": "ee8753f6aa2156808030b0818117abe925b61f788e59706793874abfe05e8a0a"
+    }
+  },
+  "poi/FormatChoiceTests.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 110,
+      "sha256": "1409780cb7b0ec3532820828c2ad08d15765d924407ecfbf008dab7d60d3183e"
+    },
+    "formulas": {
+      "count": 51,
+      "sha256": "49158f41fb10bf192a202a3cea35bdf886658c8a03ae4165be86dc74ed979482"
+    }
+  },
+  "poi/FormatConditionTests.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 206,
+      "sha256": "cb1418e41a4a7921498b1897c9df1f256d6ed927d60a856d3dd366a93fe0371d"
+    },
+    "formulas": {
+      "count": 38,
+      "sha256": "dcc4070df84a7413e63fc52e6205bf7f5fccdda0799c92e0a5034e0988c1d228"
+    }
+  },
+  "poi/FormatKM.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 57,
+      "sha256": "220fad5eb88a1b2741475739cd7fb129546262d7bd66d69a3ffe4b7d5289dff1"
+    },
+    "formulas": {
+      "count": 22,
+      "sha256": "934c8b75608f0c9e57197454f7aea02b0c501796dffd2a1b8997b764e87409b6"
+    }
+  },
+  "poi/Formatting.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 22,
+      "sha256": "ff4694348f1d338f67b206ef6e5afdfe22d2b90819d039dbc2c58dc923579126"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/FormulaEvalTestData_Copy.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4141,
+      "sha256": "a8f380b9e13e9ae7f5f7e69b1c5ea27cdc815fe6d7d9c558f5be02a2ebc8125d"
+    },
+    "formulas": {
+      "count": 1295,
+      "sha256": "c62a19c4ac172938622a8ca4b77df70e1531c5383522953cf6dfc9382d5170df"
+    }
+  },
+  "poi/FormulaSheetRange.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 36,
+      "sha256": "3546a685168423d8c62f40e64b5b8cc13e820956e38df62b514ff5c723f7bbee"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "ff931907babb5f291370069749237e8342038197edf566ddd595df005a26b365"
+    }
+  },
+  "poi/GeneralFormatTests.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 294,
+      "sha256": "6160b481ff046a10fa891ce4aa355af352cc14b8f87d3be84d2ccd6941a52bcc"
+    },
+    "formulas": {
+      "count": 72,
+      "sha256": "b22227a51f792b8b3c12963612c187904ca302d9d5dfb46ee7be2929ed38edf6"
+    }
+  },
+  "poi/GroupTest.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 25,
+      "sha256": "45233c993ee4b963cd34e044739bb9bfab4371a06933f7f97f9baf08f89496e7"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/HeaderFooterComplexFormats.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/HsGetVal.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 8,
+      "sha256": "a04a8b449f9048e6b89adfd8c62327bfe864613c5eee13478bbbcc0fdd0889f2"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "788ea1cfc0dcfbd4214470458cdd34fbf33072abfc932d77f8ac5d702a9f8b15"
+    }
+  },
+  "poi/InlineString.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "94dbc89b28c33f2ad60074a7881463ca5dc78dcccd7acaebba80b3a651eadee5"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/InlineStrings.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 28,
+      "sha256": "f08e91df423b825769bac420bd2b698bc0b0d4fcdf8565eee02e2c498f755247"
+    },
+    "formulas": {
+      "count": 6,
+      "sha256": "7760b62185283e78a7bf2936d312e32a93f801cac55dfa8a766110d6538e5a2a"
+    }
+  },
+  "poi/Intersection-52111-xssf.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 21,
+      "sha256": "1a53c85e5bd35fae4fa40ddf5bfb28ded2c051911ec683e2bd8effbf2fd9b75c"
+    },
+    "formulas": {
+      "count": 3,
+      "sha256": "fce03234693fcf43d070e956daff92f34700d43496fcbc0921cadbdcb2fb7757"
+    }
+  },
+  "poi/LIBRE_OFFICE-116306-0.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 657530,
+      "sha256": "d3e49be9adfe729f83a22217afb13bf6a08b6f53e85a68d92b6bdb2484331ddf"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/LIBRE_OFFICE-128382-0.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 140,
+      "sha256": "7ea24cab9e650f537ea762aa16813ce642b698ba1c187f466ad2c96603347859"
+    },
+    "formulas": {
+      "count": 6,
+      "sha256": "36489c584fa267e4e91f47f56e3b77f782375a832dfec532b63ea60dedfc51de"
+    }
+  },
+  "poi/MalformedSSTCount.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 12,
+      "sha256": "20f36dc04c9235462aa303f644270b64fc11d0d120398fc75cf4a96d09c0225b"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/MatrixFormulaEvalTestData.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 697,
+      "sha256": "0a2a4089a9ebeecc9a1a9cd87040ea50917b9f25818137df700304320633012f"
+    },
+    "formulas": {
+      "count": 266,
+      "sha256": "9681c00d496ed7a1b0fb5a321928d1c0a474183071434dfca2d3e765083964dd"
+    }
+  },
+  "poi/NewStyleConditionalFormattings.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 340,
+      "sha256": "8f094ae13aa416c01337bf4b896a52d426c05ecbd06061ae45e2897ccce2f345"
+    },
+    "formulas": {
+      "count": 304,
+      "sha256": "579972303626bee56b538f3d74c838dd4f44079a2b8c0c35548204785487bfbf"
+    }
+  },
+  "poi/NewlineInFormulas.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 11,
+      "sha256": "c5ae19c8ed7be9e8b8dc99829e7b7199ffc75b6dd53c1c16cb1ee297718571d6"
+    },
+    "formulas": {
+      "count": 9,
+      "sha256": "ecda5e29897cbaa3d61830b0aa65101b544d3f12c9de8089755ce504538dd6ac"
+    }
+  },
+  "poi/NumberFormatApproxTests.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1006,
+      "sha256": "4a8b3a1a256e9844b9a509e16266d9832a99b894f879396b90bb5fb18ac9b56f"
+    },
+    "formulas": {
+      "count": 249,
+      "sha256": "68768f1830c136713473f3602f83287ff62ee5f7ac49085c237e9a95d18aff06"
+    }
+  },
+  "poi/NumberFormatTests.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1314,
+      "sha256": "4857daf0ac4b9380fda83448d6ae265eaae5be184878293068878f20846cc2b9"
+    },
+    "formulas": {
+      "count": 325,
+      "sha256": "20648f40617b2ee132a98bfe6da074b73dee6ba6166c793d9e9db49dd8ac09fc"
+    }
+  },
+  "poi/RepeatingRowsCols.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 40,
+      "sha256": "1f6f72260bce6567094ff20772780531902e68715b7a685155a1978e15ea0ad7"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/SampleSS.strict.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 15,
+      "sha256": "3bc2c71231794f1ab12662e582df80f8e2bab3a78fbc45b574ca89d918f0f505"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "c056f0868a244a3b93a39fc41e77a0eabd102a98f559825d983838fccbf4dd96"
+    }
+  },
+  "poi/SampleSS.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 15,
+      "sha256": "3bc2c71231794f1ab12662e582df80f8e2bab3a78fbc45b574ca89d918f0f505"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "c056f0868a244a3b93a39fc41e77a0eabd102a98f559825d983838fccbf4dd96"
+    }
+  },
+  "poi/SheetTabColors.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/ShrinkToFit.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "a72a4f555b0837f21b5cdf943dbd244b3ea9ce71254e11a5ae87b2db1682db9f"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/SimpleMacro.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "13ec316d00af4bf977ce13056a3c1fc783efcbc8de9ae927eaf26875b205f612"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/SimpleMultiCell.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 15,
+      "sha256": "415cc612951d3324acaa7792dc71c67245675c497d5d9d47c736617172877ee0"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/SimpleNormal.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 19,
+      "sha256": "e32bc498d4ddb976969d336ff2b7623bc92410892f2d5f943db0c16216b95ad6"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "ae229f57edb4ba929abec68e3f45006e9e20ba34d6fe63dcfd4ab49f1eb9d1ff"
+    }
+  },
+  "poi/SimpleScatterChart.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "6a8a09f36400a6b452b04b1032893a4e3624b7f0da2e882c97ea72f724f6dc77"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/SimpleStrict.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 19,
+      "sha256": "e32bc498d4ddb976969d336ff2b7623bc92410892f2d5f943db0c16216b95ad6"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "ae229f57edb4ba929abec68e3f45006e9e20ba34d6fe63dcfd4ab49f1eb9d1ff"
+    }
+  },
+  "poi/SimpleWithComments.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "266bbb7b548782b65eee16fbfbe0141ef88f904b304a1ff76851609578e6237c"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/SingleCellTable.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "0ccb75f8c2cdf87e7925872dfff5c378ef7ffdeba1784b3ad290bfb97bb31dfe"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/StructuredReferences.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 24,
+      "sha256": "a22cfd2a6d6dd5ac403f66bd42b5de77a5fa79528473b169cfd97efec1bcfc0b"
+    },
+    "formulas": {
+      "count": 9,
+      "sha256": "520d6349b5d3be5a45df3d641a86f9028df8bde17c124ee1db5ff88e86100ff5"
+    }
+  },
+  "poi/StructuredRefs-lots-with-lookups.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 37696,
+      "sha256": "bcd55a514ff6dd5a27cc617d2d2bce53587e83be497824f9c6fcb57101e60766"
+    },
+    "formulas": {
+      "count": 7274,
+      "sha256": "8a5b140e135aabeac130b14ab1d181647758d17cb9a15e484f87becfdfa871d7"
+    }
+  },
+  "poi/Tables.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2111,
+      "sha256": "0bdb96adef464d4c9746d0f1bb53ade5586886033186ece70a65b57d94019662"
+    },
+    "formulas": {
+      "count": 21,
+      "sha256": "5b8010cd56a76c19e8bf6fdfd74b9b3565cc6e2818bad85d317d2601f5d861ee"
+    }
+  },
+  "poi/TablesWithDifferentHeaders.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 14,
+      "sha256": "9e3b5292a009b23366ca1cb9ebf74f1dcf03e4bca1577adcbdd2d18f8e565865"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/TestShiftRowSharedFormula.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 16,
+      "sha256": "2f58286d4566412eda785d23758b413b8f6beeea85c6bdd32ddac520855d0470"
+    },
+    "formulas": {
+      "count": 6,
+      "sha256": "4214ddb0074f35ddc7db42673fb8cd96baab1602651f086f45015a717dd51755"
+    }
+  },
+  "poi/TextFormatTests.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 122,
+      "sha256": "4df035031a07bf4c8d3db57cc119e95fb0cf15223884b826fb8de6f3160a127b"
+    },
+    "formulas": {
+      "count": 27,
+      "sha256": "8412b6284b72ad24ecc3b60c74152188ae5d792cef4b8200c2e11fea3b163ae6"
+    }
+  },
+  "poi/Themes.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 12,
+      "sha256": "b286092b4555550b4fb542609c984c970f9dde73a53c56081b4be000767de5f2"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/Themes2.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 43,
+      "sha256": "ff65193ff7a38313c726d0c0a2c3ea03a16f0d57bcc6ba8380f71443c2e8de6b"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/TwoSheetsNoneHidden.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "32b72c61e36450dc2dff8e1d4ffb791d0045e7b326ec889516085b4c853abe25"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/TwoSheetsOneHidden.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "32b72c61e36450dc2dff8e1d4ffb791d0045e7b326ec889516085b4c853abe25"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/VLookupFullColumn.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 623,
+      "sha256": "3d671666d18ad3ca6eb14635ec43296492b4644b7de4926c69d4cbd5040fed06"
+    },
+    "formulas": {
+      "count": 308,
+      "sha256": "14fdef6d326247818de037419bfb04948a280cccc08b874604bdb6fc7b54ddee"
+    }
+  },
+  "poi/ValueFunctionOfBlank.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 5,
+      "sha256": "fe519b8b149c84d450cf217e2a021cea4e6bd68935382d0db42c15c4e4002192"
+    },
+    "formulas": {
+      "count": 5,
+      "sha256": "2b47ec00be54d55abcd179495a2601f20d3407ff03edb9de365fd959b3d07941"
+    }
+  },
+  "poi/WidthsAndHeights.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 3,
+      "sha256": "a70eb0d3243c8b67839ab7604ee8c9110597ae970610a323462303921a8a957d"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/WithChart.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 12,
+      "sha256": "116ed35e7783fb1dec5c012073ad0eb97ddbc0efe0cd57464ae1230b52e96575"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/WithChartSheet.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 267,
+      "sha256": "a99ad53d55cbac7fc4766e4cd92281c4c50cdee1f289aa9b14da4a2f4f52fa1f"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/WithConditionalFormatting.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 17,
+      "sha256": "341b1dbc04f83c5f6ef950428a0159e8f5882fb085922b56b5da570b7d6f383f"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "a3699c4966aea963a7049226c852f9088f947c66bb9b3a12ca2645c1ab7efb5a"
+    }
+  },
+  "poi/WithDrawing.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/WithEmbeded.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 3,
+      "sha256": "bd06e50d3cce26f438711339cc6cf2773422397b503c3caffe885acd2a79d5aa"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/WithMoreVariousData.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 25,
+      "sha256": "542df03180b8fbb8b7e945a3585c38347be418508e7f310748a0f47dcd1fc87b"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/WithTable.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "783b47d7d4f17ae7eecf8d943d76c86e01e43f145ea76a92acfb0eb0de97b3a1"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/WithTextBox.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/WithTextBox2.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/WithThreeCharts.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 24,
+      "sha256": "d2ab09058d7b504b3a291abbd73f96ec49f77df34cae301e052dc76c1fb163d6"
+    },
+    "formulas": {
+      "count": 6,
+      "sha256": "dcc2ac9645fd51bc7c101e3c87612b86a2d2b24ca012788463872c5060d03e3e"
+    }
+  },
+  "poi/WithTwoCharts.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 24,
+      "sha256": "d2ab09058d7b504b3a291abbd73f96ec49f77df34cae301e052dc76c1fb163d6"
+    },
+    "formulas": {
+      "count": 6,
+      "sha256": "dcc2ac9645fd51bc7c101e3c87612b86a2d2b24ca012788463872c5060d03e3e"
+    }
+  },
+  "poi/WithVariousData.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 21,
+      "sha256": "443bd6d39968613c548f3c6da4f8e01cc4b5b7a770fbb3da463b40710191129e"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/XSSFSheet.copyRows.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 90,
+      "sha256": "ad636c6afc9356b3289ea653dbb381508cdf51ea692dd1ea8acb70b75da1c799"
+    },
+    "formulas": {
+      "count": 10,
+      "sha256": "9ef48b67b0bd42ab562b17e2a8ecadf23ad20fb3aec41b1feb8c7721eecc9a84"
+    }
+  },
+  "poi/absolute-anchor-over-empty-sheet.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/atp.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 14,
+      "sha256": "842bdd1abf8e4891184f5fa6c53fb28650fe4ffc6c3dbfd647056ea9366e5398"
+    },
+    "formulas": {
+      "count": 7,
+      "sha256": "0cf29fd0c7866399c8fc362c245d8e7f4243823524db468a0d6b51c8491f2b6a"
+    }
+  },
+  "poi/bug54803.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "2a569786770a476653719c512c6b13986dc8d8f3ee0823ce7ced67aa7f1c12e4"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/bug60848_sumproduct_unary_minus.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "87d99e574ceed257e5cd247474deccfc8c08e4c98da526fa5ebcc51d3c9ad277"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "76c1efed41b5e43820568c846d293d8e1cf4b2f5e0ec5cfcb98add2391edb743"
+    }
+  },
+  "poi/bug60858.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 38,
+      "sha256": "6fec16e3a4c161729c621cccc5ac7096718e536ff0399abaa0a43ec2f27bdee2"
+    },
+    "formulas": {
+      "count": 4,
+      "sha256": "1d9a30fe6e13ed526f0ddde81b304c2434f476b21a76ba46713a10a7cda37184"
+    }
+  },
+  "poi/bug62181.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 175095,
+      "sha256": "c0e6992c49f9349b49f1e9555ebf7b34a1a22bc4b4c96e056526d8c63b5c271d"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/bug63189.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "a639cd4ebbe4294590d4c15630d10a80542df4010387ad5ebe7d87ad4ff93f60"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/bug64512_embed.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/bug65306.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "09857b95b356191df2cce402838e98f0cf1273ff4e78d5db2b1398c8bdb7073b"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "cbb4b360c45c22e74a8ff7e2bbcfdbf8a3a83bbc2510b8f4fc0a3bba3c00ff76"
+    }
+  },
+  "poi/bug65464.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 59,
+      "sha256": "0f4946f779b2e55b1a5f647bfd310a1b730a938412ec228f3a1c26fac230a9b0"
+    },
+    "formulas": {
+      "count": 17,
+      "sha256": "4d8b07763b4ca73cdf653f8689d2f67b55c06ab26db9e673439f84a63493c398"
+    }
+  },
+  "poi/bug66215.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 25,
+      "sha256": "d8fafb54d253a1f96cb1feb7d910312cc28636157abd1b4564c627f05975ff94"
+    },
+    "formulas": {
+      "count": 10,
+      "sha256": "a952ad83e3eaa422df13a6b223aece6af986a0f49fd0327f3684e1e43159a074"
+    }
+  },
+  "poi/bug66675.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2704,
+      "sha256": "86e6e38e0e1573553f2d665848b6df3f9b1e22c20f44af1b53b5b93a5482b736"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/bug66827.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "15b0fccfbfd63c922b2d5517577984ffa36f2e988e4aafa69e54831ff0e162a6"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/bug67784.xlsx": {
+    "load": "repair",
+    "skipped": [],
+    "values": {
+      "count": 10,
+      "sha256": "a1d291143e4b154a536be9e5a529d2515139e30077c96c86f27450e1a38b861d"
+    },
+    "formulas": {
+      "count": 7,
+      "sha256": "56854db704550b7ff63d1e89dc6dc0ebde4f5f6ef77a786cbbb326113cf6259f"
+    }
+  },
+  "poi/bug69769.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "0573eeb1eb2c51e899585f443c554b9c1b271a60c29a7a97e2b1069fab29bae9"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/bug69812.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "fd59a08067063a33fc299c46948de3f99809ff5eebe7faaebd83993b6c7d1741"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/bug70146.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "db29b7dd4dad504b27096b0e423029c35cacc601bd045ac5ff077bb67efdb872"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/chartTitle_noTitle.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 8,
+      "sha256": "ab6dc93724d31b02f6463b746f9a93d9909dc1bd82ac6a037dbcfad1254b3f6d"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/chartTitle_withTitle.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 8,
+      "sha256": "ab6dc93724d31b02f6463b746f9a93d9909dc1bd82ac6a037dbcfad1254b3f6d"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/chartTitle_withTitleFormula.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "889e2bf19ef312dbd68fc0435e51403b33bbf9124dc5cdb860fe5b89a0d8ea82"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/chart_sheet.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 10,
+      "sha256": "1c8f4dfacd1d4cdd1840d5863b34624f8c27fa6ef4919f2cc209e1fdfaa52294"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/clone_sheet.xlsx": {
+    "load": "repair",
+    "skipped": [],
+    "values": {
+      "count": 222,
+      "sha256": "19a0e6ddb188df718f4648e24c086efd9a1a63e3bd5a7f12e3412c8a8e4c7208"
+    },
+    "formulas": {
+      "count": 69,
+      "sha256": "d9800910f58f0891633760c8c30f8d315b9493be969bc5869ae74eb1724cd7d7"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-POIFuzzer-5040805309710336.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-POIXSSFFuzzer-4828727001088000.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-POIXSSFFuzzer-5089447305609216.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-POIXSSFFuzzer-5185049589579776.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-POIXSSFFuzzer-5265527465181184.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-POIXSSFFuzzer-5937385319563264.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2111,
+      "sha256": "0bdb96adef464d4c9746d0f1bb53ade5586886033186ece70a65b57d94019662"
+    },
+    "formulas": {
+      "count": 21,
+      "sha256": "5b8010cd56a76c19e8bf6fdfd74b9b3565cc6e2818bad85d317d2601f5d861ee"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-POIXSSFFuzzer-6123461607817216.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-POIXSSFFuzzer-6419366255919104.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-POIXSSFFuzzer-6448258963341312.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-5025401116950528.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-5542865479270400.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-5636439151607808.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-6504225896792064.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/clusterfuzz-testcase-minimized-XLSX2CSVFuzzer-6594557414080512.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/commentTest.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "8df00abb08bd0b7d12938abb6a2c02ec4aaad03d21ddbddf14bdef06291abbdf"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/comments.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "8371d0c621acca86555f8be72fc82c477f0cc4845399c99d296242196504409c"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/conditional_formatting_cell_is.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 11,
+      "sha256": "d1c87c87802c8763163703721e0a32fc3f232cb12cbd1136e3194c503f43305d"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "19fa2d99e3dd08ba8b0b3bd6e686564a0bb22efcafa9adc8468de4ddf3d3c0ff"
+    }
+  },
+  "poi/conditional_formatting_multiple_ranges.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 30,
+      "sha256": "189140e30099d35e04ef0e943071653b933c049faba7f3f83bd6156adeae489f"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/conditional_formatting_with_formula_on_second_sheet.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "c89facc1fbc228f3bd4a5429ff0a91c0b9940f1501484f7055b494ebe0901e23"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/craftonhills.edu_programreview_report.aspx_goalpriorityreport_0011d159-1eeb-4b63-8833-867b0926e5f3.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 36,
+      "sha256": "82294d4b90001a8724276bbcc5a3effdf0f1530e466ddce6979c5846cc5f6b80"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/crash-274d6342e4842d61be0fb48eaadad6208ae767ae.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/crash-9bf3cd4bd6f50a8a9339d363c2c7af14b536865c.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/customIndexedColors.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "63389be9e42bb3d34351ac57a3fbdf80a0b4b6c4287ab68aa86197f8162e0685"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "a155348c1532e44b6e363073d2deb76d66dff857b75d252ebe616debbd3321b7"
+    }
+  },
+  "poi/dataValidationTableRange.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6579,
+      "sha256": "44d232f38f092c82e87d11093fe4f12fe3d904a210f457bdc12e12710bfa4f49"
+    },
+    "formulas": {
+      "count": 87,
+      "sha256": "96613ea18870d5c74cd8392d11e33d062ea79bd615bef14c93c44343b3a678ca"
+    }
+  },
+  "poi/decimal-format.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "327c8ddb15a6fe5f28275da29e347d19f64e4acbe53128ff9e8ca0e56d73393e"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/deep-data.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/duplicate-filename-case-insensitive.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/duplicate-filename.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/evaluate_formula_with_structured_table_references.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 7,
+      "sha256": "590c0fab3f8c7934f03d88d52226d28bacd9725fd5613ffa91afa7760a4497cf"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "954e8e21bf91ed4f2a1e9188a38a85b5008b1f75eb1b008d528ad5e340ae437b"
+    }
+  },
+  "poi/formula-eval.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "7a98968cda56b0cdd43b4e79f06567120d5a7f8e9b104ae81da4cf92a830d051"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "77b642437c8d91901cc039940a8ea7139b3f672a9a47ae754671d70693fabb9d"
+    }
+  },
+  "poi/github-321.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "efaf006054b03fc1c64c76d8d8513d07349313169fec95e1ce5bd810f3ddfaee"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/headerFooterTest.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "bff6fd4309a4dc4dc587f1d50874b6a040c3b6ca1453dba8764139e18401cc9f"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/invalid_cell_reference.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "9f97db6f340234ce2cc946cd1878345e9fffa40431f4273879769a6b9c544f66"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/link-external-workbook-a.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "17f681393bb7f4d2374300601b911a713796d4cdac19ebc19c3d016a0d20ce76"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/link-external-workbook-b.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "31faadc8534f272ebdd4fe93f8480ec8a32ce8a3cfea9b3690e4f0faf25521bb"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "36cf2cf390ec5ddbd0b41a646a02b4529e929c59f14fa4d174ae34399d4f09c7"
+    }
+  },
+  "poi/mv-calculator-final-2-20-2013.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 24765,
+      "sha256": "5dc4dbd8172b36e1d17980488d50c6f712b2b17856c3300039006f8f22e01a7a"
+    },
+    "formulas": {
+      "count": 3,
+      "sha256": "3b67c650e82bc5c8b2a51f830083d133e96f89b415cf48ee4b220a5a68808e1b"
+    }
+  },
+  "poi/noSharedStringTable.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "42e10f35ec0172900b1013788218cdef04cd4f8079b00c0abc38c3358f2548ba"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/no_drawing_patriarch.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 66935,
+      "sha256": "ab2be19dcf0f8c24ccf0b1eb06a0fe4c93b2d86ce7d92174a5a1b30398491a06"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/npe.xlsx": {
+    "load": "repair",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/picture-and-shape-same-size.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "9604bbfc326ce35a524e5cffd8e1d7bee55ccd035a750c094e49d86dffd4dc09"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/picture.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 20,
+      "sha256": "b6c32cfdc11dc91c91f1356ed331b815115a4bc738dabec56018ff480ea451d2"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/poc-shared-strings.xlsx": {
+    "load": "failed",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/poc-xmlbomb-empty.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/poc-xmlbomb.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/protected_passtika.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/ref-56737.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 13,
+      "sha256": "80a952cf85f8701c513e357ecb94741088633abfbd7dee4071d6f66f7d7ed903"
+    },
+    "formulas": {
+      "count": 7,
+      "sha256": "915aa08cc0ee6916ef89320d1b9050bd09a6471fd34c58ecb46c15a0b75a3916"
+    }
+  },
+  "poi/ref2-56737.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 17,
+      "sha256": "c502457992e1206951a4d41c12db8a3a43d72864f0734f1d5b1a6fcb7859527c"
+    },
+    "formulas": {
+      "count": 10,
+      "sha256": "d1c6725c7f2134dd146889750a252a0029561a6492493e75f05a58dc60a3a397"
+    }
+  },
+  "poi/reordered_sheets.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "1b46e15839aad2b8572571799f1dd9995200fc88cb5e60ef67e223861e9c0117"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/resize_compare.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/right-to-left.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 8,
+      "sha256": "00725f001232f348a7520c8be52d998f9b339cd97c8ae20216cbe4ad5430a836"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/sample-beta.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/sample.strict.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 29,
+      "sha256": "b32559396c98f055d849b81c469e02e2368a4ec233eb70b9f9575d3318eb4101"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "273a3368595657251681e442b18c8557efa0c41293c5d8149803256fb4d626f1"
+    }
+  },
+  "poi/sample.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 29,
+      "sha256": "b32559396c98f055d849b81c469e02e2368a4ec233eb70b9f9575d3318eb4101"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "273a3368595657251681e442b18c8557efa0c41293c5d8149803256fb4d626f1"
+    }
+  },
+  "poi/shared_formulas.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 81,
+      "sha256": "a224dc1b8fce1918b6da3ca4c2aab232f9c8253b608f88a3898100d9b4b1b03e"
+    },
+    "formulas": {
+      "count": 40,
+      "sha256": "698f92d3a1f299bb2981a5822955d294514a32ed7b4ec2bd96cd3a7962ea2fdd"
+    }
+  },
+  "poi/sharedhyperlink.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "396d45620fbeea1ad0de98548150db6661eb90757d6576c80846e18212668ddd"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/sheetProtection_allLocked.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/sheetProtection_not_protected.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "079392ed72b51e8373ca5923763b21248aeb9bc3526efe4fa37474b98fd76c14"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/simple-monthly-budget.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 49,
+      "sha256": "d55f995252227bd1e270c87b7105f11817c79296ad7a94949ea24d01b45bcdcc"
+    },
+    "formulas": {
+      "count": 5,
+      "sha256": "caacd71b0ad85d06a17e9c65efea3b888badb3009e6f144b00ef03c1d6cda0b6"
+    }
+  },
+  "poi/simple-table-named-range.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 10,
+      "sha256": "4967bc52047133b64a76dfef98ec34686c75d587cd4ca1b80343819a802bf22a"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "cf45d88a1223c03a35e4daac5ebee67ccdcc1302eb3c9cfebfe327df42ff6c26"
+    }
+  },
+  "poi/style-alternate-content.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 33,
+      "sha256": "5cd27d0196350f4090a7573d400728b852bf68afbc67819440a741e00a530529"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/styles.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 21,
+      "sha256": "62fa9afc3cea783eb4390b73466d395ca2dc2a522edcc0472d7893f884ea853a"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/table-sample.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 30,
+      "sha256": "2cf4986d7c730708e37525595a8bef2991236f6e9b3d49cb3641de24dacb062f"
+    },
+    "formulas": {
+      "count": 12,
+      "sha256": "0b0ec6020caacd222ed7ece629209439fec24d057c93f2f0c4037d20f0841ab9"
+    }
+  },
+  "poi/tableStyle.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 22,
+      "sha256": "ea7fedfbf74f09b7579f5c71658f5375592ae54f58de0ff6b75807c3377f7408"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "acfc4685af8c843885ff13befaaa8938595a4b481184e319c57a62ad6f2e6f01"
+    }
+  },
+  "poi/template.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/testNames.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 15,
+      "sha256": "68c7b13f177045669e08c882cfcf4870dd0f41018e61c2c2c5f00b7d79d65523"
+    },
+    "formulas": {
+      "count": 7,
+      "sha256": "efa46f43d220c70bddd62f08a2fc3c73eb05f074ef020ba7a43c27547504bb35"
+    }
+  },
+  "poi/testSharedFormulasRangeSetBlankBug.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 236,
+      "sha256": "3f06e6928f58d921d731a9281714c173d5f02a3be6a074cd52ae380129442a9a"
+    },
+    "formulas": {
+      "count": 83,
+      "sha256": "d0a4f877136920da2b36d61dbdba63a5e4d7be023c3e837e0a9a507a5fe7b088"
+    }
+  },
+  "poi/testSharedFormulasSetBlank.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 10,
+      "sha256": "5b67dc22864b61a560d8995bd6e5168563a930bc108beb5b88308f4787de764b"
+    },
+    "formulas": {
+      "count": 10,
+      "sha256": "3edec9a515f5cb938db2ed9317518eb93dcbb463714c871f3ab81b3ea445e71a"
+    }
+  },
+  "poi/test_conditional_formatting.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 11,
+      "sha256": "a633cd2cd961d9289af92088457f81f5b36f9d570788438f76ef15fae897a4c7"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "c52de57b9c0190350ac3c2dcedb9f2ff3e98e67a942f3884184418f33389bf3c"
+    }
+  },
+  "poi/tile-range-test.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 26,
+      "sha256": "4a5bbf9a02d8d2a214fc26c67d86e9029eb88e0d9b2467119f8d68803130dec4"
+    },
+    "formulas": {
+      "count": 8,
+      "sha256": "456d14a4953c66de431f3309b7efd0dddf789ebfc33eaae13418e6cd3402114d"
+    }
+  },
+  "poi/unicodeSheetName.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "14dc06a0b8cbddb7870293c03df158823a082dfdecf0ed2305de1f49a4d5ce51"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/workbookProtection-sheet_password-2013.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "938c05d964cfdb6652128fc8966cb68fb9df1e74e0ac76cd47c52672e8fd0b31"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/workbookProtection-workbook_password-2013.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "b7c3f2536cbc8453d8f161537219a762541e2e1e179b516327c4f012752fac6b"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/workbookProtection-workbook_password_user_range-2010.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "b7b1c5692f6d77776fa0e5e191ee699cb9e9270abc0a648f8aee427add66e0a0"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/workbookProtection_not_protected.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "079392ed72b51e8373ca5923763b21248aeb9bc3526efe4fa37474b98fd76c14"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/workbookProtection_workbook_revision_protected.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/workbookProtection_workbook_structure_protected.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "079392ed72b51e8373ca5923763b21248aeb9bc3526efe4fa37474b98fd76c14"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/workbookProtection_workbook_windows_protected.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "079392ed72b51e8373ca5923763b21248aeb9bc3526efe4fa37474b98fd76c14"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/workbookProtection_worksheet_protected.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "079392ed72b51e8373ca5923763b21248aeb9bc3526efe4fa37474b98fd76c14"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/xlmmacro.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/xlookup.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 97,
+      "sha256": "dcb0557797c9737db8e7fef19c2ba24e3e002d6d723e59d0783b0ee7b575754e"
+    },
+    "formulas": {
+      "count": 4,
+      "sha256": "79a183a3f37d6124898818024970ab9378974ad8cb70f7ca8c3c7ee09eb2de1e"
+    }
+  },
+  "poi/xlsx-corrupted.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/xlsx-jdbc.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "28a4546accbba576e2f21f8fdf1120462908871dd77d71447a112ba2e0a19c2d"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/xssf-enum.xltx.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "poi/xxe_in_schema.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "6e817d6ec44c06ed2f21eeee2b8f8ff28c3b3e0fccaaa8d0e4101d094c4e288c"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/EMSI_JobChange_UK.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 15770,
+      "sha256": "0d022245fed68b7165103257e6ba647529b4711ffe9230fbf95cc8430b6e46d3"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/absolute_shared_formula.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 15,
+      "sha256": "d503e9d8e1612c64d0375516542b75cde6597aba1464eeef0b731dfaeb822a0b"
+    },
+    "formulas": {
+      "count": 15,
+      "sha256": "34c9d95affc1f8d2f181d27a01e044e0cadda5b9667b7261147fca6dd7714ff5"
+    }
+  },
+  "calamine/any_sheets.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 7,
+      "sha256": "2d8ae54d99b5fb386a08362e0226cf3a9906132466e715ac46235e6b0d637568"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/backward_slash_part_name.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 30,
+      "sha256": "a6decf556bee67052b3d19e328dcc7fe229803c5bca13000629448964b75dfc4"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/bool_cell_values.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/borders.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/builtin_currency_formats.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "a33df72c3544cf969b6ad283f6a08b140691061af9e2721257825b397ca371e3"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/case_insensitive_part_name.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "35b5d99932d65f55e5b3b98348fc108f5dad54cd3529da2538565463838fdfa8"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/cell_cdata.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "df9ddb219ccc25059199cbaa17cb21523190acd615be92b745665954d488075c"
+    },
+    "formulas": {
+      "count": 3,
+      "sha256": "3edab37d1a504281a01f22f3a8a7d75628c71b11965686c78f661619f58660e8"
+    }
+  },
+  "calamine/chart_sheet_range.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 10,
+      "sha256": "ce579d2ba2c6289a5318ef1c6efe121f018dc05a87e5db4e3dc97d80522a6df3"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/column_row_ranges.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 30,
+      "sha256": "9b0ea4d8bcd6271f2b056b7d273aa39d85b6ce95575c92684a46e11f59a294c0"
+    },
+    "formulas": {
+      "count": 30,
+      "sha256": "0b50abb85ba1f35e501ac4f5da17c0ef78729b07a3534f8464f9ec5f79c41c4a"
+    }
+  },
+  "calamine/date.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "e06ec04c9eccab365a80106d8e3d8b4c00d0e00f2e93c0d8a7f77ad851fb4695"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/date_1904.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "7586a9f532b91874845f88652f0b4945a189ccfa52cf51e9fd6b2226fa8a38ec"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/date_1904_extlst.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "7586a9f532b91874845f88652f0b4945a189ccfa52cf51e9fd6b2226fa8a38ec"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/date_east_asian.xlsx": {
+    "load": "repair",
+    "skipped": [],
+    "values": {
+      "count": 84,
+      "sha256": "cdb908c7d5f5754407eed07f8d5a66526d7c0c2e60af79ec4305cccaf337604b"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/date_east_asian_explicit.xlsx": {
+    "load": "repair",
+    "skipped": [],
+    "values": {
+      "count": 12,
+      "sha256": "3cdfa3cba79970fa6c5e0b392a6f0c9bf8e83949079fba976b70a7cd84815747"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/date_iso.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "70a00e1baf7655f2822ee3d09de111b94ae2d0afa901feb582035836ab47d461"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/date_quoted_escape_chars.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "3e29fa221f5fb79e462bb4a4b1a1f4225d749a168af56df886237861deab13b4"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/date_quoted_format.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "b7938bdbe72abbf404b1e9e0e2ceed1ad96d3b31680cf0a58c2271bb64547528"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/empty_s_attribute.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/empty_shared_string.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "3633bdffd338ae8096c851855bd726c21d6d4f875033295a36965bdf6eb88f0f"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/empty_shared_string_value.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "cb604f716aa56834327382280c9281d4f37f7949cc6509c06dc45ea35b7e98c6"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/empty_sheet.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/encoded_entities.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "68f9f347ab7e38698da5cc568661458e7db7bce94e35c65064288ada78e217d7"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/errors.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 7,
+      "sha256": "7b629a6eed2b20b8d4899a7e0d95942926fc4668898531985e45167d115855c7"
+    },
+    "formulas": {
+      "count": 7,
+      "sha256": "361b2884e99354731b3a4631b8ebf89261e0a345f7f1e4a558af36a25ab2fd6b"
+    }
+  },
+  "calamine/formula.issue.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "4b117aa0b11e1fddccce0e7b7eb9ddddf097b3a1d9cbfd56cc421205b9972518"
+    },
+    "formulas": {
+      "count": 3,
+      "sha256": "b421d721644a25ee5c8ea78ad3be5a4359cc0d66f656f4831106fe335379ad0b"
+    }
+  },
+  "calamine/formula_range_without_column_component.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 42,
+      "sha256": "ed78f68b3272b393c6b81096e3c381d96a910d6fea2d1d123535e1c49373e369"
+    },
+    "formulas": {
+      "count": 22,
+      "sha256": "ba015e2ec9b05a3039bffafa9d618b456243af527a6b5bc0c7afe65fda567d1b"
+    }
+  },
+  "calamine/has_x000D_.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "dcecd0cc0d3db804c90f205b811cbcf67d064255c2224fc969f1310f6c34d936"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/has_x000D_inline.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "dcecd0cc0d3db804c90f205b811cbcf67d064255c2224fc969f1310f6c34d936"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/has_x000D_str.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "dcecd0cc0d3db804c90f205b811cbcf67d064255c2224fc969f1310f6c34d936"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "d9af309db44e97feff47061efc41cf2e487357aae26a971353684e18e1e48186"
+    }
+  },
+  "calamine/header-row.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 9,
+      "sha256": "baf2cec549ca79b2005702b9177f8e3b35c9fbef9ee1b999c3eff483cf17a99c"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/hyperlinks.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 10,
+      "sha256": "e57ca8d09c9e9d002407cc1a7d7750f44d1d775ed13974fbef89cd4d1a976db1"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/hyperlinks_escaped.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 10,
+      "sha256": "e57ca8d09c9e9d002407cc1a7d7750f44d1d775ed13974fbef89cd4d1a976db1"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/inlineStr_cdata.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "f18143a440bd9979b40cdd86c64659f57e36ab54c2e37c02f4b776ba369f3d34"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/inlineStr_with_value.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 14,
+      "sha256": "67bada084a89ba64988d50c72029850c64a90b3b1003a7aa7a6a03b836615f5a"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/invalid_relationship_errors.xlsx": {
+    "load": "repair",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/inventory-table.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 15,
+      "sha256": "4714abc4ee058a1d165683b07d0639fa593fc357a9c95755361c729450511379"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/issues.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 26,
+      "sha256": "048168329a40d4cc2c8c19be0591f3e5897e2f6ab7c69f7481d28b445998e714"
+    },
+    "formulas": {
+      "count": 5,
+      "sha256": "0ccdff5403d30e54e1e5b1d15631064c8956848008b6e6fa468f774cf5d4a146"
+    }
+  },
+  "calamine/macro_sheets.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 7,
+      "sha256": "b06d8a94ca60afc0d92c7413c5b68f88d85c7e0754c329903068c5546db756dd"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "c7a0eb97bd52d91e19e769f3ca84ffebd619f91920fd0b1031afbd2aa96842d8"
+    }
+  },
+  "calamine/merge_cells.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "aedb7debd0add85d6aeb1062aabcfccbcfaf46507c3208c920f6afbf6674b535"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/merged_range.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 31,
+      "sha256": "4e14436abdb6ed889518d5ff6c71c3050721b2150734fb7bb60e656146a0617f"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/minimal_package.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 5083,
+      "sha256": "15d6b3f1da775cdc0f5c967d1551a36d89dd48f188446b17b646cb26a7fc1741"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/missing_r_attributes.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 250,
+      "sha256": "92f23ad9c8e713c8410200011c1d4e756e12b3bbb81c924845791c627662c133"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/missing_r_attributes_fixed_by_excel.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 250,
+      "sha256": "92f23ad9c8e713c8410200011c1d4e756e12b3bbb81c924845791c627662c133"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/multi_axis_shared_formula.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 16,
+      "sha256": "1e78ad31f68a7a39da4fe563b10f32dc2033bb7447328b5c03873f9ca41b61be"
+    },
+    "formulas": {
+      "count": 16,
+      "sha256": "09b10a12ac448c2f862dd45b80462f7fc5ce08e30aadc840df73f3f231126a7b"
+    }
+  },
+  "calamine/new_error_values.xlsx": {
+    "load": "repair",
+    "skipped": [],
+    "values": {
+      "count": 27,
+      "sha256": "ed248c8fc9c52adc1fe5d4b9fda62eb271b740aa25bc9516a149dabdfc97d954"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "cc5372c4f5c3d9226068cd9b4bba4fe70933cbade78b8fe6a7971643a637469c"
+    }
+  },
+  "calamine/no-header.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "86dfb335308cf072043053b59a60935d3f10ce7d1be4c4a381243ccbf91edd04"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/non_ascii_shared_formula.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 19,
+      "sha256": "fab6e42fa232d60d3a3a3801f310a93df4b4ac2309ae4abc75e02906109bc5da"
+    },
+    "formulas": {
+      "count": 19,
+      "sha256": "6f184c79745b17065b96164717c16d28103f0085f5f66afbc72a9c51611d17f9"
+    }
+  },
+  "calamine/non_monotonic_si.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 18,
+      "sha256": "6cb160077fdda9c51dff9ad1d650b58efc7ded6f0e368449fc6296409f6839a2"
+    },
+    "formulas": {
+      "count": 15,
+      "sha256": "10d52104906bfc83d7583bbe25767c12607cb74484623a8583676cbf11ddd158"
+    }
+  },
+  "calamine/non_utf8_zip_entry_name.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/nonstandard-xml-ns-prefix.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "02e485517e3ffce3708937815f174585a0202de67b1b90c3c7521d3b537f6953"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/oversized_sparse_range.xlsx": {
+    "load": "normal",
+    "skipped": [0],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/password_protected.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/picture.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/picture_richdata.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "db36bb61e432d8c3f14b473fa51dd1f0a0fb89ce2d212a2fc56acd11533421e9"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/pictures_in_cell_and_over_cell.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "77545d344c82fb54be88968d9d291a79b6bc37d80a3c9089c3d85f0009f5c1bb"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/pivot_cache_definition_xml_error.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/pivot_table_part_paths.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/pivots.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 278,
+      "sha256": "7f6d0a047918feaa4308bac1d9dc1ec5be90785d0c33ab146b827092a46e1801"
+    },
+    "formulas": {
+      "count": 22,
+      "sha256": "b2f7ccff7680d95e3b9a9d9cbc7fc8b09c4d2259819f18a0ca76a7699ebe31b4"
+    }
+  },
+  "calamine/problematic_formats.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "78989a52715ee63f8b920c5a4630cbfa4d14cc79e244db29f44006a007f750e2"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/readings.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 16,
+      "sha256": "ca5ada7a5f21838a93baf55104dc14253065f9414ffca62d9075348b53238879"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/relative_references.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 56,
+      "sha256": "8273ecf097b2394c160badf7c48f56a35dbbf943f53e218cb1c25d46f7b7e07f"
+    },
+    "formulas": {
+      "count": 18,
+      "sha256": "7eac6da285e7b81d9c1f81bf73560dcda9fff39ee9877a33e2087db21ebd5bc8"
+    }
+  },
+  "calamine/renamed_workbook_part.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "46bbdacbc4aa0a57ec54c203b0eb38c2d50666496cdeaf88950c9ef35bd5d41f"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/rich_text_shared_strings.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "126ac00708faf5b44c7d91aa2db92515a64decada69026e91cadf4f95775a9b1"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/richtext-after-plain.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 8,
+      "sha256": "6df8105978ba1e4fea851c6436416209f34da993353b7515412aabcd8e5402b0"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/richtext-namespaced.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "a17998e12434e9eec7e49f15653e972d84a8fcac52e808da09debafa00ffb385"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/rph.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/shared_formula_bench.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 200,
+      "sha256": "f0c43c5f573cd367f81cb70d383eefdc49bdd9b3140ce0e468a3fad67d7caa4d"
+    },
+    "formulas": {
+      "count": 100,
+      "sha256": "afd9415db345289cb22e6971a82252d70176649b369467df85e64e00e31285c6"
+    }
+  },
+  "calamine/shared_formula_dragged.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 7,
+      "sha256": "8918f7ece27455c1b7d10aece8565a15f290d3ef431b4b7c80f7c62bffc83020"
+    },
+    "formulas": {
+      "count": 6,
+      "sha256": "9249816f2d8719ad1bdfd23ce3561b00d21b3db1499edf4e75cf3c76b5a68076"
+    }
+  },
+  "calamine/shared_formula_function_names.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 20,
+      "sha256": "9762b16e5361b01ac353c9b2d31ea14a1976468150f2722267047cbd46868642"
+    },
+    "formulas": {
+      "count": 10,
+      "sha256": "a4e51ec715490f385bc92484ebbc610fa847bc5ca1bda40e3915f6e870af48e8"
+    }
+  },
+  "calamine/shared_formula_large_index.xlsx": {
+    "load": "repair",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "85d501bce41a804468f64c840cd4d685b2270bf815bc6fd5386e16c7a25ded14"
+    },
+    "formulas": {
+      "count": 2,
+      "sha256": "a85340131275d67f5b563a511c18591027369bc6141ebfbb89385be359155a89"
+    }
+  },
+  "calamine/shared_formula_reversed.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 20,
+      "sha256": "8b0bedbd158b8f2ce3d82a52fe8e976c8260755f93739d9d555cba8bbd03c930"
+    },
+    "formulas": {
+      "count": 10,
+      "sha256": "c11de2144cc8f97056723c7c15ea2b30efdf830ad398ae52ba53f27588dfcd97"
+    }
+  },
+  "calamine/shared_formula_simple.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "8f5fc7a5cd8d6e6493d3f1b1b726c4de78ec2a26ce7943bfaa210ede238d4166"
+    },
+    "formulas": {
+      "count": 3,
+      "sha256": "c2a565e550e18464fcab96a15489bc9df24d3072628bc10410f6601ebdaa5883"
+    }
+  },
+  "calamine/shared_formulas.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1603,
+      "sha256": "304d1028100d1f3fc0443e9fbe66e44c2b62c0beaf9b1105e2bdf32a71458d50"
+    },
+    "formulas": {
+      "count": 1602,
+      "sha256": "7a80659e3f2fa4260ab7f892861662f2062f68ef7e036fb2684511a58ec491fd"
+    }
+  },
+  "calamine/sheet_names_order.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/simple_range.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "7f7dc5c7282ef096c6b3b3d3147adbad164c3d379d2816b53cfbbc31aff574b2"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/single_row_sheet.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 2,
+      "sha256": "163276021c4a58b0b4dc293cba33ea4af8538a1d5775fab3a06ef7c5eac0921d"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/strict_iso_paths.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1368,
+      "sha256": "0a369dc20145baf0a2230d36ffd603b4bffc163a77c74c63cb6980a9952af54d"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/string-ref.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "207a5b0087f17a0422438f188065591e14bbec7a18b521a7bc28aa9591cc0cd5"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "1847e1773eaaacf847d12df78470497d5384faaee11668a5e6c56f05c75e0a5a"
+    }
+  },
+  "calamine/string_bom.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 12,
+      "sha256": "60c6e0cc63e18b6450648a865349f748ed4e39675ffbd631b10dbcb12d3768a0"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "a5bf3f3c25697168fb38f928523c9d92fc3655814226a6bd5b6aa186746368ba"
+    }
+  },
+  "calamine/styles.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 14,
+      "sha256": "9467c2be9faabbcbc5ba92a7bb877a7fef4fa817f2513f6d05b924ebe7164948"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/table-multiple.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 45,
+      "sha256": "79f845f9c40e587122a7e2afd3ec4661a66edc598504a74ecd918ba9b71d0359"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/table_cell_limit.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/table_header_totals_rows.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/table_part_paths.xlsx": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/table_with_absolute_paths.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 10,
+      "sha256": "c109843487e9f6f8f50159503586698af821b7773080181b40d92972d29a8446"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/table_with_insertrow_attribute.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 130,
+      "sha256": "04071311ca29decbe124a57f3e813e5296ce36876ee13b6dc36cfff05085f316"
+    },
+    "formulas": {
+      "count": 62,
+      "sha256": "9205595b8b170b1f5191315cdb06ec15b30ca7a4b5eb6cb11946e64105c61e5f"
+    }
+  },
+  "calamine/temperature-fallible.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 13,
+      "sha256": "76d66bfd1d61befdeffe363878d23cbe30752ae3d3fd017641fe544fe5102c69"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/temperature-in-middle.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "c6072919ec53f1460c40aa1e0849f33e4a8e61ecdc2dca46fbe9bc0c3f74a760"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/temperature-table.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 12,
+      "sha256": "dd777e3527a64cb93793954255124ba74eb40178887f526387328187122b549f"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/temperature.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "524175cfa241941f60dee06130da9d9128a323a646dc35790e9f83a3c46f4121"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/unrecognized_error_value.xlsx": {
+    "load": "repair",
+    "skipped": [],
+    "values": {
+      "count": 4,
+      "sha256": "2f96837450d461bda7ee5403f93846d91599ee104d38adc2ad1a262817b8572a"
+    },
+    "formulas": {
+      "count": 1,
+      "sha256": "210a1d84fc016a957c021752a6659483587ad2c0a00ea92a3f8160abd9834867"
+    }
+  },
+  "calamine/vba.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/vba_shift_jis.xlsm": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/whitespace_trim.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 13,
+      "sha256": "b4a67aa4b21fecd46c65ee33ac343902bd779dbaf037c30371a9ab1a8121b991"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/workbook_custom_properties.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "1afe9bec165b47fc01686356dea0f7960448a23e4e094eacef27e0a83d908dd8"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/workbook_properties.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "1afe9bec165b47fc01686356dea0f7960448a23e4e094eacef27e0a83d908dd8"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/workbook_properties_missing.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 1,
+      "sha256": "1afe9bec165b47fc01686356dea0f7960448a23e4e094eacef27e0a83d908dd8"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/worksheet_range_does_not_overflow.xlsx": {
+    "load": "normal",
+    "skipped": [0],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/xlsx_v_whitespace.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "264394a609ed5eaf7e7970e5feaa4bada377e66025b471cdc4865b1fc14da577"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/zip_local_header_mismatch.xlsx": {
+    "load": "repair",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "524175cfa241941f60dee06130da9d9128a323a646dc35790e9f83a3c46f4121"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/zip_local_header_mismatch_vba.xlsm": {
+    "load": "refused",
+    "skipped": [],
+    "values": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "calamine/zip_time_mismatch.xlsx": {
+    "load": "normal",
+    "skipped": [],
+    "values": {
+      "count": 6,
+      "sha256": "524175cfa241941f60dee06130da9d9128a323a646dc35790e9f83a3c46f4121"
+    },
+    "formulas": {
+      "count": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  }
+}

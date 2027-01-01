@@ -1,0 +1,286 @@
+/// New words in the texts that are there.
+namespace pptx_blood
+
+/// Puts new words into a shape, with a paragraph for each line. Each one keeps how the paragraph in its place looks, with the letters
+/// that it begins with, and one beyond the old ones looks like the last of them.
+///
+/// ```blood
+/// /// Gives each slide its number in front of its title.
+/// fn number_titles(mut deck: pptx_blood.Deck) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     let slides = deck.slides()
+///     for i in 0..slides.len() {
+///         for shape in deck.read(slides[i])?.shapes {
+///             if shape.kind == .Some(.Title) && shape.holds is .Text(text) { deck.set_text(shape.id, "${i + 1}. ${text.words()}")? }
+///         }
+///     }
+/// }
+/// ```
+pub fn Deck.set_text(mut d: Deck, shape: ShapeId, text: str) fails { FileRefusal, ChangeRefusal } {
+    let b = new_budget(d.limits)
+    let w = start_work(mut d, b, shape.slide)?
+    let (e, body) = text_body(d, b, mut w, shape)?
+    check_text(text, .Some(w.number), w.shape)?
+    put_lines(d, b, mut w, e, body, text)
+    keep(mut d, finish_work(d, b, w)?)?
+}
+
+/// A shape for text, and `<p:txBody>` in it, which an empty one can lack.
+priv fn text_body(d: Deck, b: Budget, mut w: Work, shape: ShapeId) -> (opc.Element, Option<opc.Element>) fails { FileRefusal, ChangeRefusal } {
+    let e = find_shape(d, b, mut w, shape)?
+    if !w.t.is(e, d.known.p, "sp") { fail refuse(d, b, w, .NotText, "holds no text of its own. Its kind in the file is <${opc.short(as_text(w.t.name(e)))}>.")? }
+    (e, w.t.child(e, d.known.p, "txBody"))
+}
+
+/// Puts lines in place of the paragraphs of a shape or a cell.
+priv fn put_lines(d: Deck, b: Budget, mut w: Work, holder: opc.Element, body: Option<opc.Element>, text: str) {
+    let old = if body is .Some(body) { paragraphs_in(w.t, d.known, body) } else { [] }
+    let x = begin_text(b, mut w, holder, body, Frame {})
+    let look: Option<Model> = .None
+    let pen = w.t.pen(body ?? holder)
+    let lines = lines_of(text)
+    for i in 0..lines.len() {
+        if i < old.len() { look = .Some(model_of(mut w.t, d.known, old[i])) }
+        if look is .Some(look) { put_line(b, mut x, w.t, look, lines[i]); continue }
+        // A text that has no paragraph yet.
+        x.put(b, "<${pen.a}p${pen.names}>")
+        if lines[i].len() > 0 { x.put(b, "<${pen.a}r><${pen.a}t>"); x.words(b, lines[i]); x.put(b, "</${pen.a}t></${pen.a}r>") }
+        x.put(b, "</${pen.a}p>")
+    }
+    end_text(b, mut w, holder, body, x, Frame {})
+}
+
+/// The lines of a text, whichever way they end.
+priv fn lines_of(text: str) -> Vec<str> { (if text.contains("\r") { text.replace("\r\n", "\n").replace("\r", "\n") } else { text.clone() }).split("\n") }
+
+priv fn paragraphs_in(t: PartXml, k: Known, body: opc.Element) -> Vec<opc.Element> {
+    let out: Vec<opc.Element> = []
+    let children = t.children(body)
+    while children.next() is .Some(e) { if t.is(e, k.a, "p") { out.push(e) } }
+    out
+}
+
+/// What a new line takes from an old paragraph: the look of the paragraph, the run whose tags it repeats, the look of its letters, and the
+/// end. `memory` is the end with the look of the letters. `pen` is for new XML in the paragraph, and `inner` in the run.
+priv struct Model { p: opc.Element, look: Option<Excerpt>, run: Option<opc.Element>, letters: Option<Excerpt>, memory: Option<Excerpt>, end: Option<Excerpt>, pen: Pen, inner: Pen }
+
+priv fn model_of(mut t: PartXml, k: Known, p: opc.Element) -> Model {
+    let pen = t.pen(p)
+    let out = Model { p, look: excerpt_of(t, t.child(p, k.a, "pPr"), "", .Some(p), []), run: .None, letters: .None, memory: .None, end: .None, pen: pen.clone(), inner: pen.clone() }
+    let end = t.child(p, k.a, "endParaRPr")
+    out.end = excerpt_of(t, end, "", .Some(p), [])
+    out.letters = excerpt_of(t, end, "rPr", .Some(p), pen.new)
+    let children = t.children(p)
+    while children.next() is .Some(e) {
+        let is_run = t.is(e, k.a, "r")
+        if !is_run && !t.is(e, k.a, "fld") { continue }
+        let letters = t.child(e, k.a, "rPr")
+        out.memory = excerpt_of(t, letters, "endParaRPr", .Some(p), [])
+        if is_run { out.run = .Some(e); out.inner = t.pen(e) }
+        out.letters = if is_run { excerpt_of(t, letters, "", .Some(e), []) } else { excerpt_of(t, letters, "", .Some(p), pen.new) }
+        break
+    }
+    out
+}
+
+priv fn excerpt_of(t: PartXml, e: Option<opc.Element>, name: str, at: Option<opc.Element>, new: Vec<(str, str)>) -> Option<Excerpt> { .Some(t.excerpt(e?, name, at, new)) }
+
+priv fn put_line(b: Budget, mut x: Draft, t: PartXml, m: Model, line: str) {
+    x.open_as(t, m.p)
+    if m.look is .Some(look) { x.paste(t, look) }
+    if line.len() > 0 {
+        if m.run is .Some(run) { x.open_as(t, run) } else { x.put(b, "<${m.pen.a}r${m.pen.names}>") }
+        if m.letters is .Some(look) { x.paste(t, look) }
+        x.put(b, "<${m.inner.a}t${if m.run.is_some() { m.inner.names } else { "" }}>")
+        x.words(b, line)
+        x.put(b, "</${m.inner.a}t>")
+        if m.run is .Some(run) { x.close_as(t, run) } else { x.put(b, "</${m.pen.a}r>") }
+    }
+    // An empty line remembers how the letters looked, for the next change.
+    if line.len() == 0 && m.memory is .Some(memory) { x.paste(t, memory) } else if m.end is .Some(end) { x.paste(t, end) }
+    x.close_as(t, m.p)
+}
+
+/// Begins the paragraphs that come in place of those in a shape, a cell or the notes. A `holder` without a body gets one around them.
+priv fn begin_text(b: Budget, mut w: Work, holder: opc.Element, body: Option<opc.Element>, frame: Frame) -> Draft {
+    let x = new_draft()
+    if body.is_none() {
+        let pen = w.t.pen(holder)
+        x.put(b, "<${body_name(w, holder, pen)}${pen.names}>${frame_xml(pen, frame)}<${pen.a}lstStyle/>")
+    }
+    x
+}
+
+/// A cell has another name for its body than a shape.
+priv fn body_name(w: Work, holder: opc.Element, pen: Pen) -> str { "${if w.t.is(holder, w.t.known.a, "tc") { pen.a } else { pen.p }}txBody" }
+
+/// Puts them there.
+priv fn end_text(b: Budget, mut w: Work, holder: opc.Element, body: Option<opc.Element>, move x: Draft, frame: Frame) {
+    let k = w.t.known
+    let old = if body is .Some(body) { paragraphs_in(w.t, k, body) } else { [] }
+    // Nothing that only the old words led to stays behind, such as the address of a link.
+    for p in old { for id in w.t.values_in(p, k.r) { w.loose.push(id.clone()) } }
+    let (from, to): (u64, u64) = if old.is_empty() { (0, 0) } else { (w.t.place(old[0]).0, w.t.place(old[old.len() - 1]).1) }
+    let _ = drop_old_form(k, mut w, holder, from, to, .Some(x))
+    let .Some(body) = body else {
+        let pen = w.t.pen(holder)
+        x.put(b, "</${body_name(w, holder, pen)}>")
+        // It stands before the extensions of a shape, and before the look of a cell.
+        for (space, name) in [(k.p, "extLst"), (k.a, "tcPr"), (k.a, "extLst")] { if w.t.child(holder, space, name) is .Some(next) { w.cuts.put_before(w.t, next, x); return } }
+        w.cuts.append(w.t, holder, x)
+        return
+    }
+    put_frame(b, mut w, body, frame)
+    if old.is_empty() { w.cuts.append(w.t, body, x) } else { w.cuts.replace(w.t, from, to, x) }
+}
+
+/// Puts new words into a cell of a table, as `Deck.set_text` does into a shape. The first row and the first column are 0.
+///
+/// ```blood
+/// fn set_total(mut deck: pptx_blood.Deck, table: pptx_blood.ShapeId, last_row: u32) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     deck.set_cell(table, last_row, 1, "1,250")?
+/// }
+/// ```
+pub fn Deck.set_cell(mut d: Deck, table: ShapeId, row: u32, column: u32, text: str) fails { FileRefusal, ChangeRefusal } {
+    let k = d.known
+    let b = new_budget(d.limits)
+    let w = start_work(mut d, b, table.slide)?
+    let e = find_shape(d, b, mut w, table)?
+    let .Some(found) = w.t.follow(e, k.a, ["graphic", "graphicData", "tbl"]) else { fail refuse(d, b, w, .NotATable, "isn't a table.")? }
+    check_text(text, .Some(w.number), w.shape)?
+    let .Some(line) = nth(w.t, found, k.a, "tr", row) else { fail refuse(d, b, w, .WrongPlace, "has no row $row. The first one is 0.")? }
+    let .Some(cell) = nth(w.t, line, k.a, "tc", column) else { fail refuse(d, b, w, .WrongPlace, "has no column $column in row $row. The first one is 0.")? }
+    if says_yes(plain(w.t, cell, "hMerge") ?? "") || says_yes(plain(w.t, cell, "vMerge") ?? "") {
+        fail refuse(d, b, w, .InsideMerge, "shows no text of its own in row $row, column $column, because the cell is merged with the one to its left or above it. Change that one.")?
+    }
+    let body = w.t.child(cell, k.a, "txBody")
+    put_lines(d, b, mut w, cell, body, text)
+    keep(mut d, finish_work(d, b, w)?)?
+}
+
+priv fn nth(t: PartXml, e: opc.Element, space: opc.Space, name: str, n: u32) -> Option<opc.Element> {
+    let left = n
+    let children = t.children(e)
+    while children.next() is .Some(x) { if t.is(x, space, name) { if left == 0 { return .Some(x) }; left -= 1 } }
+    .None
+}
+
+// ---- Fill
+
+/// Replaces a word such as `{{name}}` everywhere in the texts, tables and notes of one slide, or of all with `.None`, and gives how often
+/// it was there, so that a caller notices a template without it. PowerPoint often splits a word over several pieces, and it is found in
+/// spite of that. The new text looks like the first letter of the word, and each further line follows a line break. SmartArt and charts
+/// aren't searched. For one slide it is refused when the word stands in notes that another slide shows too.
+///
+/// ```blood
+/// /// Whether the template had both words.
+/// fn fill_in(mut deck: pptx_blood.Deck, customer: str, date: str) -> bool fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     deck.fill(.None, "{{customer}}", customer)? > 0 && deck.fill(.None, "{{date}}", date)? > 0
+/// }
+/// ```
+pub fn Deck.fill(mut d: Deck, slide: Option<SlideId>, word: str, text: str) -> u64 fails { FileRefusal, ChangeRefusal } {
+    if word.len() == 0 { fail refuse_change(.BadText, .None, "", "The word to replace is empty.") }
+    check_text(word, .None, "")?
+    check_text(text, .None, "")?
+    let (first, slides): (u64, Vec<SlideId>) = if slide is .Some(one) { (position_to_change(d, one)?, [one]) } else { (0, d.slides()) }
+    read_ways(mut d)?
+    let new = lines_of(text)
+    let b = new_budget(d.limits)
+    let count: u64 = 0
+    let done = Waiting { all: [], plain: 0 }
+    // Slides that the presentation lists twice, and notes that several share.
+    let seen: Set<u32> = Set.new<u32>()
+    for i in 0..slides.len() {
+        if !seen.insert(slides[i].part) { continue }
+        let w = start_work_at(d, b, slides[i], first + i)?
+        let notes = part_for(d, relations_of(d, name_of(d, slides[i].part))?, "notesSlide")
+        count += fill_part(b, mut w, word, new)
+        settle(d, b)?
+        if !w.cuts.is_empty() { wait(mut d, mut done, finish_work(d, b, w)?)? }
+        let .Some(notes) = notes else { continue }
+        if !seen.insert(notes) { continue }
+        let w = work_on(d, b, SlideId { key: slides[i].key, part: notes }, 0)?
+        count += fill_part(b, mut w, word, new)
+        settle(d, b)?
+        if w.cuts.is_empty() { continue }
+        if slide.is_some() { check_own_notes(d, notes, first.to_u32() + 1)? }
+        wait(mut d, mut done, finish_work(d, b, w)?)?
+    }
+    keep_all(mut d, done)?
+    count
+}
+
+/// Replaces the word in each paragraph of a part. A form that PowerPoint doesn't show is changed too, but not counted.
+priv fn fill_part(b: Budget, mut w: Work, word: str, new: Vec<str>) -> u64 {
+    let k = w.t.known
+    let count: u64 = 0
+    let paragraphs: Vec<opc.Element> = []
+    let all = w.t.inside(w.t.root())
+    while all.next() is .Some(e) { if w.t.is(e, k.a, "p") { paragraphs.push(e) } }
+    for p in paragraphs {
+        let n = fill_paragraph(k, b, mut w, p, word, new)
+        if n > 0 && drop_old_form(k, mut w, p, 0, 0, .None) { count += n }
+    }
+    count
+}
+
+/// The words of one run, `from..to` in the text of its paragraph.
+@derive(Copy)
+priv struct RunWords { run: opc.Element, words: opc.Element, from: u64, to: u64 }
+
+priv fn fill_paragraph(k: Known, b: Budget, mut w: Work, p: opc.Element, word: str, new: Vec<str>) -> u64 {
+    let runs: Vec<RunWords> = []
+    let text = ""
+    let children = w.t.children(p)
+    while children.next() is .Some(e) {
+        if w.t.is(e, k.a, "r") && w.t.child(e, k.a, "t") is .Some(words) {
+            let from = text.len()
+            text.push(w.t.text(words))
+            runs.push(RunWords { run: e, words, from, to: text.len() })
+        } else { text.push("\u{1}") } // No word goes over a break or a field, and this character is in no word.
+    }
+    let found: Vec<u64> = []
+    let at: u64 = 0
+    while b.walk(1) {
+        let next = std.bytes.find(text, at, text.len(), word)
+        if next == text.len() { break }
+        found.push(next)
+        at = next + word.len()
+    }
+    if found.is_empty() { return 0 }
+    let first: u64 = 0
+    for r in runs {
+        while first < found.len() && found[first] + word.len() <= r.from { first += 1 }
+        if first == found.len() || found[first] >= r.to { continue }
+        let x = new_draft()
+        // Each further line repeats the look of the letters, once for the line break and once for the words.
+        let pen = w.t.pen(p)
+        let look: Option<opc.Element> = if new.len() > 1 { w.t.child(r.run, k.a, "rPr") } else { .None }
+        let (at_break, in_run) = (excerpt_of(w.t, look, "", .Some(p), pen.new), excerpt_of(w.t, look, "", .Some(r.run), []))
+        let kept = r.from
+        for i in first..found.len() {
+            let from = found[i]
+            if from >= r.to { break }
+            if from >= r.from {
+                x.words(b, text[kept..from])
+                for n in 0..new.len() {
+                    if n > 0 {
+                        x.close_as(w.t, r.words)
+                        x.close_as(w.t, r.run)
+                        x.put(b, "<${pen.a}br${pen.names}>")
+                        if at_break is .Some(look) { x.paste(w.t, look) }
+                        x.put(b, "</${pen.a}br>")
+                        x.open_as(w.t, r.run)
+                        if in_run is .Some(look) { x.paste(w.t, look) }
+                        x.open_as(w.t, r.words)
+                    }
+                    x.words(b, new[n])
+                }
+            }
+            kept = std.num.min(from + word.len(), r.to)
+        }
+        x.words(b, text[kept..r.to])
+        let (from, to) = w.t.place_inside(r.words)
+        w.cuts.replace(w.t, from, to, x)
+    }
+    found.len()
+}

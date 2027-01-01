@@ -1,0 +1,396 @@
+/// Changes a workbook and leaves everything else in its file as it was.
+namespace xlsx_blood
+
+/// Changes to one workbook. They are checked and written by `Edit.finish`, which makes all of them or none.
+///
+/// ```blood
+/// /// Fills in a template that somebody made in Excel.
+/// fn fill(move template: Vec<u8>, amount: f64) -> Vec<u8> fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+///     let edit = xlsx_blood.Edit.of(xlsx_blood.Book.open(move template, xlsx_blood.Limits {})?)?
+///     let budget = edit.book().sheet("Budget")?
+///     if xlsx_blood.Place.parse("C5") is .Some(place) && xlsx_blood.Finite.of(amount) is .Some(n) { edit.put(budget, place, .Number(n))? }
+///     edit.append("Orders", [.Some(.Text("A-17")), .Some(.Number(xlsx_blood.Finite.whole(3)))])?
+///     edit.finish(xlsx_blood.EditOptions {})?.file
+/// }
+/// ```
+pub struct Edit {
+    priv book: Book
+    /// What the changes have left of the limits.
+    priv left: Budget
+    /// The sheets that the file has. New ones come after them in `book.sheets`.
+    priv old_sheets: u64
+    /// The names of the sheets, once somebody adds one.
+    priv taken: Option<Taken>
+    priv words: Vocabulary
+    /// The changes of each sheet, and where the one of a cell is.
+    priv wants: Vec<Vec<Want>>
+    priv places: Map<u64, u64>
+    /// The tables that get rows, and where each of them is.
+    priv grown: Vec<Growth>
+    priv growths: Map<u64, u64>
+}
+
+/// A table that gets rows. `is_blank` when its one row is only there to be filled in, and `rows` counts the new ones.
+/// `next` is the row in which another table starts below it, and that table. What a new row asks is found out once, because a table has up to 16,384
+/// columns: `broken` are those with a formula that Excel can't read, `takes` is the memory of a row that nobody gives a value, and `refusal` says why
+/// the part of the table can't be read.
+priv struct Growth { table: u64, old: Area, first_row: u32, is_blank: bool, is_filled: bool, rows: u32, next: Option<(u32, u32)>, calculated: Vec<Option<Calculated>>, broken: Vec<u64>, takes: u64, refusal: Option<FileRefusal> }
+
+/// The formula that a column of a table gives its cells, as the file has it, and how many bytes it has at most in another row. `wrong` says why
+/// Excel can't read it, and is empty for one that it can read.
+priv struct Calculated { text: str, most: u64, is_array: bool, wrong: str }
+
+/// Whether Excel calculates every formula again when it opens the file. There is no third way, because a file can't ask for only
+/// some of them.
+@derive(Copy, Eq, Show)
+pub enum Recalculate {
+    /// Excel does. Until then the file has the old results, which programs show that don't calculate.
+    OnOpen
+    /// The file stays as it is, for a workbook whose formulas don't depend on the change.
+    Leave
+}
+
+/// How `Edit.finish` goes about it. A later version can have more fields, so end one that you write out with
+/// `..xlsx_blood.EditOptions {}`.
+@derive(Copy, Eq, Show)
+pub struct EditOptions {
+    pub recalculate: Recalculate = .OnOpen
+    /// Changes locked cells in a protected sheet too, and adds sheets to a protected workbook. The protection stays.
+    pub even_if_protected: bool = false
+}
+
+/// The new file, and which of its parts differ from the old one, such as `xl/worksheets/sheet1.xml`. Every other part has the
+/// same bytes as before.
+pub struct Edited { pub file: Vec<u8>, pub changed_parts: Vec<str> }
+
+/// Starts with a workbook that is open, and takes it over. It is refused for a workbook with a digital signature, because any
+/// change breaks that.
+///
+/// ```blood
+/// fn is_signed(move book: xlsx_blood.Book) -> bool fails { xlsx_blood.FileRefusal } {
+///     try { let _ = xlsx_blood.Edit.of(move book)?; false } catch { xlsx_blood.ChangeRefusal { .. } => true, xlsx_blood.FileRefusal { code, part, at, message } => fail xlsx_blood.FileRefusal { code, part, at, message } }
+/// }
+/// ```
+pub fn Edit.of(move book: Book) -> Edit fails { FileRefusal, ChangeRefusal } {
+    try { start_edit(move book)? } catch { FileRefusal { code, part, at, message } => fail FileRefusal { code, part, at, message }, ChangeRefusal { code, sheet, place, message } => fail ChangeRefusal { code, sheet, place, message }, refused => fail from_base(refused) }
+}
+
+priv const SIGNATURE: str = "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin"
+
+priv fn start_edit(move book: Book) -> Edit fails { opc.Refused, FileRefusal, ChangeRefusal } {
+    for r in book.package.relations(opc.PartName.root())?.all() { if r.is(SIGNATURE) { fail refuse_change(.Signed, "", .None, "This workbook has a digital signature, and any change breaks it. Ask whoever signed it for a copy without one.") } }
+    let left = book.left
+    let words = vocabulary_of(mut left, book)?
+    let old_sheets = book.sheets.len()
+    Edit { book, left, old_sheets, taken: .None, words, wants: [], places: Map.new<u64, u64>(), grown: [], growths: Map.new<u64, u64>() }
+}
+
+/// The workbook as it was, to read from it. A sheet that was added is in it too, but its cells can't be read yet.
+///
+/// ```blood
+/// fn has_tables(edit: xlsx_blood.Edit) -> bool fails { xlsx_blood.FileRefusal } { edit.book().tables()?.len > 0 }
+/// ```
+pub fn Edit.book(e: Edit) -> view Book { e.book }
+
+/// Puts something into a cell, in place of what is there. The cell keeps its style.
+///
+/// What can't go into a cell is refused at once, such as a formula that Excel can't read. What the sheet doesn't allow, such as
+/// a cell inside a merged area, is refused by `Edit.finish`.
+///
+/// ```blood
+/// fn total(mut edit: xlsx_blood.Edit, sheet: xlsx_blood.SheetId, place: xlsx_blood.Place) fails { xlsx_blood.ChangeRefusal } {
+///     edit.put(sheet, place, .Formula(xlsx_blood.NewFormula { text: "SUM(C2:C5)" }))?
+/// }
+/// ```
+pub fn Edit.put(mut e: Edit, sheet: SheetId, place: Place, content: Content) fails { ChangeRefusal } {
+    let ready = prepare(e, sheet, place, content)?
+    want_content(mut e, sheet, place, .Write(ready))?
+}
+
+/// Empties a cell. It keeps its style.
+///
+/// ```blood
+/// fn forget(mut edit: xlsx_blood.Edit, sheet: xlsx_blood.SheetId, places: Vec<xlsx_blood.Place>) fails { xlsx_blood.ChangeRefusal } {
+///     for place in places { edit.clear(sheet, place)? }
+/// }
+/// ```
+pub fn Edit.clear(mut e: Edit, sheet: SheetId, place: Place) fails { ChangeRefusal } { want_content(mut e, sheet, place, .Clear)? }
+
+/// Changes how a cell looks. What the style doesn't name stays as it is, and so does the content.
+///
+/// ```blood
+/// fn warn(mut edit: xlsx_blood.Edit, sheet: xlsx_blood.SheetId, place: xlsx_blood.Place) fails { xlsx_blood.ChangeRefusal } {
+///     let red = xlsx_blood.Color { red: 192, green: 0, blue: 0 }
+///     edit.restyle(sheet, place, xlsx_blood.Style { bold: .Some(true), color: .Some(red), ..xlsx_blood.Style {} })?
+/// }
+/// ```
+pub fn Edit.restyle(mut e: Edit, sheet: SheetId, place: Place, style: Style) fails { ChangeRefusal } {
+    let name = e.book.sheets[place_in_edit(e, sheet)?].name
+    if style_fault(style) is .Some(what) { fail refuse_change(.BadStyle, name, .Some(place), "${place_in(name, place)} can't look like that. $what") }
+    let i = want_at(mut e, sheet, place)?
+    let s = sheet.id.to_u64()
+    if e.wants[s][i].style.is_some() { fail twice(e.book, sheet, place, "gets a style twice") }
+    e.wants[s][i].style = .Some(style.clone())
+}
+
+/// Adds a row to a table, as typing under it in Excel does. The values are in the order of the columns, and `.None` leaves a cell
+/// blank. A column with a formula of its own gets that formula for `.None`.
+///
+/// Charts, conditional formats and lists of allowed values grow in Excel but not here, unless they name the table.
+///
+/// ```blood
+/// fn order(mut edit: xlsx_blood.Edit, number: str, pieces: i64) fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+///     edit.append("Orders", [.Some(.Text(number.clone())), .Some(.Number(xlsx_blood.Finite.whole(pieces)))])?
+/// }
+/// ```
+pub fn Edit.append(mut e: Edit, table: str, row: Vec<Option<Content>>) fails { FileRefusal, ChangeRefusal } {
+    append_row(mut e, table, row)?
+}
+
+/// Adds an empty sheet behind the others. Its cells are filled with `Edit.put` in the same edit.
+///
+/// ```blood
+/// fn summary(mut edit: xlsx_blood.Edit, place: xlsx_blood.Place) fails { xlsx_blood.ChangeRefusal } {
+///     let sheet = edit.add_sheet("Summary")?
+///     edit.put(sheet, place, .Text("Total"))?
+/// }
+/// ```
+pub fn Edit.add_sheet(mut e: Edit, name: str) -> SheetId fails { ChangeRefusal } {
+    check_new_sheet(mut e, name)?
+    let taken = std.mem.take(mut e.taken) ?? no_taken(e.book.digest)
+    take_name(mut taken, name)
+    e.taken = .Some(taken)
+    add_name(mut e.book.sheet_names, name, e.book.sheets.len())
+    e.book.sheets.push(Sheet { name: name.clone(), kind: .Worksheet, visible: .Shown, lead: NEW })
+    id_of(e.book, e.book.sheets.len() - 1)
+}
+
+/// Refuses a name that no new sheet can have.
+priv fn check_new_sheet(mut e: Edit, name: str) fails { ChangeRefusal } {
+    if bad_sheet_name(name) is .Some(what) { fail refuse_change(.BadName, "", .None, "A sheet can't be called \"${opc.short(name)}\", because $what.") }
+    let taken = std.mem.take(mut e.taken) ?? { let all = no_taken(e.book.digest); for s in e.book.sheets { take_name(mut all, s.name) }; all }
+    let is_there = is_taken(taken, name)
+    e.taken = .Some(taken)
+    if is_there { fail refuse_change(.SheetExists, name, .None, "This workbook has a sheet \"${opc.short(name)}\" already, or one that Excel takes for the same. Large and small letters are the same to it, and so are \u{df} and ss.") }
+}
+
+/// What Excel has against the name of a sheet, as the end of a sentence, or `.None`.
+priv fn bad_sheet_name(name: str) -> Option<str> {
+    if name.len() == 0 { return .Some("a name needs a letter") }
+    if length_in_excel(name) > MAX_SHEET_NAME { return .Some("Excel allows $MAX_SHEET_NAME characters") }
+    if name.byte(0) == '\'' || name.byte(name.len() - 1) == '\'' { return .Some("a name can't start or end with an apostrophe") }
+    if has_break(name) { return .Some("Excel doesn't allow a line break in a name") }
+    if is_unwritable(name) { return .Some(UNWRITABLE) }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == ':' || b == '\\' || b == '/' || b == '?' || b == '*' || b == '[' || b == ']' { return .Some("Excel doesn't allow \"${as_text(name[i..i + 1])}\" in a name") }
+    }
+    .None
+}
+
+// ---- Collecting the changes
+
+priv fn twice(b: Book, sheet: SheetId, place: Place, what: str) -> ChangeRefusal { let name = name_of_sheet(b, sheet); refuse_change(.Twice, name, .Some(place), "${place_in(name, place)} $what in one edit. Decide on one of the two.") }
+
+/// The place of a sheet in the list, unless it is one of another workbook.
+priv fn place_in_edit(e: Edit, sheet: SheetId) -> u64 fails { ChangeRefusal } {
+    let at: Option<u64> = try place_of(e.book, sheet)
+    at ?? fail refuse_change(.OtherWorkbook, "", .None, "This sheet belongs to another workbook. Ask `Edit.book` for the sheets of this one.")
+}
+
+/// The name of a sheet that was looked up before.
+priv fn name_of_sheet(b: Book, sheet: SheetId) -> str { b.sheets[sheet.id.to_u64()].name.clone() }
+
+/// The change of a cell, or a new one that changes nothing yet.
+priv fn want_at(mut e: Edit, sheet: SheetId, place: Place) -> u64 fails { ChangeRefusal } {
+    let i = place_in_edit(e, sheet)?
+    for _ in e.wants.len()..i + 1 { e.wants.push([]) }
+    let key = i * 0x400000000 + index_of(place)
+    if e.places.lookup(key) is .Some(at) { return at }
+    e.places.insert(key, e.wants[i].len())
+    e.wants[i].push(Want { place, wish: .Keep, style: .None, like: .None, grows: false })
+    e.wants[i].len() - 1
+}
+
+priv fn want_content(mut e: Edit, sheet: SheetId, place: Place, move wish: Wish) fails { ChangeRefusal } {
+    let i = want_at(mut e, sheet, place)?
+    let s = sheet.id.to_u64()
+    if e.wants[s][i].grows || !(e.wants[s][i].wish is .Keep) { fail twice(e.book, sheet, place, "gets its content twice") }
+    e.wants[s][i].wish = wish
+}
+
+/// Checks what goes into a cell and gives it the form of the file.
+priv fn prepare(e: Edit, sheet: SheetId, place: Place, content: Content) -> Ready fails { ChangeRefusal } {
+    let name = e.book.sheets[place_in_edit(e, sheet)?].name
+    match content {
+        .Number(n) => .Number(n),
+        .Bool(yes) => .Bool(yes),
+        .Error(error) => .Error(error),
+        .Text(text) => { check_text(name, place, "The text for", text)?; .Text(text.clone()) },
+        .Moment(m) => {
+            let number = e.book.system.number(m) ?? fail refuse_change(.DateOutOfRange, name, .Some(place), "${m.text()} can't go into ${place_in(name, place)}, because the days of this workbook start on 1 January ${if e.book.system == .From1904 { "1904" } else { "1900" }}. Write it as a text.")
+            .Moment { number, has_time: m.has_time() }
+        },
+        .Formula(new) => {
+            let NewFormula { text, result, fills } = new
+            let typed = trim(text)
+            if typed.len > 0 && typed[0] == '=' { typed = typed[1..typed.len] }
+            let length = length_in_excel(typed)
+            if length > MAX_TYPED { fail refuse_change(.FormulaTooLong, name, .Some(place), "The formula for ${place_in(name, place)} has ${opc.grouped(length)} characters. Excel allows ${opc.grouped(MAX_TYPED)}.") }
+            if result is .Some(.Text(shown)) { check_text(name, place, "The result for", shown)? }
+            let stored = match to_file(text, place, sheet, e.book, e.words, .Typed) { .Ok(stored) => stored, .Err(what) => fail refuse_change(.BadFormula, name, .Some(place), "Excel can't read the formula for ${place_in(name, place)}, because $what.") }
+            .Formula { fills: fills || needs_mark(stored), stored, result: result.clone() }
+        },
+    }
+}
+
+priv fn check_text(sheet: str, place: Place, what: str, text: str) fails { ChangeRefusal } {
+    let length = length_in_excel(text)
+    if length > MAX_TEXT { fail refuse_change(.TextTooLong, sheet, .Some(place), "$what ${place_in(sheet, place)} has ${opc.grouped(length)} characters. A cell holds ${opc.grouped(MAX_TEXT)}, and an emoji counts as two.") }
+}
+
+// ---- Growing a table
+
+priv fn append_row(mut e: Edit, name: str, row: Vec<Option<Content>>) fails { FileRefusal, ChangeRefusal } {
+    let t = find_table(e.book.tables, name)?
+    let Table { sheet: id, has_header, has_totals, .. } = e.book.tables.list[t]
+    let (area, width) = (e.words.areas[t], e.book.tables.list[t].columns.len())
+    let called = "The table \"${opc.short(e.book.tables.list[t].name)}\""
+    if !is_short_enough(e.book.tables.list[t].name, MAX_NAME) { fail refuse_file(.BadValue, e.book.tables.parts[t].0.text(), 0, "$called has a longer name than Excel allows, which is $MAX_NAME characters. Excel would repair this file.") }
+    if has_totals { fail refuse_change(.NoRoom, name_of_sheet(e.book, id), .None, "$called has a row of totals, so nothing can follow its last row. Turn that row off in Excel first.") }
+    if row.len() > width { fail refuse_change(.TooManyValues, name_of_sheet(e.book, id), .None, "$called has ${counted(width, "column")}, and the new row has ${counted(row.len(), "value")}.") }
+    let growth = e.growths.lookup(t) ?? e.grown.len()
+    if growth == e.grown.len() {
+        let left = e.left
+        let found = growth_of(mut left, e, t, if has_header { area.first.row + 1 } else { area.first.row })
+        if found.refusal.is_none() { e.left = left }
+        e.growths.insert(t, growth)
+        e.grown.push(found)
+    }
+    if e.grown[growth].refusal is .Some(refusal) { fail refusal.clone() }
+    if e.grown[growth].is_filled { fail refuse_change(.NoRoom, name_of_sheet(e.book, id), .None, "$called is filled by a query, which writes its rows again when Excel refreshes it. Add the row where the query reads.") }
+    // What the file adds to a row is counted first. So a row for which there is no room takes no time, however wide its table is.
+    let (left, takes) = (e.left, e.grown[growth].takes)
+    for i in 0..row.len() { if row[i].is_some() { takes -= taken_by(e.grown[growth].calculated[i]) } }
+    keep(mut left, takes, "the new rows of its tables")?
+    let at = if e.grown[growth].is_blank && e.grown[growth].rows == 0 { area.last.row } else { area.last.row + 1 }
+    if at >= ROWS { fail refuse_change(.NoRoom, name_of_sheet(e.book, id), .None, "$called ends in the last row of the sheet.") }
+    let first = Place { row: at, column: area.first.column }
+    let last = Place { row: at, column: area.last.column }
+    if e.grown[growth].next is .Some((top, other)) {
+        if at >= top { fail no_room(e.book, id, first, "The table \"${opc.short(e.book.tables.list[other.to_u64()].name)}\" stands in the way") }
+    }
+    // The table has the new row before its formulas are read, because they may name their own row.
+    e.words.areas[t].last = last
+    let new = try { new_cells(e, id, e.grown[growth], first, row)? } catch {
+        refused => { e.words.areas[t] = area; fail refused },
+    }
+    e.left = left
+    for want in move new {
+        let i = want_at(mut e, id, want.place)?
+        e.wants[id.id.to_u64()][i] = want
+    }
+    e.grown[growth].rows += 1
+}
+
+priv fn counted(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "${opc.grouped(n)} ${what}s" } }
+
+priv fn new_cells(e: Edit, sheet: SheetId, g: Growth, first: Place, row: Vec<Option<Content>>) -> Vec<Want> fails { ChangeRefusal } {
+    // Everything that can refuse the row comes before the formulas of its table, which can be long. A program may try again with each of its rows.
+    for i in g.broken {
+        if i < row.len() && row[i].is_some() { continue }
+        let .Some(Calculated { wrong, .. }) = g.calculated[i] else { continue }
+        let place = Place { row: first.row, column: first.column + i.to_u32() }
+        fail refuse_change(.BadFormula, name_of_sheet(e.book, sheet), .Some(place), "The table \"${opc.short(e.book.tables.list[g.table].name)}\" can't fill its column \"${opc.short(e.book.tables.list[g.table].columns[i])}\", because Excel can't read the formula that the file has for it: $wrong. Correct it in Excel, or give the row a value there.")
+    }
+    let given: Vec<Option<Ready>> = []
+    for i in 0..g.calculated.len() {
+        let place = Place { row: first.row, column: first.column + i.to_u32() }
+        if e.places.contains(sheet.id.to_u64() * 0x400000000 + index_of(place)) { fail twice(e.book, sheet, place, "is changed by itself and by a new row of its table") }
+        given.push(if i < row.len() && row[i] is .Some(content) { .Some(prepare(e, sheet, place, content)?) } else { .None })
+    }
+    let (out, i): (Vec<Want>, u64) = ([], 0)
+    for ready in move given {
+        let place = Place { row: first.row, column: first.column + i.to_u32() }
+        let wish: Wish = if ready is .Some(ready) { .Write(ready) }
+            else if g.calculated[i] is .Some(Calculated { text, is_array, .. }) {
+                let moved = std.bytes.Bytes.new()
+                push_moved(mut moved, text, move_between(Place { row: g.first_row, column: place.column }, place))
+                .Write(.Formula { stored: with_escapes(moved.into_str_lossy()), result: .None, fills: is_array })
+            } else { .Keep }
+        i += 1
+        // A new row looks like the last one before it.
+        let like: Option<Place> = if g.is_blank && place.row == g.old.last.row { .None } else { .Some(Place { row: g.old.last.row, column: place.column }) }
+        out.push(Want { place, wish, style: .None, like, grows: true })
+    }
+    out
+}
+
+/// The memory that a new cell takes when nobody gives it a value. The file has the formula of its column once, and each new row gets it.
+priv fn taken_by(formula: Option<Calculated>) -> u64 { 2 * ENTRY + (if formula is .Some(Calculated { most, .. }) { most } else { 0 }) }
+
+/// What growing a table needs, or why its part doesn't say it.
+priv fn growth_of(mut left: Budget, e: Edit, t: u64, first_row: u32) -> Growth {
+    let g = Growth { table: t, old: e.book.tables.list[t].area, first_row, is_blank: false, is_filled: false, rows: 0, next: next_below(e.words, e.book.tables.list[t].sheet, e.book.tables.list[t].area), calculated: [], broken: [], takes: 0, refusal: .None }
+    try { find_growth(mut left, e, mut g)? } catch { FileRefusal { code, part, at, message } => g.refusal = .Some(FileRefusal { code, part, at, message }), refused => g.refusal = .Some(from_base(refused)) }
+    g
+}
+
+priv fn find_growth(mut left: Budget, e: Edit, mut g: Growth) fails { opc.Refused, FileRefusal } {
+    let (known, sheet) = (known_spaces(), e.book.tables.list[g.table].sheet)
+    let c = open_list(e.book.package, e.book.limits, e.book.tables.parts[g.table].0, known, "table")?
+    g.is_blank = says_yes(c.attribute("insertRow"))
+    // Excel refuses the whole workbook when such a table has a row more than its query gave it. One that is mapped to XML grows.
+    let kind = c.attribute("tableType") ?? "worksheet"
+    g.is_filled = kind != "worksheet" && kind != "xml"
+    if g.is_filled { return }
+    loop {
+        match c.next()? {
+            .Open { space, .. } => {
+                if space != known.main || !c.name_is("tableColumns") { c.skip()?; continue }
+                while next_child(mut c, known, known.main, "tableColumn")? {
+                    let one = read_calculated(mut c, known)?
+                    keep(mut left, ENTRY + (if one is .Some(Calculated { text, .. }) { text.len() } else { 0 }), "the formulas of its tables")?
+                    let place = Place { row: g.first_row, column: g.old.first.column + g.calculated.len().to_u32() }
+                    let wrong = if one is .Some(it) { wrong_in_file(mut left, e, it.text, place, sheet)? } else { "" }
+                    g.takes += taken_by(one)
+                    if wrong.len() > 0 { g.broken.push(g.calculated.len()) }
+                    g.calculated.push(if move one is .Some(it) { .Some(Calculated { wrong, ..it }) } else { .None })
+                }
+            },
+            .Text { .. } | .Close { .. } => {},
+            .End => return,
+        }
+    }
+}
+
+/// The formula that a column gives its cells, as it reads in the first row under the headers.
+priv fn read_calculated(mut c: opc.Cursor, known: Known) -> Option<Calculated> fails { opc.Refused, FileRefusal } {
+    let found: Option<Calculated> = .None
+    while next_child(mut c, known, known.main, "calculatedColumnFormula")? {
+        let is_marked = says_yes(c.attribute("array"))
+        let (text, keep) = (std.bytes.Bytes.new(), keeps_space(c))
+        // A longer one isn't one that Excel could have written.
+        if !collect(mut c, mut text, MAX_FORMULA * 6)? { fail refuse_file(.BadValue, "", 0, "A column of a table has a formula of more than ${opc.grouped(MAX_FORMULA)} characters.") }
+        let whole = unescaped(if keep { text.into_str_lossy() } else { as_text(trim(text.view_of())) })
+        // The number of a row has up to seven digits.
+        found = .Some(Calculated { most: whole.len() + 6 * pieces(whole).len(), is_array: is_marked || needs_mark(whole), text: whole, wrong: "" })
+    }
+    found
+}
+
+/// Why Excel can't read the formula of a column, which stands in `place` first, or an empty text. A new row would repeat a broken one.
+priv fn wrong_in_file(mut left: Budget, e: Edit, text: str, place: Place, sheet: SheetId) -> str fails { FileRefusal } {
+    if length_in_excel(text) > MAX_TYPED { return "it has ${opc.grouped(length_in_excel(text))} characters, and Excel reads ${opc.grouped(MAX_TYPED)}" }
+    let all = pieces(text)
+    spend(mut left, all.len() * CHECKED_PIECE + text.len() * CHECKED_BYTE, "the formulas of its tables")?
+    // Links stay numbers, because two of them can have one name.
+    let (shown, links): (std.bytes.Bytes, Vec<str>) = (std.bytes.Bytes.new(), [])
+    if !push_shown(mut shown, text, all, NO_MOVE, place, sheet, e.book.tables, links, MAX_TYPED * 8) { return "it is far too long" }
+    let written: u64 = 0
+    let wrong = match to_file_counted(mut written, shown.into_str_lossy(), place, sheet, e.book, e.words, .InFile) { .Ok(_) => "", .Err(what) => what }
+    // A word of one letter can mean a name of 255 characters.
+    spend(mut left, written * CHECKED_BYTE, "the formulas of its tables")?
+    keep(mut left, wrong.len(), "the formulas of its tables")?
+    wrong
+}

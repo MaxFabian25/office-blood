@@ -1,0 +1,134 @@
+/// Short texts out of the pieces that a parser knows, in any order. Each parser has to end with an answer for all of them, and what it
+/// takes it has to take again in the form that it gave it.
+namespace xlsx_blood
+
+/// Text number `n` of these words: first each word alone, then all pairs, and so on.
+fn text_number(words: Vec<str>, n: u64) -> str {
+    let (out, left) = ("", n)
+    loop {
+        out.push(words[left % words.len()])
+        left = left / words.len()
+        if left == 0 { return out }
+        left -= 1
+    }
+}
+
+/// How many texts have up to `length` of these words.
+fn texts_up_to(words: Vec<str>, length: u64) -> u64 { let (n, all): (u64, u64) = (1, 0); for _ in 0..length { n *= words.len(); all += n }; all }
+
+fn jumble(mut dice: Dice, words: Vec<str>, most: u64) -> str {
+    let out = ""
+    for _ in 0..1 + dice.roll(most) { out.push(words[dice.roll(words.len())]) }
+    out
+}
+
+/// Reads a formula of a file in two cells, one of them in a table, and gives what the first shows.
+fn show_formula(b: Book, s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let _ = push_shown(mut out, s, pieces(s), Move { down: 7, right: 3 }, at("D5"), id_of(b, 0), b.tables, b.links, 500)
+    out.clear()
+    let _ = push_shown(mut out, s, pieces(s), NO_MOVE, at("A1"), id_of(b, 0), b.tables, b.links, 100000)
+    out.into_str_lossy()
+}
+
+/// What is wrong with the way there and back of a typed formula, or nothing. The way back can turn `B2:A1` around and make its letters
+/// large, as Excel does, so it is what Excel shows that has to stay.
+fn round_trip(e: Edit, text: str) -> str {
+    let id = id_of(e.book, 0)
+    let .Ok(first) = to_file(text, at("A1"), id, e.book, e.words, .Typed) else { return "" }
+    let shown = show_formula(e.book, unescaped(first))
+    match to_file(shown, at("A1"), id, e.book, e.words, .Typed) {
+        .Ok(second) => { let again = show_formula(e.book, unescaped(second)); if again == shown { "" } else { "$text shows $shown and then $again" } },
+        .Err(what) => "$text shows $shown: $what",
+    }
+}
+
+/// Keeps the shortest complaint, because that one is the easiest to understand.
+fn keep_shorter(mut wrong: str, move one: str) { if one.len() > 0 && (wrong.len() == 0 || one.len() < wrong.len()) { wrong = one } }
+
+const FORMULA: [str; 40] = [
+    "[", "]", "'", "\"", "(", ")", "{", "}", "#", "@", "!", ":", ",", " ", ".", "$$", "A1", "B2", "B", "2", "1.5", "a", "TaxRate", "Orders", "Data", "[Qty]", "[#This Row]", "#REF!", "[1]",
+    "_xlfn.", "SINGLE(", "_FV(", "_xlfn._TRO_ALL(", "SUM(", "INDEX(", "LET(", "+", "-", "%", "é",
+]
+
+test "any short formula can be read, and one that is taken goes there and back" {
+    let e = editor(named_things())
+    let words = FORMULA.to_vec()
+    let wrong = ""
+    // All with up to three words, which end in the middle of everything that a formula can open.
+    for n in 0..texts_up_to(words, 3) {
+        let text = text_number(words, n)
+        let _ = show_formula(e.book, text)
+        keep_shorter(mut wrong, round_trip(e, text))
+    }
+    let dice = Dice { state: 5 }
+    for _ in 0..40000 {
+        let text = jumble(mut dice, words, 14)
+        let _ = show_formula(e.book, text)
+        keep_shorter(mut wrong, round_trip(e, text))
+    }
+    assert wrong == ""
+}
+
+/// Values and signs in an order that a formula can have, so that most of them are taken.
+fn likely_formula(mut dice: Dice, depth: u64) -> str {
+    let part = match dice.roll(if depth == 0 { 9 } else { 14 }) {
+        0 => ["1", "2.5", ".5", "1E3", "TRUE", "\"a\"", "\"[\"", "{1,2;3,4}", "#N/A", "#REF!"][dice.roll(10)].clone(),
+        1 | 2 | 3 | 4 => ["A1", "$$B$$2", "B3", "A1:B2", "B:C", "2:3", "Data!A1", "'My sheet'!B2:C3", "Data:S3!A1", "[1]Data!B1"][dice.roll(10)].clone(),
+        5 => ["B1:.B9", "B.:B", "2.:.3", "B1.:.C3"][dice.roll(4)].clone(),
+        6 => ["TaxRate", "Q1.Sales", "taxrate", "[1]!Rate", "Data!Here"][dice.roll(5)].clone(),
+        7 | 8 => ["Orders", "Orders[Qty]", "Orders[@Qty]", "Orders[[#All],[Two words]]", "Orders[[Qty]:[a_b]]", "Prices[#Headers]", "Orders[@]"][dice.roll(7)].clone(),
+        9 => "SUM(${likely_formula(mut dice, depth - 1)},${likely_formula(mut dice, depth - 1)})",
+        10 => "INDEX(${likely_formula(mut dice, depth - 1)},1)",
+        11 => "(${likely_formula(mut dice, depth - 1)})",
+        12 => "LET(v,${likely_formula(mut dice, depth - 1)},v${["", "+v", "#", ":A1", ".Price", ".[a b]"][dice.roll(6)]})",
+        _ => "MAP(A1:A2,LAMBDA(w,${likely_formula(mut dice, depth - 1)}))",
+    }
+    if dice.roll(6) == 0 { part = "${["@", "-", "+", "@@"][dice.roll(4)]}$part" }
+    if dice.roll(6) == 0 { part.push(["#", "%", ".Price", ".[a b]", ".A1", "##"][dice.roll(6)]) }
+    if depth > 0 && dice.roll(2) == 0 { part.push([":", " ", ",", "+", "*", "&", "=", "<>", ">=", "^-", " + "][dice.roll(11)]); part.push(likely_formula(mut dice, depth - 1)) }
+    part
+}
+
+test "a formula with its parts in a likely order goes there and back" {
+    let e = editor(named_things())
+    let dice = Dice { state: 3 }
+    let (taken, wrong): (u64, str) = (0, "")
+    for _ in 0..30000 {
+        let text = likely_formula(mut dice, 3)
+        if to_file(text, at("A1"), id_of(e.book, 0), e.book, e.words, .Typed) is .Ok(_) { taken += 1 }
+        keep_shorter(mut wrong, round_trip(e, text))
+    }
+    // Otherwise the test would ask about nothing.
+    assert wrong == "" && taken > 10000
+}
+
+test "any short number format has an answer" {
+    let words: Vec<str> = [
+        "0", "#", "?", ".", ",", "%", "\"", "\\", "_", "*", "@", "/", "E+", "E-", "[", "]", "[h]", "[Red]", "[<1]", "[$$-409]", "[$$", "[=", "y", "m", "d", "h", "s", "General", "AM/PM", ";", " ", "a", "é", "\u{1}", "[>",
+    ]
+    let dice = Dice { state: 7 }
+    let taken: u64 = 0
+    for n in 0..texts_up_to(words, 3) + 40000 {
+        let code = if n < texts_up_to(words, 3) { text_number(words, n) } else { jumble(mut dice, words, 14) }
+        let _ = shows(code)
+        if style_fault(Style { format: .Some(code.clone()), font: .Some(code.clone()) }).is_none() || format_fault(code).is_none() { taken += 1 }
+    }
+    assert taken > 1000
+}
+
+test "any short text is a place, a date, a number, a name, or none" {
+    let words: Vec<str> = ["A", "$$", "1", "0", "XFD", "1048576", ":", "-", "T", ".", "+", "e", "#", "N/A", "!", "'", "_", "x", "é", "2026", "12", "Z", " ", "\n", "\u{ffff}", "[", "]", "RC", "9999999999"]
+    let dice = Dice { state: 9 }
+    let old: DateSystem = .From1900
+    for n in 0..texts_up_to(words, 3) + 40000 {
+        let text = if n < texts_up_to(words, 3) { text_number(words, n) } else { jumble(mut dice, words, 9) }
+        if Place.parse(text) is .Some(p) { assert Place.parse(p.text()) == .Some(p) }
+        if Area.parse(text) is .Some(a) { assert Area.parse(a.text()) == .Some(a) }
+        if ErrorCode.parse(text) is .Some(e) { assert ErrorCode.parse(e.text()) == .Some(e) }
+        let _ = (small(text), whole(text), read_date(text, old), named(text), escape_at(text, 0))
+        // A name that is taken is found again behind its quotes.
+        if bad_sheet_name(text).is_none() { let quoted = quoted_sheet(text); assert quoted == text || unquoted(quoted) == text }
+        assert unescaped(for_file(text)) == text
+    }
+}

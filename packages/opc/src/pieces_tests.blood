@@ -1,0 +1,22 @@
+/// Reads a stream the way that a `Cursor` does, for tests of streams that hold no XML. No program needs this, so nothing public does it.
+namespace opc
+
+/// Unpacks a stream in pieces: `read` when `data` comes out, or the refusal.
+fn pieces(raw: [u8], data: [u8]) -> str {
+    let out: Vec<u8> = []
+    let result: Result<(), Refused> = try unpack_pieces(raw, data, mut out)
+    // Nobody sees anything of a short part whose stream is damaged.
+    if result is .Err(refused) && data.len < PIECE && !refused.message().ends_with("wrong size.") && !refused.message().ends_with("is wrong.") { assert out.is_empty() }
+    match result { .Ok(_) => { assert std.bytes.eq(out, data); "read" }, .Err(refused) => refused.message() }
+}
+
+fn unpack_pieces(raw: [u8], data: [u8], mut out: Vec<u8>) fails { Refused } {
+    let record = Record { entry: 0, entry_end: 0, from: 0, data: 0, data_end: raw.len, to: raw.len, size: data.len, crc: std.hash.crc32(data), packing: .Deflated, place64: 0, is_part: true }
+    let u = new_unpacker("a.bin", record)
+    while next_piece(mut u, raw)? {
+        let piece = piece_of(u, raw)
+        // A caller keeps one piece at a time, so a long one would take its memory.
+        assert piece.len > 0 && piece.len <= PIECE
+        out.push_bytes(piece)
+    }
+}

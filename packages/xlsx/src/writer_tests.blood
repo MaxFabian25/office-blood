@@ -1,0 +1,560 @@
+namespace xlsx_blood
+
+/// Writes what a line of words describes, such as `number B2 5`, `row a|5|=A1`, `table A1 Orders Item|Pieces` or `on Data`.
+fn write(mut w: Writer, step: str, mut sheet: SheetId) fails { ChangeRefusal } {
+    let space = step.find(" ") ?? step.len()
+    let verb = step[0..space].clone()
+    let rest = if space < step.len() { step[space + 1..step.len()].clone() } else { "" }
+    let gap = rest.find(" ") ?? rest.len()
+    let what = if gap < rest.len() { rest[gap + 1..rest.len()].clone() } else { "" }
+    let bold = w.style(Style { bold: .Some(true), ..Style {} })?
+    match verb {
+        "sheet" => { sheet = w.add_sheet(rest, Layout {})?; return },
+        "row" => { w.add_row(sheet, words_of(rest), .Plain)?; return },
+        "bold-row" => { w.add_row(sheet, words_of(rest), .All(bold))?; return },
+        "mixed-row" => { w.add_row(sheet, words_of(rest), .Each([.None, .Some(bold)]))?; return },
+        "append" => { w.append(rest[0..gap], words_of(what), .Plain)?; return },
+        "merge" => { w.merge(sheet, area(rest))?; return },
+        _ => {},
+    }
+    let place = at(rest[0..gap])
+    let content: Option<Content> = match verb {
+        "number" => .Some(.Number(Finite.whole(std.num.parse_i64(what) ?? 0))),
+        "text" | "bold" => .Some(.Text(what.clone())),
+        "formula" => .Some(.Formula(NewFormula { text: what.clone() })),
+        "spill" => .Some(.Formula(NewFormula { text: what.clone(), result: .Some(.Number(Finite.whole(7))), fills: true })),
+        "true" => .Some(.Bool(true)),
+        "error" => .Some(.Error(.NotAvailable)),
+        "day" => .Some(.Moment(christmas(0))),
+        "minute" => .Some(.Moment(christmas(30))),
+        _ => .None,
+    }
+    match verb {
+        "table" => {
+            let end = what.find(" ") ?? what.len()
+            let columns: Vec<str> = []
+            if end < what.len() { for name in what[end + 1..what.len()].clone().split("|") { columns.push(name.clone()) } }
+            w.add_table(sheet, place, what[0..end].clone(), columns)?
+        },
+        "link" => w.link(sheet, place, if what.starts_with("#") { .Cell(sheet, at(what[1..what.len()])) } else { .Address(what) }, .None)?,
+        "blank" => w.put(sheet, place, .None, .Some(bold))?,
+        "nothing" => w.put(sheet, place, .None, .None)?,
+        "bold" => w.put(sheet, place, content, .Some(bold))?,
+        _ => { assert content.is_some(); w.put(sheet, place, content, .None)? },
+    }
+}
+
+/// The cells of a row: numbers, formulas, texts and blanks.
+fn words_of(row: str) -> Vec<Option<Content>> {
+    let out: Vec<Option<Content>> = []
+    if row.len() == 0 { return out }
+    for word in row.split("|") { out.push(if word.len() == 0 { .None } else if word.starts_with("=") { .Some(.Formula(NewFormula { text: word.clone() })) } else if small(word) is .Some(n) { .Some(.Number(Finite.whole(n.to_i64()))) } else { .Some(.Text(word.clone())) }) }
+    out
+}
+
+fn new_writer() -> Writer { Writer.new(WriterOptions {}) }
+
+/// A workbook whose sheet `Data` was written step by step.
+fn new_book(steps: Vec<str>) -> Vec<u8> fails { FileRefusal, ChangeRefusal } {
+    let w = new_writer()
+    let sheet = w.add_sheet("Data", Layout {})?
+    for step in steps { write(mut w, step, mut sheet)? }
+    w.finish()?
+}
+
+/// The file of a program that goes on after each refusal.
+fn kept(steps: Vec<str>) -> Vec<u8> fails { FileRefusal, ChangeRefusal } {
+    let w = new_writer()
+    let sheet = w.add_sheet("Data", Layout {})?
+    for step in steps { let _ = try write(mut w, step, mut sheet) }
+    w.finish()?
+}
+
+/// A part of it, or why a step was refused.
+fn part_of_new(steps: Vec<str>, part: str) -> str {
+    try { part_in(new_book(steps)?, part) } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+/// What stands in the sheet from its rows on.
+fn new_rows(steps: Vec<str>) -> str {
+    let xml = part_of_new(steps, SHEET)
+    let from = xml.find("<sheetData>") ?? return xml
+    let rest = xml[from + 11..xml.len()].clone()
+    rest.replace("</worksheet>", "")
+}
+
+/// What each step after the first ones is answered with. A refused one leaves everything as it was.
+fn answers_to(steps: Vec<str>) -> (Vec<str>, str) {
+    let w = new_writer()
+    let sheet = match try w.add_sheet("Data", Layout {}) { .Ok(sheet) => sheet, .Err(_) => return ([], "") }
+    let said: Vec<str> = []
+    for step in steps { said.push(match try write(mut w, step, mut sheet) { .Ok(_) => "", .Err(why) => "${why.code.name()}: ${why.message}" }) }
+    (said, try { rows_in(part_in(w.finish()?, SHEET)) } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message })
+}
+
+/// Every cell of the first sheet of a new workbook, as `cells_of` writes them.
+fn read_new(steps: Vec<str>) -> str {
+    let out = ""
+    try { list_cells(new_book(steps)?, mut out)? } catch { FileRefusal { message, .. } => out = " $message", ChangeRefusal { message, .. } => out = " $message" }
+    if out.len() == 0 { out } else { out[1..out.len()].clone() }
+}
+
+test "a new workbook has its cells in rows, and each text once" {
+    let steps = ["row City|Pieces", "row Oslo|3", "", "row Oslo||=B2*2", "number F9 -7", "true G9"]
+    let steps = [s.clone() for s in steps if s.len() > 0]
+    assert new_rows(steps) == "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c></row><row r=\"2\"><c r=\"A2\" t=\"s\"><v>2</v></c><c r=\"B2\"><v>3</v></c></row><row r=\"3\"><c r=\"A3\" t=\"s\"><v>2</v></c><c r=\"C3\"><f>B2*2</f></c></row><row r=\"9\"><c r=\"F9\"><v>-7</v></c><c r=\"G9\" t=\"b\"><v>1</v></c></row></sheetData>"
+    assert part_of_new(steps, "xl/sharedStrings.xml").ends_with("<sst xmlns=\"$MAIN\"><si><t xml:space=\"preserve\">City</t></si><si><t xml:space=\"preserve\">Pieces</t></si><si><t xml:space=\"preserve\">Oslo</t></si></sst>")
+    assert read_new(steps) == "A1='City' B1='Pieces' A2='Oslo' B2=3 A3='Oslo' C3={B2*2} F9=-7 G9=TRUE"
+    // Excel calculates only where there is something to calculate, and a workbook without texts has no list of them.
+    assert part_of_new(steps, BOOK).ends_with("<bookViews><workbookView/></bookViews><sheets><sheet name=\"Data\" sheetId=\"1\" r:id=\"rId1\"/></sheets><calcPr fullCalcOnLoad=\"1\"/></workbook>")
+    assert part_of_new(["number A1 1"], BOOK).ends_with("</sheets></workbook>")
+    assert part_of_new(["number A1 1"], "xl/sharedStrings.xml").starts_with("none: ")
+    // Excel takes the first font for the usual one, so it is there without any style.
+    assert part_of_new(["number A1 1"], "xl/styles.xml").contains("<fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>")
+}
+
+test "each kind of content reads back the same" {
+    assert read_new(["text A1  <a> & _x0041_ \n\u{1}", "error B1", "text C1 =1+1", "formula D1 =IF(A1<2,\"é\",XLOOKUP(1,A2:A3,B2:B3))", "text E1 😀"]) == "A1=' <a> & _x0041_ \n\u{1}' B1=#N/A C1='=1+1' D1={IF(A1<2,\"é\",XLOOKUP(1,A2:A3,B2:B3))} E1='😀'"
+    // An empty text is a text.
+    assert read_new(["text A1 ", "nothing B1"]) == "A1=''"
+}
+
+test "a workbook without sheets gets an empty one" {
+    let book = Book.open(new_writer().finish()?, Limits {})?
+    assert book.sheets().len() == 1 && book.sheet_name(book.sheets()[0])? == "Sheet1"
+    assert new_rows([]) == "</sheetData>"
+}
+
+test "a date gets a format that shows it, unless a style has one" {
+    let w = new_writer()
+    let clock = w.style(Style { format: .Some("hh:mm"), ..Style {} })?
+    let money = w.style(Style { format: .Some("0.00"), ..Style {} })?
+    let bold = w.style(Style { bold: .Some(true), ..Style {} })?
+    let sheet = w.add_sheet("Data", Layout { columns: [Column {}, Column { style: .Some(clock), ..Column {} }, Column { style: .Some(money), ..Column {} }], ..Layout {} })?
+    let moments: Vec<Option<Content>> = [.Some(.Moment(christmas(30))) for _ in 0..4]
+    w.add_row(sheet, moments, .Plain)?
+    w.add_row(sheet, moments, .All(bold))?
+    w.add_row(sheet, moments, .All(money))?
+    w.add_row(sheet, [.Some(.Moment(christmas(0))), .Some(.Moment(christmas(0)))], .Plain)?
+    let book = Book.open(w.finish()?, Limits {})?
+    let cells = book.cells(book.sheets()[0])?
+    let formats = ""
+    while cells.next()? is .Some(cell) { formats = "$formats${if cell.place.column() == 0 { "\n" } else { "|" }}${book.format(cell.style)?}" }
+    let long = "yyyy-mm-dd hh:mm:ss"
+    assert formats == "\n$long|hh:mm|$long|$long\n$long|hh:mm|$long|$long\n$long|$long|$long|$long\nyyyy-mm-dd|hh:mm"
+}
+
+test "a style goes on top of that of the column" {
+    let w = new_writer()
+    let money = w.style(Style { format: .Some("0.00"), italic: .Some(true), ..Style {} })?
+    let bold = w.style(Style { bold: .Some(true), italic: .Some(false), ..Style {} })?
+    // The same style again has the same ID, and an equal pair the same place in the file.
+    assert w.style(Style { bold: .Some(true), italic: .Some(false), ..Style {} })? == bold
+    let sheet = w.add_sheet("Data", Layout { columns: [Column { style: .Some(money), ..Column {} }], ..Layout {} })?
+    w.add_row(sheet, [.Some(.Number(Finite.whole(1))), .Some(.Number(Finite.whole(2)))], .Plain)?
+    w.add_row(sheet, [.Some(.Number(Finite.whole(1))), .Some(.Number(Finite.whole(2))), .None], .All(bold))?
+    w.add_row(sheet, [.None, .Some(.Number(Finite.whole(2))), .None], .Each([.None, .Some(bold)]))?
+    w.put(sheet, at("A4"), .None, .None)?
+    w.put(sheet, at("B4"), .None, .Some(bold))?
+    let file = w.finish()?
+    assert rows_in(part_in(file, SHEET)) == "<row r=\"1\"><c r=\"A1\" s=\"1\"><v>1</v></c><c r=\"B1\"><v>2</v></c></row><row r=\"2\"><c r=\"A2\" s=\"2\"><v>1</v></c><c r=\"B2\" s=\"3\"><v>2</v></c><c r=\"C2\" s=\"3\"/></row><row r=\"3\"><c r=\"B3\" s=\"3\"><v>2</v></c></row><row r=\"4\"><c r=\"B4\" s=\"3\"/></row>"
+    let styles = part_in(file, "xl/styles.xml")
+    assert styles.contains("<cellXfs count=\"4\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/><xf numFmtId=\"2\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\"/><xf numFmtId=\"2\" fontId=\"2\"")
+    assert styles.contains("<fills count=\"2\">") && styles.contains("<borders count=\"1\">")
+    // One that Excel can't read is refused when it is made.
+    assert match try w_style(Style { format: .Some("0 km"), ..Style {} }) { .Ok(_) => "", .Err(why) => why.code.name() } == "BAD_STYLE"
+}
+
+fn w_style(style: Style) -> StyleId fails { ChangeRefusal } { let w = new_writer(); w.style(style)? }
+
+/// What stands before the rows of a sheet with this layout, or why it is refused.
+fn head_of(layout: Layout) -> str {
+    let w = new_writer()
+    try {
+        let _ = w.add_sheet("Data", layout)?
+        let xml = part_in(w.finish()?, SHEET)
+        let (from, to) = (xml.find("relationships\">") ?? 0, xml.find("<sheetData>") ?? 0)
+        xml[std.num.min(from + 15, to)..to].clone()
+    } catch { FileRefusal { message, .. } => message, ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+test "a sheet has its columns and what stays in view" {
+    assert head_of(Layout {}) == "" && head_of(Layout { freeze: .Some(at("A1")), ..Layout {} }) == ""
+    let pane = "<sheetViews><sheetView workbookViewId=\"0\"><pane"
+    assert head_of(Layout { freeze: .Some(at("A2")), ..Layout {} }) == "$pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>"
+    assert head_of(Layout { freeze: .Some(at("C1")), ..Layout {} }) == "$pane xSplit=\"2\" topLeftCell=\"C1\" activePane=\"topRight\" state=\"frozen\"/></sheetView></sheetViews>"
+    assert head_of(Layout { freeze: .Some(at("C4")), ..Layout {} }) == "$pane xSplit=\"2\" ySplit=\"3\" topLeftCell=\"C4\" activePane=\"bottomRight\" state=\"frozen\"/></sheetView></sheetViews>"
+    assert head_of(Layout { columns: [Column {}, Column { width: .Some(20), ..Column {} }], ..Layout {} }) == "<cols><col min=\"2\" max=\"2\" width=\"20.7109375\" customWidth=\"1\"/></cols>"
+    assert head_of(Layout { columns: [Column { width: .Some(255), ..Column {} }], ..Layout {} }).contains("width=\"255.7109375\"") && head_of(Layout { columns: [Column {} for _ in 0..16384], ..Layout {} }) == ""
+    assert head_of(Layout { columns: [Column { width: .Some(256), ..Column {} }], ..Layout {} }) == "BAD_LAYOUT: Column 1 of \"Data\" can't be 256 wide. Excel takes a width from 1 to 255."
+    assert head_of(Layout { columns: [Column {}, Column { width: .Some(0), ..Column {} }], ..Layout {} }).starts_with("BAD_LAYOUT: Column 2")
+    assert head_of(Layout { columns: [Column {} for _ in 0..16385], ..Layout {} }) == "BAD_LAYOUT: \"Data\" can't have 16,385 columns. Excel has 16,384."
+    // A name that no sheet can have is refused before anything else, so no refusal holds a long one.
+    let w = new_writer()
+    let long = try { let _ = w.add_sheet("S".repeat(1000), Layout { columns: [Column { width: .Some(0), ..Column {} }], ..Layout {} })?; "" } catch { ChangeRefusal { code, sheet, message, .. } => "${code.name()} ${sheet.len()} ${message.len() < 200}" }
+    assert long == "BAD_NAME 0 true"
+    // Excel hides a column that has a style and no width.
+    let bold = w.style(Style { bold: .Some(true), ..Style {} })?
+    let _ = w.add_sheet("Data", Layout { columns: [Column { style: .Some(bold), ..Column {} }], ..Layout {} })?
+    assert part_in(w.finish()?, SHEET).contains("<cols><col min=\"1\" max=\"1\" width=\"9.140625\" style=\"1\"/></cols>")
+}
+
+test "cells come in order, and a refused one leaves everything as it was" {
+    let (said, rows) = answers_to(["number B2 1", "number B2 2", "number A2 3", "number XFD1 4", "number C2 5", "row 6"])
+    assert said == ["", "TWICE: Data!B2 is written twice. Decide on one of the two.", "OUT_OF_ORDER: Data!A2 comes after B2, which is written already. Write the cells of a sheet row by row, and in a row from left to right.", "OUT_OF_ORDER: Data!XFD1 comes after B2, which is written already. Write the cells of a sheet row by row, and in a row from left to right.", "", ""]
+    assert rows == "<row r=\"2\"><c r=\"B2\"><v>1</v></c><c r=\"C2\"><v>5</v></c></row><row r=\"3\"><c r=\"A3\"><v>6</v></c></row>"
+    // A row is written whole or not at all, and the next one takes its place.
+    let (said, rows) = answers_to(["row 1|=1+", "row 2|3", "row 4|=SUM(|5", "formula A1 1", "row ", "row 6"])
+    assert [s.starts_with("BAD_FORMULA: ") for s in said] == [true, false, true, false, false, false] && said[3].starts_with("OUT_OF_ORDER")
+    assert rows == "<row r=\"1\"><c r=\"A1\"><v>2</v></c><c r=\"B1\"><v>3</v></c></row><row r=\"3\"><c r=\"A3\"><v>6</v></c></row>"
+    // Two empty rows leave a gap, and a cell in the gap doesn't move the next row up.
+    assert answers_to(["row 1", "row ", "row ", "number A2 5", "row 6"]).1 == "<row r=\"1\"><c r=\"A1\"><v>1</v></c></row><row r=\"2\"><c r=\"A2\"><v>5</v></c></row><row r=\"4\"><c r=\"A4\"><v>6</v></c></row>"
+    assert answers_to(["number A1048576 1", "row 2"]).0[1] == "NO_ROOM: \"Data\" is full. Excel has 1,048,576 rows."
+    assert answers_to(["text A1 ${"a".repeat(32768)}", "text A1 ${"a".repeat(32767)}"]).0 == ["TEXT_TOO_LONG: The text for Data!A1 has 32,768 characters. A cell holds 32,767, and an emoji counts as two.", ""]
+}
+
+test "nothing of what was refused is in the file" {
+    let steps: Vec<str> = ["row a|1|=A1", "text C2 b", "table A4 Orders Item|Pieces", "append Orders c|=[@Pieces]", "merge A9:B9", "row last"]
+    let refused: Vec<str> = ["row secret|=1+", "bold-row secret|=1+", "formula D2 1+", "row secret|${"secret".repeat(9000)}", "row secret|=SEQUENCE(", "append Orders secret|2|3", "append Orders secret|=[@Nope]", "table F4 Orders Secret|Pieces", "table A4 Secret Secret", "sheet Data", "sheet Secret?"]
+    let all: Vec<str> = []
+    for k in 0..steps.len() { all.push(steps[k].clone()); if k > 1 { for step in refused { all.push(step.clone()) } } }
+    let taken: u64 = 0
+    for said in answers_to(all).0 { if said.len() == 0 { taken += 1 } }
+    for said in answers_to(steps).0 { assert said == "" }
+    assert taken == steps.len()
+    assert kept(all)? == kept(steps)?
+    let (once, twice) = (new_writer(), new_writer())
+    let style = twice.style(Style { italic: .Some(true), ..Style {} })?
+    for name in ["Data", "a/b"] { let _ = try once.add_sheet(name, Layout {}); let _ = try twice.add_sheet(name, if name == "Data" { Layout {} } else { Layout { columns: [Column { style: .Some(style), ..Column {} }], ..Layout {} } }) }
+    assert once.finish()? == twice.finish()?
+}
+
+fn said_of(r: Result<(), ChangeRefusal>) -> str { match r { .Ok(_) => "", .Err(why) => "${why.code.name()} ${why.sheet}: ${why.message}" } }
+
+test "a sheet and the texts have room for 4 GB, and the cell that could go past it is refused" {
+    let full = "NO_ROOM Data: \"Data\" is full. It would take more than 4 GB before it is packed, the most that a file has room for in one sheet. Put the rest on another sheet."
+    let w = new_writer()
+    let (sheet, other) = (w.add_sheet("Data", Layout {})?, w.add_sheet("Other", Layout {})?)
+    let one: Vec<Option<Content>> = [.Some(.Number(Finite.whole(1)))]
+    // Nobody waits for 4 GB here, so the sheet only says that so much is packed already.
+    w.add_table(sheet, at("A1"), "Orders", ["Item"])?
+    w.pages[0].out.packed = MOST_UNPACKED - 192 - w.pages[0].out.xml.len()
+    w.append("Orders", one, .Plain)?
+    w.pages[0].out.packed = MOST_UNPACKED - 191 - w.pages[0].out.xml.len()
+    let before = w.pages[0].out.xml.len()
+    assert said_of(try w.append("Orders", one, .Plain)) == full && said_of(try w.add_row(sheet, one, .Plain)) == full && said_of(try w.put(sheet, at("A9"), one[0], .None)) == full
+    assert w.pages[0].out.xml.len() == before && w.edit.book.tables.list[0].area.last.row == 1
+    // Each cell of a row takes room.
+    w.pages[1].out.packed = MOST_UNPACKED - 2 * 192 - w.pages[1].out.xml.len()
+    let two: Vec<Option<Content>> = [.Some(.Number(Finite.whole(1))), .Some(.Number(Finite.whole(2)))]
+    w.add_row(other, two, .Plain)?
+    w.pages[1].out.packed = MOST_UNPACKED - 2 * 192 + 1 - w.pages[1].out.xml.len()
+    assert said_of(try w.add_row(other, two, .Plain)).starts_with("NO_ROOM Other: ")
+    // Each byte of a formula and of its result counts as `_x0007_`, the longest that one can get.
+    let formula = Content.Formula(NewFormula { text: "A1&A2", result: .Some(.Text("ab")) })
+    w.pages[1].out.packed = MOST_UNPACKED - 192 - 7 * 7 - w.pages[1].out.xml.len()
+    w.put(other, at("A2"), .Some(formula.clone()), .None)?
+    w.pages[1].out.packed = MOST_UNPACKED - 192 - 7 * 7 + 1 - w.pages[1].out.xml.len()
+    assert said_of(try w.put(other, at("A3"), .Some(formula), .None)).starts_with("NO_ROOM Other: ")
+    w.pages[1].out.packed = 0
+    // The texts have room of their own, and a refused one isn't in it.
+    w.texts.out.packed = MOST_UNPACKED - 64 - 14 - w.texts.out.xml.len()
+    w.add_row(other, [.Some(.Text("ab"))], .Plain)?
+    w.texts.out.packed = MOST_UNPACKED - 64 - 13 - w.texts.out.xml.len()
+    let count = w.texts.count
+    assert said_of(try w.add_row(other, [.Some(.Text("cd"))], .Plain)) == "NO_ROOM : The workbook has no room for more texts. All of them together would take more than 4 GB before they are packed. Put the rest into another workbook." && w.texts.count == count
+    // What stands behind the rows counts too.
+    w.pages[0].out.packed = MOST_UNPACKED - w.pages[0].out.xml.len()
+    let said = try { let _ = w.finish()?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { code, sheet, message, .. } => "${code.name()} $sheet: $message" }
+    assert said == full
+}
+
+test "what is packed already still counts towards the length of a sheet" {
+    let w = new_writer()
+    let sheet = w.add_sheet("Data", Layout {})?
+    let row: Vec<Option<Content>> = [.Some(.Number(Finite.whole(k.to_i64()))) for k in 0..1000]
+    let last = unpacked(w.pages[0].out)
+    let packed: u64 = 0
+    for _ in 0..20 {
+        w.add_row(sheet, row, .Plain)?
+        let now = unpacked(w.pages[0].out)
+        // A row of 1,000 numbers takes more than 10,000 bytes, also when it is the one after which the sheet is packed.
+        assert now > last + 10000
+        last = now
+        if w.pages[0].out.xml.len() == 0 { packed += 1 }
+    }
+    assert packed > 1
+}
+
+test "a row can't have more cells than Excel has columns" {
+    let w = new_writer()
+    let sheet = w.add_sheet("Data", Layout {})?
+    let many: Vec<Option<Content>> = [.None for _ in 0..16385]
+    assert match try w.add_row(sheet, many, .Plain) { .Ok(_) => "", .Err(why) => why.message } == "A row can't have 16,385 cells. Excel has 16,384 columns."
+    many.truncate(16384)
+    w.add_row(sheet, many, .Plain)?
+}
+
+test "two sheets are written side by side" {
+    let w = new_writer()
+    let (first, second) = (w.add_sheet("First", Layout {})?, w.add_sheet("It's", Layout {})?)
+    for i in 0..3 {
+        w.add_row(first, [.Some(.Formula(NewFormula { text: "'It''s'!A${i + 1}" }))], .Plain)?
+        w.add_row(second, [.Some(.Number(Finite.whole(i.to_i64()))), .Some(.Text("same"))], .Plain)?
+    }
+    w.add_row(first, [.Some(.Text("same"))], .Plain)?
+    let file = w.finish()?
+    assert rows_in(part_in(file, SHEET)) == "<row r=\"1\"><c r=\"A1\"><f>'It''s'!A1</f></c></row><row r=\"2\"><c r=\"A2\"><f>'It''s'!A2</f></c></row><row r=\"3\"><c r=\"A3\"><f>'It''s'!A3</f></c></row><row r=\"4\"><c r=\"A4\" t=\"s\"><v>0</v></c></row>"
+    assert rows_in(part_in(file, "xl/worksheets/sheet2.xml")).ends_with("<row r=\"3\"><c r=\"A3\"><v>2</v></c><c r=\"B3\" t=\"s\"><v>0</v></c></row>")
+    assert part_in(file, BOOK).contains("<sheet name=\"First\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"It's\" sheetId=\"2\" r:id=\"rId2\"/>")
+}
+
+test "a long sheet is packed in pieces and reads back whole" {
+    let w = new_writer()
+    let sheet = w.add_sheet("Data", Layout {})?
+    for i in 0..30000 { w.add_row(sheet, [.Some(.Number(Finite.whole(i.to_i64()))), .Some(.Text("text ${i % 7000}"))], .Plain)? }
+    assert w.pages[0].out.packer.is_some() && w.pages[0].out.xml.len() < PIECE_BYTES + 1000
+    let other = w.add_sheet("Cells", Layout {})?
+    for i in 0..5000 { w.put(other, Place.at(i.to_u32(), 0) ?? at("A1"), .Some(.Number(Finite.whole(i.to_i64()))), .None)? }
+    assert w.pages[1].out.packer.is_some() && w.pages[1].out.xml.len() < PIECE_BYTES + 1000
+    let book = Book.open(w.finish()?, Limits {})?
+    let cells = book.cells(book.sheets()[0])?
+    let n: i64 = 0
+    while cells.next()? is .Some(cell) {
+        if cell.place.column() == 0 { assert cell.value == .Some(.Number(Finite.whole(n))) } else { assert cell.value == .Some(.Text("text ${n % 7000}")); n += 1 }
+    }
+    assert n == 30000 && text_count(book.texts) == 7000
+}
+
+test "a text that finds no place is written again" {
+    let t = new_texts(.Stored)
+    // The places that are tried for `a` hold other texts.
+    let hash = std.hash.blake3("a")
+    let first = std.bytes.load_u64_le(hash, 0)
+    for i in 0..TRIES { note_text(mut t, (first + i) & 255, i, i, 7) }
+    assert find_text(t, first, 0).is_none()
+    t.count = 7
+    assert share_text(mut t, "a") == 7 && share_text(mut t, "a") == 8
+    let b = share_text(mut t, "b")
+    assert b == 9 && share_text(mut t, "b") == 9
+    // One with half the hash of another isn't the same text.
+    let half = new_texts(.Stored)
+    note_text(mut half, 5, 5, 1, 7)
+    assert find_text(half, 5, 1) == .Some(5) && find_text(half, 5, 2) == .Some(6)
+}
+
+test "the table of texts grows, and every text keeps its number" {
+    let t = new_texts(.Stored)
+    let numbers = [share_text(mut t, "text $i") for i in 0..1000]
+    assert t.numbers.len() == 2048 && numbers[999] == 999
+    assert [share_text(mut t, "text $i") for i in 0..1000] == numbers && t.count == 1000
+}
+
+test "a table has its headers, its rows and a filter" {
+    let steps = ["row Orders", "table B3 Orders Item|Pieces|Two words", "append Orders A-17|3|=Orders[@Pieces]*2", "append Orders B-2", "row =SUM(Orders[Pieces])"]
+    let steps = [s.clone() for s in steps]
+    assert new_rows(steps) == "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c></row><row r=\"3\"><c r=\"B3\" t=\"s\"><v>1</v></c><c r=\"C3\" t=\"s\"><v>2</v></c><c r=\"D3\" t=\"s\"><v>3</v></c></row><row r=\"4\"><c r=\"B4\" t=\"s\"><v>4</v></c><c r=\"C4\"><v>3</v></c><c r=\"D4\"><f>Orders[[#This Row],[Pieces]]*2</f></c></row><row r=\"5\"><c r=\"B5\" t=\"s\"><v>5</v></c></row><row r=\"6\"><c r=\"A6\"><f>SUM(Orders[Pieces])</f></c></row></sheetData><tableParts count=\"1\"><tablePart r:id=\"rId1\"/></tableParts>"
+    assert part_of_new(steps, "xl/tables/table1.xml").ends_with("<table xmlns=\"$MAIN\" id=\"1\" name=\"Orders\" displayName=\"Orders\" ref=\"B3:D5\" totalsRowShown=\"0\"><autoFilter ref=\"B3:D5\"/><tableColumns count=\"3\"><tableColumn id=\"1\" name=\"Item\"/><tableColumn id=\"2\" name=\"Pieces\"/><tableColumn id=\"3\" name=\"Two words\"/></tableColumns><tableStyleInfo name=\"TableStyleMedium2\" showFirstColumn=\"0\" showLastColumn=\"0\" showRowStripes=\"1\" showColumnStripes=\"0\"/></table>")
+    // One without rows has a blank one, and what follows stands under it.
+    assert part_of_new(["table A1 Orders Item", "row 5"], "xl/tables/table1.xml").contains("ref=\"A1:A2\"")
+    assert new_rows(["table A1 Orders Item", "row 5"]).contains("<row r=\"3\"><c r=\"A3\"><v>5</v></c></row>")
+    // A later change finds the table and lets it grow.
+    let edit = Edit.of(Book.open(new_book(["table A1 Orders Item|Pieces", "append Orders a|1"])?, Limits {})?)?
+    edit.append("orders", [.Some(.Text("b"))])?
+    assert part_in(edit.finish(EditOptions {})?.file, "xl/tables/table1.xml").contains("ref=\"A1:B3\"")
+}
+
+test "a line break and the like in a column stay the same in the cell and in the table" {
+    let w = new_writer()
+    let sheet = w.add_sheet("Data", Layout {})?
+    let names = ["Two\nlines", "_x0041_", "<a> & \"b\"", " a ", "a\tb\r"]
+    let names = [n.clone() for n in names]
+    w.add_table(sheet, at("A1"), "Orders", names)?
+    let file = w.finish()?
+    assert part_in(file, "xl/tables/table1.xml").contains("<tableColumn id=\"1\" name=\"Two_x000a_lines\"/><tableColumn id=\"2\" name=\"_x005F_x0041_\"/><tableColumn id=\"3\" name=\"&lt;a&gt; &amp; &quot;b&quot;\"/><tableColumn id=\"4\" name=\" a \"/><tableColumn id=\"5\" name=\"a_x0009_b_x000D_\"/>")
+    let book = Book.open(file, Limits {})?
+    assert book.table("Orders")?.columns == names
+    let cells = book.cells(book.sheets()[0])?
+    for name in names { assert cells.next()? is .Some(cell) && cell.value == .Some(.Text(name.clone())) }
+}
+
+test "what a table can't be is refused" {
+    for (steps, answer) in [
+        ("table A1 A1 x", "BAD_NAME: A table can't be called \"A1\", because that is how a cell is called."),
+        ("table A1 R2D2 x", "BAD_NAME: A table can't be called \"R2D2\", because that is how a cell is called."),
+        ("table A1 a-b x", "BAD_NAME: A table can't be called \"a-b\", because Excel doesn't allow \"-\" in a name."),
+        ("table A1 1a x", "BAD_NAME: A table can't be called \"1a\", because a name starts with a letter or _."),
+        ("table A1 €a x", "BAD_NAME: A table can't be called \"€a\", because a name starts with a letter or _."),
+        ("table A1 a\u{a3} x", "BAD_NAME: A table can't be called \"a\u{a3}\", because Excel doesn't allow \"\u{a3}\" in a name."),
+        ("table A1 True x", "BAD_NAME: A table can't be called \"True\", because that is a value."),
+        ("table A1 _xlnm.x x", "BAD_NAME: A table can't be called \"_xlnm.x\", because Excel keeps the names with _xl for itself."),
+        ("table A1 Orders x|x", "BAD_NAME: The table \"Orders\" has two columns \"x\", or two that Excel takes for the same."),
+        ("table A1 Orders Straße|STRASSE", "BAD_NAME: The table \"Orders\" has two columns \"STRASSE\", or two that Excel takes for the same."),
+        ("table A1 Orders x|", "BAD_NAME: The table \"Orders\" can't have a column \"\", because a name needs a letter."),
+        ("table A1 Orders", "BAD_NAME: The table \"Orders\" has no columns."),
+        ("table XFD1 Orders a|b", "NO_ROOM: The table \"Orders\" with 2 columns has no room at Data!XFD1."),
+        ("table A1048576 Orders a", "NO_ROOM: The table \"Orders\" with 1 column has no room at Data!A1048576."),
+        ("table A1 Orders a;table A9 ORDERS a", "TABLE_EXISTS: This workbook has a table \"ORDERS\" already, or one that Excel takes for the same."),
+        ("number A1 1;table A1 Orders a", "TWICE: Data!A1 is written twice. Decide on one of the two."),
+        ("append Orders 1", "NO_TABLE: This workbook has no table \"Orders\". It has none."),
+        ("table A1 Orders a;append Order 1", "NO_TABLE: This workbook has no table \"Order\". It has \"Orders\"."),
+        ("table A1 Orders a;append Orders 1|2", "TOO_MANY_VALUES: The table \"Orders\" has 1 column, and the new row has 2 values."),
+        ("table A1 Orders a;number A2 1;append Orders 1", "TWICE: Data!A2 is written twice. Decide on one of the two."),
+        ("table A1048575 Orders a;append Orders 1;append Orders 1", "NO_ROOM: \"Data\" is full. Excel has 1,048,576 rows."),
+        ("table A1 Orders a;formula A5 =SUM(Orders[b])", "BAD_FORMULA: Excel can't read the formula for Data!A5, because the table \"Orders\" has no column \"b\"."),
+        ("table A1 Orders a;table A2 More a", "OVERLAPS: The tables \"Orders\" and \"More\" share a cell. A table without rows takes a blank one."),
+        ("table C1 Orders a|b;table A2 More a|b|c", "OVERLAPS: The tables \"Orders\" and \"More\" share a cell. A table without rows takes a blank one."),
+        ("table A1 Orders a|b;merge B2:B3", "OVERLAPS: The merged area Data!B2:B3 is in the table \"Orders\", and Excel allows none there."),
+        ("merge A1:A2;table A1 Orders a|b", "OVERLAPS: The merged area Data!A1:A2 is in the table \"Orders\", and Excel allows none there."),
+    ] { assert part_of_new(steps.split(";"), SHEET) == answer }
+    // Excel took each name of the first list for a table, and repaired a file with one of the second.
+    for name in ["Orders", "R1.A", "RCB", "XFE1", "XFD1048577", "A1.x", "a1b", "LET", "SUM", "if", "N", "a.b", "a.", "a?", "\\a", "a\\b", "\\", "_", "_1", "é", "x·", "a€", "a…", "…a", "合1", "ª", "e\u{301}", "😀", "ß", "Print_Area", "a\u{ad}b", "½", "א", "NULL"] { assert "$name ${bad_table_name(name) ?? "is fine"}" == "$name is fine" }
+    for name in ["TRUE", "False", "r", "C", "RC", "R1", "C1", "R1C1", "R1x", "C1B", "RC1B", "A1", "XFD1", "$$A$$1", "_xl", "_XLFN.x", ".a", "?a", "a b", "a-b", "1", "a\u{a0}b", "\u{301}a", "x$$", "a!b", "a'b", "a:b", "#a", "@a", ""] { assert "$name ${bad_table_name(name).is_some()}" == "$name true" }
+    // Excel opened a file with this one, but it means the cell in a formula.
+    assert bad_table_name("LOG10").is_some()
+    // A table may end in the last column. A refused row doesn't make it longer.
+    assert part_of_new(["table XFC1 Orders a|b"], "xl/tables/table1.xml").contains("ref=\"XFC1:XFD2\"")
+    assert part_of_new(["table A1 Orders a", "append Orders 1"], "xl/tables/table1.xml").contains("ref=\"A1:A2\"")
+    let (said, rows) = answers_to(["table A1 Orders a|b", "append Orders 1|2", "append Orders 1|=1+", "formula B3 =[@a]", "append Orders 3|4"])
+    assert said[2].starts_with("BAD_FORMULA") && said[3].starts_with("BAD_FORMULA") && said[4] == "" && rows.ends_with("<row r=\"3\"><c r=\"A3\"><v>3</v></c><c r=\"B3\"><v>4</v></c></row>")
+}
+
+test "merged cells show the first one, and the others stay blank" {
+    assert new_rows(["merge A1:C2", "number A1 1", "blank B1", "merge D1:D1", "number D1 2"]) == "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\" s=\"1\"/><c r=\"D1\"><v>2</v></c></row></sheetData><mergeCells count=\"1\"><mergeCell ref=\"A1:C2\"/></mergeCells>"
+    let (said, rows) = answers_to(["merge B5:C6", "merge A2:A9", "number B1 0", "number A5 1", "number C6 2", "number C5 3", "number B5 4", "number A3 5", "number D5 6", "number C6 7", "number C7 8"])
+    assert said == [
+        "", "", "", "INSIDE_MERGE: Data!A5 is hidden in the merged area A2:A9, which shows only A2. Put the value there.",
+        "INSIDE_MERGE: Data!C6 is hidden in the merged area B5:C6, which shows only B5. Put the value there.",
+        "INSIDE_MERGE: Data!C5 is hidden in the merged area B5:C6, which shows only B5. Put the value there.", "",
+        "OUT_OF_ORDER: Data!A3 comes after B5, which is written already. Write the cells of a sheet row by row, and in a row from left to right.", "",
+        "INSIDE_MERGE: Data!C6 is hidden in the merged area B5:C6, which shows only B5. Put the value there.", "",
+    ]
+    assert rows == "<row r=\"1\"><c r=\"B1\"><v>0</v></c></row><row r=\"5\"><c r=\"B5\"><v>4</v></c><c r=\"D5\"><v>6</v></c></row><row r=\"7\"><c r=\"C7\"><v>8</v></c></row>"
+    // After a refusal far down, an earlier row still knows its merged area.
+    assert answers_to(["merge A2:B2", "merge A9:B9", "number B9 1", "number B2 1", "number A2 1"]).0[3].starts_with("INSIDE_MERGE: Data!B2")
+    let (said, rows) = answers_to(["merge A9:B9", "number B9 1", "merge A2:B4", "number A2 1", "number B4 1", "merge A8:B9", "number A8 1"])
+    assert [s.split(":")[0].clone() for s in said] == ["", "INSIDE_MERGE", "", "", "INSIDE_MERGE", "", ""] && rows.starts_with("The merged areas A8:B9 and A9:B9 of")
+    // The first cell can be there already, and the others can't.
+    assert new_rows(["number A1 1", "merge A1:B1"]).ends_with("<mergeCell ref=\"A1:B1\"/></mergeCells>") && new_rows(["number A1 1", "merge A1:A2"]).ends_with("<mergeCell ref=\"A1:A2\"/></mergeCells>")
+    assert new_rows(["number A1 1", "number B1 1", "merge A1:B1"]).starts_with("TWICE: Data!B1") && new_rows(["number A3 1", "merge A1:B1"]).starts_with("OUT_OF_ORDER: Data!B1")
+}
+
+test "merged areas can't share a cell" {
+    let answer = "OVERLAPS: The merged areas A1:B2 and B2:C3 of \"Data\" share a cell. Excel would repair this file."
+    assert new_rows(["merge A1:B2", "merge B2:C3"]) == answer && new_rows(["merge B2:C3", "merge A1:B2"]) == answer && new_rows(["merge B2:C3", "merge A1:B2", "number A1 1", "number D9 1"]) == answer
+    assert new_rows(["merge A1:A2", "number A1 1", "number XFD2 1", "merge A2:A3"]).starts_with("OVERLAPS")
+    assert new_rows(["merge A1:B2", "merge A1:B2"]).starts_with("OVERLAPS") && new_rows(["merge A1:XFD1", "merge C1:C2"]).starts_with("OVERLAPS")
+    assert new_rows(["merge A1:B2", "merge C1:C2", "merge A3:C3"]).contains("<mergeCells count=\"3\">")
+    // Areas that are written are forgotten, but not the one in the row of the last cell. An old one can still meet a new one.
+    let steps = ["merge E$n:F$n" for n in 1..71]
+    for step in ["number A70 1", "merge E73:F73", "number F73 1", "number F70 1", "merge F70:F71"] { steps.push(step.clone()) }
+    let (said, rows) = answers_to(steps)
+    assert said[72].starts_with("INSIDE_MERGE") && said[73].starts_with("INSIDE_MERGE: Data!F70") && rows == "The merged areas E70:F70 and F70:F71 of \"Data\" share a cell. Excel would repair this file."
+}
+
+test "wide merged areas hide their cells to the last column" {
+    // They stand in lists for 128 columns each and in lists for the columns beside those.
+    for (area, columns) in [("A1:XFD2", "B1 DX1 DY1 XFC1 XFD1 A2 XFD2"), ("B1:XFC1", "C1 DX1 DY1 XEZ1 XFC1"), ("DY1:IV2", "DZ1 IV1 DY2 IV2"), ("C1:IU1", "D1 DX1 DY1 IU1")] {
+        let steps: Vec<str> = ["merge $area"]
+        for place in columns.split(" ") { steps.push("number $place 1") }
+        let said = answers_to(steps).0
+        assert said[0] == ""
+        for i in 1..said.len() { assert "${steps[i]} ${said[i].starts_with("INSIDE_MERGE")}" == "${steps[i]} true" }
+    }
+    for (wide, lists) in [("A1:XFD1", 128u64), ("B1:XFC1", 380), ("A1:D1", 4)] {
+        let w = new_writer()
+        let sheet = w.add_sheet("Data", Layout {})?
+        w.merge(sheet, area(wide))?
+        w.put(sheet, at("A1"), .Some(.Bool(true)), .None)?
+        assert "$wide ${w.pages[0].covers.len()}" == "$wide $lists"
+    }
+    let (said, _) = answers_to(["merge B1:XFC2", "number A1 1", "number XFD1 1", "number A2 1", "number XFD2 1", "merge DY3:IV3", "number DX3 1", "number DY3 1", "number IW3 1", "number A4 1", "number DZ4 1"])
+    for one in said { assert one == "" }
+    for (steps, is_apart) in [("merge A1:XFD1;merge XFD1:XFD2", false), ("merge A1:XFD1;merge XFD2:XFD3", true), ("merge XFC1:XFD2;merge A2:XFC2", false), ("table A1 Orders a|b;merge C1:XFD1", true), ("table C1 Orders a|b;merge A2:C2", false), ("table C1 Orders a|b;merge A2:B9", true), ("table C1 Orders a|b;merge D3:D4", true)] {
+        assert "$steps ${!part_of_new(steps.split(";"), SHEET).starts_with("OVERLAPS")}" == "$steps $is_apart"
+    }
+}
+
+test "tables stand beside each other and below each other" {
+    let steps = ["table A1 One a|b", "table D1 Two a|b", "append One 1|2", "append Two 3|=Two[@a]+One[@b]", "append One 5|=One[@a]", "table A5 Three a|b|c|d", "append Three 1|2|3|=Three[@c]", "formula A9 =SUM(One[a],Two[b],Three[d])"]
+    let steps = [s.clone() for s in steps]
+    let (said, rows) = answers_to(steps)
+    assert "$said" == "${["" for _ in steps]}" && rows.contains("<f>Two[[#This Row],[a]]+One[[#This Row],[b]]</f>") && rows.contains("<f>Three[[#This Row],[c]]</f>") && rows.contains("<f>SUM(One[a],Two[b],Three[d])</f>")
+    // Cells of one sheet are in no table of another one.
+    let w = new_writer()
+    let (first, second) = (w.add_sheet("Data", Layout {})?, w.add_sheet("Other", Layout {})?)
+    w.add_table(first, at("A1"), "One", ["a"])?
+    match try w.put(second, at("A2"), .Some(.Formula(NewFormula { text: "[@a]" })), .None) { .Ok(_) => assert false, .Err(why) => assert why.code == .BadFormula }
+    w.put(first, at("A2"), .Some(.Formula(NewFormula { text: "[@a]" })), .None)?
+}
+
+test "a cell leads to an address or to another cell" {
+    assert new_rows(["text A1 here", "link A1 https://example.com/?a=1&b=2", "link B2 #C3"]) == "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c></row></sheetData><hyperlinks><hyperlink ref=\"A1\" r:id=\"rId1\"/><hyperlink ref=\"B2\" location=\"Data!C3\"/></hyperlinks>"
+    assert part_of_new(["link A1 https://example.com/?a=1&b=2"], "xl/worksheets/_rels/sheet1.xml.rels").contains("Target=\"https://example.com/?a=1&amp;b=2\" TargetMode=\"External\"")
+    let w = new_writer()
+    let (sheet, other) = (w.add_sheet("Data", Layout {})?, w.add_sheet("It's _x0041_", Layout {})?)
+    w.link(sheet, at("A1"), .Cell(other, at("B2")), .Some("Look\n\"here\""))?
+    assert part_in(w.finish()?, SHEET).contains("<hyperlink ref=\"A1\" location=\"'It''s _x005F_x0041_'!B2\" tooltip=\"Look&#10;&quot;here&quot;\"/>")
+    for (long, answer) in [(255u64, ""), (256, "BAD_LINK: The tip for Data!A1 can't be shown, because it has 256 characters, and Excel allows 255.")] {
+        let w = new_writer()
+        let sheet = w.add_sheet("Data", Layout {})?
+        assert refused(try w.link(sheet, at("A1"), .Address("x"), .Some("é".repeat(long)))) == answer
+    }
+    assert new_rows(["link A1 x", "link A1 y"]) == "TWICE: Data!A1 leads to two places. Decide on one of the two."
+    assert new_rows(["link A1  "]).starts_with("BAD_LINK: Data!A1 can't lead to") && new_rows(["link A1 http://a b.com/x y"]).starts_with("BAD_LINK") && !new_rows(["link A1 http://a.com/x y"]).starts_with("BAD_LINK")
+    assert new_rows(["link A1 http://a/\u{1}"]).starts_with("BAD_LINK") && new_rows(["link A1 http://a.com/${"x".repeat(MAX_ADDRESS)}"]).starts_with("BAD_LINK")
+}
+
+test "a sheet has room for 65,530 links" {
+    let w = new_writer()
+    let sheet = w.add_sheet("Data", Layout {})?
+    for i in 0..65530u32 { if Place.at(i, 0) is .Some(place) { w.link(sheet, place, .Address("x"), .None)? } }
+    assert match try w.link(sheet, at("B1"), .Address("x"), .None) { .Ok(_) => "", .Err(why) => why.message } == "\"Data\" would have more than 65,530 links, and Excel has no room for more."
+}
+
+test "a formula that fills several cells has its mark" {
+    assert new_rows(["spill A1 SORT(B1:B3)"]) == "<row r=\"1\"><c r=\"A1\" cm=\"1\"><f t=\"array\" ref=\"A1\">_xlfn._xlws.SORT(B1:B3)</f><v>7</v></c></row></sheetData>"
+    assert part_of_new(["spill A1 SORT(B1:B3)"], "xl/metadata.xml").contains("<cellMetadata count=\"1\"><bk><rc t=\"1\" v=\"0\"/></bk></cellMetadata>")
+    assert part_of_new(["formula A1 1+1"], "xl/metadata.xml").starts_with("none: ")
+    // A LAMBDA has it without being asked.
+    assert new_rows(["formula A1 LAMBDA(x,x)(1)"]).starts_with("<row r=\"1\"><c r=\"A1\" cm=\"1\"><f t=\"array\" ref=\"A1\">_xlfn.LAMBDA(")
+    assert part_of_new(["formula A1 LAMBDA(x,x)(1)"], "xl/metadata.xml").contains("<cellMetadata count=\"1\">")
+    assert part_of_new(["formula A1 Later!A1"], SHEET) == "BAD_FORMULA: Excel can't read the formula for Data!A1, because it names the sheet \"Later\", which this workbook doesn't have."
+}
+
+test "an ID means the same in another writer, or is refused" {
+    let (a, b) = (new_writer(), new_writer())
+    let (bold, red) = (Style { bold: .Some(true), ..Style {} }, Style { color: .Some(Color { red: 255, green: 0, blue: 0 }), ..Style {} })
+    let (sheet, style) = (a.add_sheet("Data", Layout {})?, a.style(bold)?)
+    let one: Vec<Option<Content>> = [.Some(.Bool(true))]
+    assert code_of_change(try b.add_row(sheet, one, .Plain)) == "OTHER_WORKBOOK"
+    let other = b.add_sheet("Other", Layout {})?
+    assert code_of_change(try b.add_row(sheet, one, .Plain)) == "OTHER_WORKBOOK" && code_of_change(try b.add_row(other, one, .All(style))) == "OTHER_WORKBOOK"
+    let _ = b.style(red)?
+    assert code_of_change(try b.add_row(other, one, .All(style))) == "OTHER_WORKBOOK" && code_of_change(try b.put(other, at("A1"), .None, .Some(style))) == "OTHER_WORKBOOK"
+    assert code_of_change(try b.add_row(other, one, .Each([.Some(style)]))) == "OTHER_WORKBOOK" && code_of_change(try b.link(other, at("A1"), .Cell(sheet, at("A1")), .None)) == "OTHER_WORKBOOK"
+    let c = new_writer()
+    let _ = (c.add_sheet("Data", Layout {})?, c.style(bold)?)
+    assert code_of_change(try c.add_row(sheet, one, .All(style))) == ""
+}
+
+fn code_of_change(r: Result<(), ChangeRefusal>) -> str { match r { .Ok(_) => "", .Err(why) => why.code.name() } }
+
+fn small_book(packing: opc.Packing) -> Vec<u8> fails { FileRefusal, ChangeRefusal } {
+    let w = Writer.new(WriterOptions { packing, ..WriterOptions {} })
+    let sheet = w.add_sheet("Data", Layout {})?
+    w.add_row(sheet, [.Some(.Text("a")), .Some(.Number(Finite.whole(1)))], .Plain)?
+    let bold = w.style(Style { bold: .Some(true), ..Style {} })?
+    w.put(sheet, at("C1"), .Some(.Formula(NewFormula { text: "SEQUENCE(2)", fills: true })), .Some(bold))?
+    w.finish()?
+}
+
+test "the parts can stay as they are, and the bytes are the same each time" {
+    let (stored, packed) = (small_book(.Stored)?, small_book(.Deflated)?)
+    assert stored == small_book(.Stored)? && packed == small_book(.Deflated)? && stored != packed
+    assert std.bytes.find(stored, 0, stored.len(), b"<c r=\"B1\"><v>1</v></c>") < stored.len() && std.bytes.find(packed, 0, packed.len(), b"<c r=\"B1\"") == packed.len()
+    for start in ["<Types", "<workbook", "<sst", "<styleSheet", "<metadata"] { assert "$start ${std.bytes.find(stored, 0, stored.len(), start) < stored.len()}" == "$start true" }
+    let out = ""
+    list_cells(stored, mut out)?
+    assert out.starts_with(" A1='a' B1=1")
+}

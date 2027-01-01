@@ -1,0 +1,163 @@
+/// Decks without a file to start from, and their sections.
+namespace pptx_blood
+
+fn grey(n: u8) -> Rgb { Rgb { red: n, green: n, blue: n } }
+
+const NOON: i64 = 1798113600000000000
+
+/// A look with two layouts, one of them with a pattern for its words.
+fn plain_look() -> DeckLook {
+    let accents = Accents { one: grey(5), two: grey(6), three: grey(7), four: grey(8), five: grey(9), six: grey(10) }
+    let area = box_at(10.0, 20.0, 300.0, 40.0) ?? Area { x: pt(0.0), y: pt(0.0), width: pt(1.0), height: pt(1.0) }
+    let pattern = Text { frame: Frame { anchor: .Some(.Bottom) }, paragraphs: [
+        Paragraph { pieces: [.Run { text: "Second", look: Look { size: FontSize.points(18.0) } }], level: .Two, bullet: .Some(.Sign("–")), left: .Some(pt(18.0)) },
+        Paragraph { pieces: [.Break {}, .Run { text: "First & last", look: Look { bold: .Some(true), font: .Some("+mj-lt"), link: .Some(.Web("https://example.com")) } }, .Run { text: "behind", look: Look { italic: .Some(true) } }], align: .Some(.Center) }, Paragraph { pieces: [], align: .Some(.Right) },
+    ] }
+    DeckLook {
+        name: "Look & feel", width: pt(960.0), height: pt(540.0), title_font: "Georgia", body_font: "Arial",
+        colors: ThemeColors { text1: grey(1), background1: grey(255), text2: grey(3), background2: grey(4), accents, link: grey(11), followed_link: grey(12) },
+        layouts: [
+            NewLayout { name: "All & more", places: [NewPlace { kind: k, area } for k in [PlaceKind.Title, .Subtitle, .Body, .Any, .Picture, .Table, .Chart, .Media, .Date, .Footer, .SlideNumber]] },
+            NewLayout { name: "Words", places: [NewPlace { kind: .Title, area, name: "Head" }, NewPlace { kind: .Body, area, pattern }] },
+        ],
+        about: About { title: "A < B", creator: "Me", time: std.time.Timestamp { ns: NOON + 33587962 } },
+    }
+}
+
+fn blank(look: DeckLook) -> Deck {
+    try { Deck.blank(look)? } catch { FileRefusal { message, .. } => { assert message == ""; open_made(one("")) }, ChangeRefusal { message, .. } => { assert message == ""; open_made(one("")) } }
+}
+
+test "a new deck is read back with its layouts, and the same calls give the same file" {
+    let d = blank(plain_look())
+    let layouts = d.layouts()
+    assert [p.kind for p in layouts[0].places] == [.Title, .Subtitle, .Body, .Any, .Picture, .Table, .Chart, .Media, .Date, .Footer, .SlideNumber]
+    assert [p.name.clone() for p in layouts[0].places] == ["Title", "Subtitle", "Text", "Content", "Picture", "Table", "Chart", "Media", "Date", "Footer", "Slide Number"] && layouts[1].places[0].name == "Head"
+    assert layouts[0].name == "All & more" && layouts[0].places[3].area == box_at(10.0, 20.0, 300.0, 40.0) && d.slides().is_empty()
+    let id = d.add_slide(NewSlide { layout: layouts[1].id, fills: [(layouts[1].places[0].id, Text.plain("T")), (layouts[1].places[1].id, Text.plain("w"))], notes: .Some(Text.plain("say")) })?
+    let first = d.read(id)?
+    assert first.shapes[1].place == .Some(layouts[1].places[1].id) && first.notes == .Some(Text.plain("say"))
+    let again = blank(plain_look())
+    let _ = again.add_slide(NewSlide { layout: layouts[1].id, fills: [(layouts[1].places[0].id, Text.plain("T")), (layouts[1].places[1].id, Text.plain("w"))], notes: .Some(Text.plain("say")) })?
+    let a = saved(move d)
+    assert a.file == again.finish(.Presentation)?.file && words_on(a.deck, 0) == "T|w" && a.deck.layouts()[1].name == "Words"
+    assert a.changed == [
+        TYPE_LIST, "_rels/.rels", "docProps/app.xml", "docProps/core.xml", MAIN_RELATIONS, "ppt/notesMasters/_rels/notesMaster1.xml.rels", "ppt/notesMasters/notesMaster1.xml", "ppt/notesSlides/_rels/notesSlide1.xml.rels",
+        "ppt/notesSlides/notesSlide1.xml", MAIN, "ppt/slideLayouts/_rels/slideLayout1.xml.rels", "ppt/slideLayouts/_rels/slideLayout2.xml.rels", "ppt/slideLayouts/slideLayout1.xml", "ppt/slideLayouts/slideLayout2.xml",
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels", "ppt/slideMasters/slideMaster1.xml", RELATIONS, SLIDE, "ppt/theme/theme1.xml", "ppt/theme/theme2.xml",
+    ]
+    assert part_between(a.file, "docProps/core.xml", "instance\">", "</cp:core") == "<dc:title>A &lt; B</dc:title><dc:creator>Me</dc:creator><dcterms:created xsi:type=\"dcterms:W3CDTF\">2026-12-24T12:00:00Z</dcterms:created><dcterms:modified xsi:type=\"dcterms:W3CDTF\">2026-12-24T12:00:00Z</dcterms:modified>"
+    assert part_between(a.file, "docProps/app.xml", "extended-properties\">", "</Properties>") == "<Application>pptx-blood</Application><Slides>1</Slides>"
+    assert part_text(a.file, "ppt/slideMasters/slideMaster1.xml").contains("<p:sldLayoutId id=\"2147483649\" r:id=\"rId2\"/><p:sldLayoutId id=\"2147483650\" r:id=\"rId3\"/>")
+    let theme = part_text(a.file, "ppt/theme/theme1.xml")
+    assert theme.contains("name=\"Look &amp; feel\"><a:themeElements>") && theme.contains("<a:accent6><a:srgbClr val=\"0A0A0A\"/></a:accent6><a:hlink><a:srgbClr val=\"0B0B0B\"/></a:hlink><a:folHlink><a:srgbClr val=\"0C0C0C\"/></a:folHlink>")
+    assert theme.contains("<a:majorFont><a:latin typeface=\"Georgia\"/>") && theme.contains("<a:minorFont><a:latin typeface=\"Arial\"/>") && theme == part_text(a.file, "ppt/theme/theme2.xml")
+}
+
+test "the pattern of a place says how each level looks, and its first words of a level count" {
+    let a = saved(move blank(plain_look()))
+    let xml = part_text(a.file, "ppt/slideLayouts/slideLayout2.xml")
+    assert part_between_of(xml, "name=\"Text\"/>", "<a:p>") == "<p:cNvSpPr/><p:nvPr><p:ph type=\"body\" idx=\"14\"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"127000\" y=\"254000\"/><a:ext cx=\"3810000\" cy=\"508000\"/></a:xfrm></p:spPr><p:txBody><a:bodyPr anchor=\"b\"/><a:lstStyle><a:lvl1pPr algn=\"ctr\"><a:defRPr b=\"1\"><a:latin typeface=\"+mj-lt\"/></a:defRPr></a:lvl1pPr><a:lvl2pPr marL=\"228600\"><a:buChar char=\"–\"/><a:defRPr sz=\"1800\"/></a:lvl2pPr></a:lstStyle>"
+    assert xml.contains("<a:pPr marL=\"228600\" lvl=\"1\"><a:buChar char=\"–\"/></a:pPr><a:r><a:rPr sz=\"1800\"/><a:t>Second</a:t></a:r></a:p>") && xml.contains("<a:t>First &amp; last</a:t>")
+    assert part_text(a.file, "ppt/slideLayouts/slideLayout1.xml").contains("<p:cNvPr id=\"5\" name=\"Content\"/><p:cNvSpPr/><p:nvPr><p:ph idx=\"16\"/></p:nvPr>")
+}
+
+test "a layout has a sign in place of the number of a slide" {
+    let look = plain_look()
+    look.layouts = [NewLayout { name: "L", places: [NewPlace { kind: .SlideNumber, area: look.layouts[0].places[0].area, pattern: Text { paragraphs: [Paragraph { pieces: [.SlideNumber {}] }] } }] }]
+    assert part_text(saved(move blank(look)).file, "ppt/slideLayouts/slideLayout1.xml").contains(" type=\"slidenum\"><a:t>‹#›</a:t></a:fld>")
+}
+
+test "a new deck can have its notes from the start, and parts that nobody packed" {
+    let d = blank(DeckLook { has_notes: true, packing: .Stored, ..plain_look() })
+    let _ = d.add_slide(NewSlide { layout: d.layouts()[1].id })?
+    let picture = d.add_picture(std.bytes.of_str(DRAWN))?
+    let _ = d.add_shape(d.slides()[0], shape("P", .Picture { picture }))?
+    let a = saved(move d)
+    assert part_text(a.file, MAIN).contains("<p:notesMasterId r:id=\"rId2\"/></p:notesMasterIdLst><p:sldIdLst><p:sldId id=\"256\" r:id=\"rId3\"/>")
+    let package = opc.Package.open(a.file.clone(), opc.Limits {})?
+    for part in package.parts() { let packed = opc.Change.of(opc.Package.open(a.file.clone(), opc.Limits {})?).packed(part)?; assert packed.len() == packed.size() }
+}
+
+test "a look that PowerPoint can't open is refused" {
+    let look = plain_look()
+    let area = look.layouts[0].places[0].area
+    for (wrong, message) in [
+        (DeckLook { width: pt(71.0), ..look.clone() }, "OUT_OF_RANGE: A side of the slides is 71.0 points, and PowerPoint takes 72.0 to 4032.0."), (DeckLook { height: pt(4033.0), ..look.clone() }, "OUT_OF_RANGE"),
+        (DeckLook { layouts: [], ..look.clone() }, "WRONG_PLACE: A new deck needs a layout, because every slide has one."), (DeckLook { layouts: [NewLayout { name: "L", places: [NewPlace { kind: .Other, area }] }], ..look.clone() }, "ONLY_READ"),
+        (DeckLook { layouts: [NewLayout { name: "\u{1}", places: [] }], ..look.clone() }, "BAD_TEXT"), (DeckLook { layouts: [NewLayout { name: "L", places: [NewPlace { kind: .Any, area, name: "\u{1}" }] }], ..look.clone() }, "BAD_TEXT"),
+        (DeckLook { layouts: [NewLayout { name: "L", places: [NewPlace { kind: .Any, area, pattern: Text.plain("\u{1}") }] }], ..look.clone() }, "BAD_TEXT"), (DeckLook { name: "\u{1}", ..look.clone() }, "BAD_TEXT"), (DeckLook { title_font: "\u{1}", ..look.clone() }, "BAD_TEXT"),
+        (DeckLook { body_font: "\u{1}", ..look.clone() }, "BAD_TEXT"), (DeckLook { about: About { title: "\u{1}", ..look.about.clone() }, ..look.clone() }, "BAD_TEXT"), (DeckLook { about: About { creator: "\u{1}", ..look.about.clone() }, ..look.clone() }, "BAD_TEXT"),
+        (DeckLook { about: About { program: "\u{1}", ..look.about.clone() }, ..look.clone() }, "BAD_TEXT"),
+    ] {
+        let answer = try { let _ = Deck.blank(wrong)?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+        assert if message.contains(":") { answer == message } else { answer.starts_with("$message: ") }
+    }
+}
+
+test "every change of a deck from a file works in a new one" {
+    let d = blank(plain_look())
+    let layout = d.layouts()[1].id
+    for word in ["A", "B", "C"] { let _ = d.add_slide(NewSlide { layout, fills: [(d.layouts()[1].places[0].id, Text.plain(word))], notes: .Some(Text.plain("say $word")) })? }
+    let _ = d.copy_slide(d.slides()[1])?
+    d.move_slide(d.slides()[3], 0)?
+    d.delete_slide(d.slides()[1])?
+    d.set_text(d.read(d.slides()[2])?.shapes[0].id, "D")?
+    d.set_transition(d.slides()[0], .Some(.Morph))?
+    assert d.fill(.None, "say", "tell")? == 3
+    let a = saved(move d)
+    assert titles(a.deck) == "CBD" && slide_of(a.deck, 2).notes == .Some(Text.plain("tell B")) && part_text(a.file, "docProps/app.xml").contains("<Slides>3</Slides>")
+}
+
+// ---- Sections
+
+/// The sections of a deck: the name of each and the numbers of its slides.
+fn sections_in(file: Vec<u8>) -> str {
+    let out = ""
+    let parts = part_text(file, MAIN).split("<p14:section ")
+    for i in 1..parts.len() {
+        out.push("${part_between_of(parts[i], "name=\"", "\"")}:")
+        let numbers = parts[i].split("<p14:sldId id=\"")
+        for k in 1..numbers.len() { out.push(" ${numbers[k].split("\"")[0]}") }
+        out.push("; ")
+    }
+    out
+}
+
+fn start(mut d: Deck, i: u64, name: str) -> str {
+    try { d.start_section(d.slides()[i], name)?; "" } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+test "a section starts at a slide and goes as far as the next one" {
+    let id: Option<std.Uuid> = try std.Uuid.parse("28a47ca3-24ee-5dfa-a632-b27bcefbc15f")
+    let cases: Vec<(str, Vec<(u64, str)>, str)> = [
+        ("", [(0, "all")], "all: 256 257 258; "), ("", [(1, "rest & more")], "Default Section: 256; rest &amp; more: 257 258; "), ("<p:extLst><p:ext uri=\"x\"/></p:extLst>", [(2, "b"), (1, "a")], "Default Section: 256; a: 257; b: 258; "),
+        (SECTIONS, [(2, "three")], "one: 256; two: 257; three: 258; "), (SECTIONS, [(1, "new"), (0, "first")], "first: 256; new: 257 258; "),
+    ]
+    for x in cases {
+        let d = open_made(Made { pages: [Page {}, Page {}, Page {}], after: x.0.clone() })
+        for step in x.1 { assert start(mut d, step.0, step.1) == "" }
+        let file = saved(move d).file
+        assert sections_in(file) == x.2 && opc.Package.open(file.clone(), opc.Limits {})?.parts().len() > 5
+        let ids = part_text(file, MAIN).split(" id=\"{")
+        let seen: Set<str> = Set.new<str>()
+        for i in 1..ids.len() { assert seen.insert(ids[i].split("}")[0].clone()) }
+    }
+    // Where all sections are empty, the new ones come into the list that is there.
+    let d = open_made(Made { pages: [Page {}, Page {}], after: "<p:extLst><p:ext uri=\"x\"><p14:sectionLst xmlns:p14=\"$P14\"><p14:section name=\"none\" id=\"{1}\"><p14:sldIdLst/></p14:section></p14:sectionLst></p:ext></p:extLst>" })
+    assert start(mut d, 1, "new") == "" && start(mut d, 0, "first") == ""
+    let file = saved(move d).file
+    assert sections_in(file) == "none:; first: 256; new: 257; " && part_text(file, MAIN).split("sectionLst>").len() == 2
+    let d = open_made(Made { pages: [Page {}], after: SECTIONS })
+    d.start_section(d.slides()[0], "x", id)?
+    assert part_text(saved(move d).file, MAIN).contains("<p14:section name=\"x\" id=\"{28A47CA3-24EE-5DFA-A632-B27BCEFBC15F}\">")
+}
+
+test "a slide that no section has, or that isn't there, starts none" {
+    let d = open_made(Made { pages: [Page {}, Page {}, Page {}, Page {}], after: SECTIONS })
+    assert start(mut d, 3, "x") == "WRONG_PLACE: Slide 4 is in none of the sections of this deck. PowerPoint puts it into one when it saves the deck." && start(mut d, 0, "\u{1}").starts_with("BAD_TEXT")
+    let foreign = open_made(one("")).slides()[0]
+    assert (try { d.start_section(foreign, "x")?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { code, .. } => code.name() }) == "OTHER_DECK" && saved(move d).changed == []
+    let closed = Deck.open(signed(three_file())?, Limits {})?
+    assert start(mut closed, 0, "x").starts_with("SIGNED")
+}

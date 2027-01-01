@@ -1,0 +1,34 @@
+namespace opc.tests
+
+/// What a cursor reads from an element with this text and this attribute.
+fn read_back(text: str, value: str) -> (str, str) fails { opc.Refused } {
+    let xml = "<a b=\"${opc.escape_attribute(value)}\">${opc.escape_text(text)}</a>"
+    let package = open(file_of([item("a.xml", xml)]))?
+    let c = package.cursor(named("a.xml"), opc.Spaces.new())?
+    let _ = c.next()?
+    let read = c.attribute("b") ?? "none"
+    let inside = std.bytes.Bytes.new()
+    while c.next()? is .Text { .. } { c.text(mut inside) }
+    (inside.into_str_lossy(), read)
+}
+
+test "a text and a value are read back as they were" {
+    for x in ["a", "", "<a b=\"c\"> & 'd' ]]>", "&amp; &#10;", " \t\n\r\n x ", "blåbær 😀 \u{fffd} \u{ffef}\u{ff}\u{fefe}", "\u{7f}\u{85}\u{2028}"] {
+        let (text, value) = read_back(x, x)?
+        assert text == x && value == x
+    }
+    // No shorter form says the same.
+    assert opc.escape_text("a > \"b\"\tc\n") == "a &gt; \"b\"\tc\n" && opc.escape_attribute("a > \"b\"\tc\r\n") == "a &gt; &quot;b&quot;&#9;c&#13;&#10;"
+}
+
+test "what no XML can hold becomes the sign for it" {
+    for bad in ["\0", "\u{1}", "\u{b}", "\u{1f}", "\u{fffe}", "\u{ffff}"] {
+        assert opc.escape_text("a${bad}b") == "a\u{fffd}b" && opc.escape_attribute("${bad}b") == "\u{fffd}b"
+        let (text, value) = read_back("x$bad", bad)?
+        assert text == "x\u{fffd}" && value == "\u{fffd}"
+    }
+    // Bytes can end in the middle of a character.
+    let out = std.bytes.Bytes.new()
+    opc.push_text(mut out, b"a<\xef\xbf")
+    assert std.bytes.eq(out.view_of(), b"a&lt;\xef\xbf")
+}

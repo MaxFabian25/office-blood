@@ -1,0 +1,133 @@
+/// Workbooks that the tests make up.
+namespace xlsx_blood
+
+const MAIN: str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+const SHEET_TYPE: str = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+
+/// A part that isn't a sheet, with the part that points at it.
+struct Extra { from: str, kind: str, name: str, content: str, xml: str }
+
+struct Made {
+    /// The name of each sheet and what stands in it.
+    sheets: Vec<(str, str)>
+    /// What stands before and after the list of sheets in the workbook.
+    before: str = ""
+    after: str = ""
+    /// Attributes of each `<sheet>`, and what stands behind the last one.
+    state: str = ""
+    more: str = ""
+    /// Relations that lead out of the file: the part, the kind and the address.
+    outside: Vec<(str, str, str)> = []
+    parts: Vec<Extra> = []
+    kind: str = "sheet.main+xml"
+}
+
+fn part_name(text: str) -> opc.PartName { opc.PartName.parse(text) ?? opc.PartName.root() }
+
+fn file_of(m: Made) -> Vec<u8> { match try build(m) { .Ok(file) => file, .Err(refused) => { assert refused.message() == ""; [] } } }
+
+fn build(m: Made) -> Vec<u8> fails { opc.Refused } {
+    let c = opc.Change.fresh()
+    let main = part_name("xl/workbook.xml")
+    c.add(main, if m.kind.contains("/") { m.kind.clone() } else { "$SHEET_TYPE${m.kind}" }, b"", .Stored)?
+    let _ = c.relate(opc.PartName.root(), "officeDocument", main)?
+    let list = ""
+    for i in 0..m.sheets.len() {
+        let name = part_name("xl/worksheets/sheet${i + 1}.xml")
+        c.add(name, "${SHEET_TYPE}worksheet+xml", sheet_xml(m.sheets[i].1), .Deflated)?
+        let id = c.relate(main, "worksheet", name)?
+        list = "$list<sheet name=\"${m.sheets[i].0}\" sheetId=\"${i + 1}\" r:id=\"$id\"${m.state}/>"
+    }
+    for x in m.parts {
+        // Without a type, it is one more relation to a part that is there.
+        if x.content.len() > 0 { c.add(part_name(x.name), x.content, x.xml, .Deflated)? }
+        if x.kind.len() > 0 { let _ = c.relate(part_name(x.from), x.kind, part_name(x.name))? }
+    }
+    for x in m.outside { let _ = c.relate_outside(part_name(x.0), x.1, x.2)? }
+    c.replace(main, "<workbook xmlns=\"$MAIN\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">${m.before}<sheets>$list${m.more}</sheets>${m.after}</workbook>")?
+    c.finish()?
+}
+
+/// `inner` as a whole sheet when it starts with its rows, or as it is.
+fn sheet_xml(inner: str) -> str { if inner.starts_with("<row") { "<worksheet xmlns=\"$MAIN\"><sheetData>$inner</sheetData></worksheet>" } else if inner.starts_with("<?") { inner.clone() } else { "<worksheet xmlns=\"$MAIN\">$inner</worksheet>" } }
+
+fn one_sheet(inner: str) -> Made { Made { sheets: [("Data", inner.clone())] } }
+
+/// One row, whose cells stand one after the other.
+fn row_of(cells: str) -> Made { one_sheet("<row>$cells</row>") }
+
+fn with(move m: Made, move part: Extra) -> Made { m.parts.push(move part); m }
+
+fn styles(inner: str) -> Extra { Extra { from: "xl/workbook.xml", kind: "styles", name: "xl/styles.xml", content: "${SHEET_TYPE}styles+xml", xml: "<styleSheet xmlns=\"$MAIN\">$inner</styleSheet>" } }
+
+fn shared_texts(inner: str) -> Extra { Extra { from: "xl/workbook.xml", kind: "sharedStrings", name: "xl/sharedStrings.xml", content: "${SHEET_TYPE}sharedStrings+xml", xml: "<sst xmlns=\"$MAIN\">$inner</sst>" } }
+
+/// Metadata in which `vm` 1 is `#SPILL!`, `vm` 2 is `#CALC!` and `cm` 1 is a formula that spills. The third `vm` and the second `cm`
+/// mean something else.
+fn with_metadata(move m: Made) -> Made {
+    let rich = "http://schemas.microsoft.com/office/spreadsheetml/2017/richdata"
+    let kind = "http://schemas.microsoft.com/office/2017/06/relationships/rdRichValue"
+    m = with(move m, Extra { from: "xl/workbook.xml", kind: "sheetMetadata", name: "xl/metadata.xml", content: "${SHEET_TYPE}sheetMetadata+xml", xml: "<metadata xmlns=\"$MAIN\"><metadataTypes><metadataType name=\"XLDAPR\"/><metadataType name=\"XLRICHVALUE\"/><metadataType name=\"OTHER\"/></metadataTypes><futureMetadata name=\"XLRICHVALUE\"><bk><extLst><ext><x:rvb xmlns:x=\"$rich\" i=\"1\"/></ext></extLst></bk><bk><extLst><ext><x:rvb xmlns:x=\"$rich\" i=\"0\"/></ext></extLst></bk></futureMetadata><cellMetadata><bk><rc t=\"1\" v=\"0\"/></bk><bk><rc t=\"3\" v=\"0\"/></bk></cellMetadata><valueMetadata><bk><rc t=\"2\" v=\"0\"/></bk><bk><rc t=\"2\" v=\"1\"/></bk><bk><rc t=\"3\" v=\"0\"/></bk></valueMetadata></metadata>" })
+    m = with(move m, Extra { from: "xl/workbook.xml", kind: kind.clone(), name: "xl/richData/rdrichvalue.xml", content: "application/vnd.ms-excel.rdrichvalue+xml", xml: "<rvData xmlns=\"$rich\"><rv s=\"0\"><v>9</v><v>13</v></rv><rv s=\"0\"><v>9</v><v>8</v></rv></rvData>" })
+    with(move m, Extra { from: "xl/workbook.xml", kind: "${kind}Structure", name: "xl/richData/rdrichvaluestructure.xml", content: "application/vnd.ms-excel.rdrichvaluestructure+xml", xml: "<rvStructures xmlns=\"$rich\"><s t=\"_error\"><k n=\"colOffset\"/><k n=\"errorType\"/></s></rvStructures>" })
+}
+
+fn table_part(sheet: u64, number: u64, name: str, area: str, columns: Vec<str>, more: str) -> Extra {
+    let list = ""
+    for i in 0..columns.len() { list = "$list<tableColumn id=\"${i + 1}\" name=\"${columns[i]}\"/>" }
+    Extra {
+        from: "xl/worksheets/sheet$sheet.xml", kind: "table", name: "xl/tables/table$number.xml", content: "${SHEET_TYPE}table+xml",
+        xml: "<table xmlns=\"$MAIN\" id=\"$number\" name=\"$name\" displayName=\"$name\" ref=\"$area\"$more><autoFilter ref=\"$area\"/><tableColumns count=\"${columns.len()}\">$list</tableColumns></table>",
+    }
+}
+
+/// Tables that aren't in any file, for a formula to name.
+fn tables_of(list: Vec<Table>) -> Tables {
+    let out = no_tables([0; 32])
+    for t in list { add_alike(mut out.names, t.name, out.list.len()); out.list.push(t.clone()) }
+    out
+}
+
+/// The sheet with this place, in a workbook or in none.
+fn nth(i: u32) -> SheetId { SheetId { id: i, book: 0 } }
+
+fn open_made(m: Made) -> Book {
+    match try Book.open(file_of(m), Limits {}) {
+        .Ok(book) => book,
+        .Err(refused) => { assert refused.message == "it opens"; open_made(one_sheet("<sheetData/>")) },
+    }
+}
+
+/// The code and the sentence of a refusal, or nothing.
+fn refusal_of(m: Made, limits: Limits) -> str { match try read_through(file_of(m), limits) { .Ok(_) => "", .Err(r) => "${r.code.name()}: ${r.message}" } }
+
+fn read_through(move file: Vec<u8>, limits: Limits) -> u64 fails { FileRefusal } {
+    let book = Book.open(move file, limits)?
+    let n: u64 = 0
+    for sheet in book.sheets() { let cells = book.cells(sheet)?; while cells.next()? is .Some(_) { let _ = cells.formula()?; n += 1 } }
+    n
+}
+
+/// One value in the form that the tests write.
+fn value_text(value: Option<Value>) -> str {
+    match value {
+        .None => "", .Some(.Number(n)) => { let digits = std.bytes.Bytes.new(); push_number(mut digits, n); digits.into_str_lossy() }, .Some(.Text(t)) => "'$t'", .Some(.Bool(b)) => if b { "TRUE" } else { "FALSE" },
+        .Some(.Error(e)) => e.text(), .Some(.NewError(e)) => e.text(),
+    }
+}
+
+/// Every cell of the first sheet, such as `A1=1 B1='x'`, or the refusal.
+fn cells_of(m: Made) -> str {
+    let out = ""
+    match try list_cells(file_of(m), mut out) { .Ok(_) => {}, .Err(r) => out = "$out ${r.code.name()}: ${r.message}" }
+    if out.len() == 0 { out } else { out[1..out.len()].clone() }
+}
+
+fn list_cells(move file: Vec<u8>, mut out: str) fails { FileRefusal } {
+    let book = Book.open(move file, Limits {})?
+    let cells = book.cells(book.sheets()[0])?
+    while cells.next()? is .Some(cell) {
+        let formula = if cells.formula()? is .Some(f) { "{${f.text}}" } else { "" }
+        out = "$out ${cell.place.text()}=$formula${value_text(cell.value)}"
+    }
+}

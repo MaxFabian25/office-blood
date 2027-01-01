@@ -1,0 +1,75 @@
+/// Writes the file with all changes in it.
+namespace pptx_blood
+
+/// A deck that was written. `changed_parts` names what is new, gone or written again in it, in the order of the names. Every other part
+/// has the same record as before, byte for byte.
+@derive(Eq, Show)
+pub struct Saved { pub file: Vec<u8>, pub changed_parts: Vec<str> }
+
+/// What kind of file a template or a slide show becomes. An ordinary deck stays what it is.
+@derive(Copy, Eq, Show)
+pub enum FinishKind {
+    /// PowerPoint opens the file itself for editing. Name it `.pptx`, or `.pptm` with macros.
+    Presentation
+    /// A template stays one, and PowerPoint starts a new deck from it.
+    AsItWas
+}
+
+/// Writes the deck. One without changes is the same byte for byte.
+///
+/// The counts in `docProps/app.xml` of a file, such as the number of slides, stay as the last program left them. PowerPoint writes them
+/// again when it saves the deck.
+///
+/// ```blood
+/// fn without_notes(move file: Vec<u8>) -> Vec<u8> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     let deck = pptx_blood.Deck.open(move file, pptx_blood.Limits {})?
+///     for slide in deck.slides() { if deck.read(slide)?.notes.is_some() { deck.set_notes(slide, pptx_blood.Text.plain(""))? } }
+///     deck.finish(.Presentation)?.file
+/// }
+/// ```
+pub fn Deck.finish(move d: Deck, kind: FinishKind) -> Saved fails { FileRefusal, ChangeRefusal } {
+    let was = d.change.content_type(d.main) ?? ""
+    let becomes = if was.contains("ms-powerpoint.") { "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml" } else { "${TYPES}presentationml.presentation.main+xml" }
+    if kind is .Presentation && was != becomes {
+        check_unsigned(d)?
+        checked(try d.change.retype(d.main, becomes))?
+    }
+    if d.has_loose { remove_unreached(mut d)? }
+    if d.program is .Some(program) { checked(try d.change.replace(part_name("docProps/app.xml")?, program_xml(program, d.slides.len())))? }
+    let Deck { change, parts, open, .. } = move d
+    for part in open.keys_view() { checked(try change.replace(parts[part.to_u64()].name, open.lookup(part) ?? []))? }
+    let done = checked(try change.finish_with_names())?
+    Saved { file: done.file, changed_parts: done.changed_parts }
+}
+
+/// Takes the parts away that nothing leads to any more. What nothing led to in the file stays, because nobody knows why it is there.
+priv fn remove_unreached(mut d: Deck) fails { FileRefusal } {
+    read_ways(mut d)?
+    let old: Vec<Option<Vec<u32>>> = []
+    for x in d.parts { old.push(if d.change.before().contains(x.name) { .Some(targets_of(d, checked(try d.change.before().relations(x.name))?)) } else { .None }) }
+    let roots = targets_of(d, relations_of(d, opc.PartName.root())?)
+    let before = reached(old, roots, [])
+    let now = reached(d.ways, roots, [])
+    let gone: Vec<opc.PartName> = []
+    for i in 0..d.parts.len() {
+        if now[i] || (old[i].is_some() && !before[i]) { continue }
+        gone.push(d.parts[i].name.clone())
+        let _ = d.open.remove(i.to_u32())
+    }
+    checked(try d.change.remove_all(gone))?
+}
+
+/// Which parts one can get to from the start of the file without passing through those in `closed`.
+priv fn reached(ways: Vec<Option<Vec<u32>>>, roots: Vec<u32>, closed: Vec<u32>) -> Vec<bool> {
+    let out = Vec.filled<bool>(ways.len(), false)
+    let stopped = Vec.filled<bool>(ways.len(), false)
+    for part in closed { stopped[part.to_u64()] = true }
+    let next = roots.clone()
+    while next.len() > 0 {
+        let i = (next.pop() ?? 0).to_u64()
+        if out[i] || stopped[i] { continue }
+        out[i] = true
+        if ways[i] is .Some(targets) { for to in targets { next.push(to) } }
+    }
+    out
+}

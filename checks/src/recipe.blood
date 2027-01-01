@@ -1,0 +1,200 @@
+/// Four pieces of work whose result has to be the same bytes in every program: a new file, a change to an old one, a change to a
+/// workbook, and a new workbook.
+namespace checks.recipe
+
+fn named(text: str) -> opc.PartName { opc.PartName.parse(text) ?? opc.PartName.root() }
+
+/// Bytes that no packing makes shorter, the same ones in every run.
+@overflow(wrap)
+fn noise(length: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let state: u64 = 1
+    while out.len() < length {
+        state = state * 6364136223846793005 + 1442695040888963407
+        out.push((state >> 56).to_u8())
+    }
+    out
+}
+
+/// A new document with everything that the base can write: long XML that is written in pieces, XML and noise in one part, a
+/// stored image, an empty part, a name that isn't ASCII, and relations between them and to the outside.
+pub fn new_file() -> Vec<u8> fails { opc.Refused } {
+    let c = opc.Change.fresh()
+    let main = named("word/document.xml")
+    let packer = opc.Packer.new(.Deflated)
+    packer.write(b"<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>")
+    for i in 0..20000 { packer.write("<w:p><w:r><w:t>Line $i of ${i * i % 7919}</w:t></w:r></w:p>") }
+    packer.write(b"</w:body></w:document>")
+    c.add_packed(main, "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml", packer.finish())?
+    let image = named("word/media/blåbær 1.png")
+    let bytes = noise(70000)
+    c.add(image, "image/png", bytes, .Stored)?
+    let mixed = std.bytes.of_str("<?mso-application progid=\"Word.Document\"?>")
+    for _ in 0..3 { mixed.push_bytes(bytes); for _ in 0..500 { mixed.push_bytes(b"0123456789 the same again ") } }
+    c.add(named("word/embeddings/object1.bin"), "application/octet-stream", mixed, .Deflated)?
+    c.add(named("word/empty.xml"), "application/xml", b"", .Deflated)?
+    let _ = c.relate(opc.PartName.root(), "officeDocument", main)?
+    let _ = c.relate(main, "image", image)?
+    let _ = c.relate(main, "oleObject", named("word/embeddings/object1.bin"))?
+    let _ = c.relate_outside(main, "hyperlink", "https://example.com/?a=1&b=2")?
+    c.finish()?
+}
+
+/// Changes the first sheet of a workbook in every way that the Excel package has, and adds a sheet.
+pub fn edited(move file: Vec<u8>) -> (Vec<u8>, str) {
+    let steps: Vec<checks.edit.Step> = []
+    for (kind, sheet, place, text) in [
+        ("number", "", "XAA1", "0.1"), ("text", "", "XAA2", "a text, <b> & more"), ("moment", "", "XAA3", ""), ("formula", "", "XAA4", "SUM(XAA1:XAA2)*2"),
+        ("spill", "", "XAC1", "SEQUENCE(2)"), ("number", "", "XAA5", "7"), ("all", "", "XAA5", ""), ("bool", "", "XAA6", "1"), ("error", "", "XAA7", "#N/A"),
+        ("clear", "", "A1", ""), ("append", "", "", "1|2|3"), ("sheet", "Added by a test", "", ""), ("formula", "Added by a test", "A1", "1+1"),
+    ] { steps.push(checks.edit.Step { kind: kind.clone(), sheet: sheet.clone(), place: place.clone(), text: text.clone() }) }
+    let (after, done) = checks.edit.edited(move file, checks.edit.Job { file: "", leave: false, protected: true, steps })
+    (after, done.refused)
+}
+
+/// A new workbook with everything that the Excel package writes: two sheets, styles, widths, a pane, each kind of content, a table,
+/// merged cells and links.
+pub fn written() -> Vec<u8> {
+    let none = checks.write.Made { format: "", font: "", half_points: 0, bold: "", italic: "", color: "", fill: "", line: "", horizontal: "", vertical: "", wrap: "" }
+    let styles: Vec<checks.write.Made> = [
+        checks.write.Made { bold: "yes", fill: "ddebf7", horizontal: "center", ..none.clone() },
+        checks.write.Made { format: "#,##0.00 \"kr\"", font: "Georgia", half_points: 27, italic: "yes", color: "1f4e79", line: "thin", vertical: "top", wrap: "yes", ..none },
+    ]
+    let steps: Vec<checks.write.Step> = []
+    for (kind, sheet, place, text, cells, look) in [
+        ("sheet", "Orders", "A2", "", "20||9", "-1|-1|1"), ("sheet", "It's blåbær", "", "", "", ""), ("row", "Orders", "", "", "'City|'Day|'Price", "0"),
+        ("merge", "Orders", "A3:B4", "", "", ""), ("row", "Orders", "", "", "'Oslo|@2026 12 24 18 30 0 0|#0.1", ""), ("row", "Orders", "", "", "'Oslo||=SUM(C2:C3)", "-1|1"),
+        ("cell", "Orders", "E3", "", "~SORT(A2:A3)", ""), ("table", "It's blåbær", "B2", "Prices", "'Item|Price", ""), ("append", "", "", "Prices", "' a <b> & _x0041_|#1e300", ""),
+        ("append", "", "", "Prices", "?1|!#N/A", "1"), ("link", "Orders", "A2", "https://example.com/?a=1&b=2", "A tip", ""), ("link", "Orders", "A3", "", "|It's blåbær|C3", ""), ("cell", "It's blåbær", "A7", "", "=SUM(Prices[Price])", "0"),
+    ] {
+        let numbers: Vec<i64> = [if n == "-1" { -1 } else if n == "0" { 0 } else { 1 } for n in look.split("|") if n.len() > 0]
+        steps.push(checks.write.Step { kind: kind.clone(), sheet: sheet.clone(), place: place.clone(), text: text.clone(), cells: if cells.len() > 0 { cells.split("|") } else { [] }, styles: numbers })
+    }
+    let (file, done) = checks.write.written(checks.write.Job { stored: false, styles, steps })
+    for refused in done.steps { if refused.len() > 0 { return std.bytes.of_str(refused) } }
+    file
+}
+
+/// Changes the main part of a file, adds a part with a relation, and removes one that nearly every file has.
+pub fn changed(move file: Vec<u8>) -> Vec<u8> fails { opc.Refused } {
+    let c = opc.Change.of(opc.Package.open(move file, opc.Limits {})?)
+    let main = c.before().main_part()?
+    let xml = c.before().xml(main)?
+    xml.push_bytes(b"<!-- changed -->")
+    c.replace(main, xml)?
+    let extra = named("extra/new part.png")
+    c.add(extra, "image/png", b"not an image", .Stored)?
+    let _ = c.relate(main, "image", extra)?
+    let app = named("docProps/app.xml")
+    if c.before().contains(app) { c.remove(app)? }
+    c.finish()?
+}
+
+/// A new deck with a chart, picture, notes, section, copy and updated chart numbers.
+pub fn new_deck() -> Vec<u8> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let (.Some(w), .Some(h), .Some(title_area), .Some(body_area), .Some(chart_area), .Some(pic_area)) = (
+        pptx_blood.Length.points(960.0), pptx_blood.Length.points(540.0),
+        box_at(36.0, 24.0, 888.0, 48.0), box_at(36.0, 96.0, 400.0, 200.0),
+        box_at(460.0, 96.0, 440.0, 320.0), box_at(36.0, 320.0, 48.0, 48.0),
+    ) else { return [] }
+    let layout = pptx_blood.NewLayout {
+        name: "Report",
+        places: [
+            pptx_blood.NewPlace { kind: .Title, area: title_area },
+            pptx_blood.NewPlace { kind: .Body, area: body_area },
+        ],
+    }
+    let look = pptx_blood.DeckLook {
+        name: "Checks", width: w, height: h, title_font: "Georgia", body_font: "Arial", layouts: [layout],
+        colors: pptx_blood.ThemeColors {
+            text1: rgb(24, 40, 51), background1: rgb(255, 255, 255), text2: rgb(51, 67, 78), background2: rgb(225, 235, 235), link: rgb(36, 84, 154), followed_link: rgb(115, 63, 135),
+            accents: pptx_blood.Accents { one: rgb(15, 113, 109), two: rgb(218, 130, 65), three: rgb(51, 107, 146), four: rgb(125, 72, 125), five: rgb(116, 132, 39), six: rgb(162, 63, 69) },
+        },
+        about: pptx_blood.About { title: "Checks & <more>", creator: "office-blood", program: "office-blood", time: std.time.Timestamp { ns: 1798113600000000000 } },
+    }
+    let d = pptx_blood.Deck.blank(look)?
+    let l = d.layouts()[0].clone()
+    let data = pptx_blood.ChartData.of(
+        ["Q1", "Q2"],
+        [
+            pptx_blood.Series { name: "North", values: [.Some(xlsx_blood.Finite.whole(12)), .Some(xlsx_blood.Finite.whole(18))], fill: .Some(.Theme(.Accent1)) },
+            pptx_blood.Series { name: "South", values: [.Some(xlsx_blood.Finite.whole(9)), .Some(xlsx_blood.Finite.whole(14))], fill: .Some(.Theme(.Accent2)) },
+        ],
+    )?
+    let chart = pptx_blood.NewChart {
+        kind: .Columns(.Beside), data, format: "0", has_labels: true, legend: .Some(.Below), size: pptx_blood.FontSize.points(11.0),
+        scale: pptx_blood.AxisScale { min: xlsx_blood.Finite.of(0.0) }, color: .Some(.Rgb { red: 24, green: 40, blue: 51 }), font: .Some("Arial"),
+        gridlines: .Some(.Rgb { red: 214, green: 222, blue: 226 }),
+    }
+    let picture = d.add_picture(checks.pptx.PNG)?
+    let slide = d.add_slide(pptx_blood.NewSlide {
+        layout: l.id,
+        fills: [(l.places[0].id, pptx_blood.Text.plain("Q1 & Q2")), (l.places[1].id, pptx_blood.Text.plain("blåbær"))],
+        shapes: [
+            pptx_blood.NewShape { name: "Chart", description: .Says("Sales by quarter"), area: .Some(chart_area), holds: .Chart(chart) },
+            pptx_blood.NewShape { name: "Mark", description: .Decorative, area: .Some(pic_area), holds: .Picture { picture } },
+        ],
+        notes: .Some(pptx_blood.Text.plain("Speaker notes")),
+    })?
+    d.start_section(slide, "Summary", .Some(std.Uuid { hi: 0x4000, lo: 0x8000000000000000 }))?
+    let copy = d.copy_slide(slide)?
+    for s in d.read(copy)?.shapes {
+        if s.holds is .Chart(.Some(_)) {
+            let next = pptx_blood.ChartData.of(
+                ["Q1", "Q2", "Q3"],
+                [
+                    pptx_blood.Series { name: "North", values: [.Some(xlsx_blood.Finite.whole(15)), .Some(xlsx_blood.Finite.whole(21)), .Some(xlsx_blood.Finite.whole(24))] },
+                    pptx_blood.Series { name: "South", values: [.Some(xlsx_blood.Finite.whole(10)), .Some(xlsx_blood.Finite.whole(16)), .Some(xlsx_blood.Finite.whole(19))] },
+                ],
+            )?
+            d.set_chart(s.id, next)?
+        }
+    }
+    d.finish(.Presentation)?.file.clone()
+}
+
+fn rgb(red: u8, green: u8, blue: u8) -> pptx_blood.Rgb { pptx_blood.Rgb { red, green, blue } }
+
+fn box_at(x: f64, y: f64, w: f64, h: f64) -> Option<pptx_blood.Area> {
+    pptx_blood.Area.of(pptx_blood.Length.points(x)?, pptx_blood.Length.points(y)?, pptx_blood.Length.points(w)?, pptx_blood.Length.points(h)?)
+}
+
+/// Opens a deck, changes its first text if it has one, adds a chart to its first slide, and saves it.
+pub fn edited_deck(move file: Vec<u8>) -> (Vec<u8>, str) {
+    try { (edit_deck_with(move file, pptx_blood.Limits {})?, "") } catch {
+        pptx_blood.FileRefusal { code, message, .. } => ([], "${code.name()}: $message"),
+        pptx_blood.ChangeRefusal { code, message, .. } => ([], "${code.name()}: $message"),
+    }
+}
+
+/// Reads every slide of a deck, changes its first slide, adds a chart and saves it within `limits`.
+pub fn deck_in_worker(move file: Vec<u8>, limits: pptx_blood.Limits) -> (str, str) {
+    try {
+        let d = pptx_blood.Deck.open(move file, limits)?
+        let slides = d.slides()
+        let shapes: u64 = 0
+        for id in slides { shapes += d.read(id)?.shapes.len() }
+        if slides.len() > 0 {
+            let first = d.read(slides[0])?
+            for s in first.shapes { if s.holds is .Text(_) { d.set_text(s.id, "Changed in worker")?; break } }
+            let charts = checks.pptx.new_charts()?
+            let _ = d.add_shape(slides[0], charts[0].clone())?
+        }
+        let done = d.finish(.Presentation)?
+        ("", "${slides.len()} slides, $shapes shapes, ${done.file.len()} bytes")
+    } catch {
+        pptx_blood.FileRefusal { code, message, .. } => ("${code.name()}: $message", ""),
+        pptx_blood.ChangeRefusal { code, message, .. } => ("${code.name()}: $message", ""),
+    }
+}
+
+fn edit_deck_with(move file: Vec<u8>, limits: pptx_blood.Limits) -> Vec<u8> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let d = pptx_blood.Deck.open(move file, limits)?
+    let slides = d.slides()
+    if slides.len() > 0 {
+        for s in d.read(slides[0])?.shapes { if s.holds is .Text(_) { d.set_text(s.id, "Changed & <checked>")?; break } }
+        let charts = checks.pptx.new_charts()?
+        let _ = d.add_shape(slides[0], charts[0].clone())?
+    }
+    d.finish(.Presentation)?.file.clone()
+}

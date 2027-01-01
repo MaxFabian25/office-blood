@@ -1,0 +1,127 @@
+/// The texts that cells share. A cell holds only the number of its text.
+namespace xlsx_blood
+
+/// The namespaces that a workbook uses.
+priv struct Known { all: opc.Spaces, main: opc.Space, relations: opc.Space, rich: opc.Space, choices: opc.Space }
+
+priv fn known_spaces() -> Known {
+    let all = opc.Spaces.new()
+    let main = all.add("http://schemas.openxmlformats.org/spreadsheetml/2006/main")
+    let relations = all.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships")
+    let rich = all.add("http://schemas.microsoft.com/office/spreadsheetml/2017/richdata")
+    let choices = all.add("http://schemas.openxmlformats.org/markup-compatibility/2006")
+    Known { all, main, relations, rich, choices }
+}
+
+/// All of them in one text, with the end of each.
+priv struct SharedTexts { ends: Vec<u32>, all: str }
+
+priv fn text_count(t: SharedTexts) -> u64 { t.ends.len() }
+
+@inline
+priv fn text_at(t: SharedTexts, i: u64) -> view str { t.all[(if i == 0 { 0 } else { t.ends[i - 1].to_u64() })..t.ends[i].to_u64()] }
+
+/// Starts to read a part whose first element is `root`, in the namespace of spreadsheets.
+priv fn open_part(package: opc.Package, part: opc.PartName, known: Known, root: str) -> opc.Cursor fails { opc.Refused, FileRefusal } {
+    let c = package.cursor(part, known.all)?
+    if !starts_with(mut c, known.main, root)? { fail bad_part(part.text(), 0, "its first element isn't <$root>") }
+    let wanted = wanted_type(root)
+    let kind = package.content_type(part) ?? ""
+    if wanted.len() > 0 && !std.text.eq_ignore_ascii_case(kind, "${SPREADSHEET}$wanted") { fail bad_part(part.text(), 0, "the file calls its type \"${opc.short(kind)}\", and Excel repairs a file that does") }
+    c
+}
+
+/// Goes to the first element of a part and says whether it is this one. A relation can call any part anything, such as a sheet the
+/// list of texts, so nothing is read, replaced or removed for its relation alone.
+priv fn starts_with(mut c: opc.Cursor, space: opc.Space, root: str) -> bool fails { opc.Refused } { let first = c.next()?; first is .Open { space: found, .. } && found == space && c.name_is(root) }
+
+/// The type that a part with this first element has to have. Excel repairs or refuses a file in which one of these three has another,
+/// and reads a sheet, a list of metadata and the chain of formulas whatever their type is.
+priv fn wanted_type(root: str) -> str { match root { "styleSheet" => "styles+xml", "sst" => "sharedStrings+xml", "table" => "table+xml", _ => "" } }
+
+/// A part that is read as a list, such as the workbook itself. A cell never comes from one, so its limit is far lower.
+priv fn open_list(package: opc.Package, limits: Limits, part: opc.PartName, known: Known, root: str) -> opc.Cursor fails { opc.Refused, FileRefusal } {
+    let size = package.size(part)?
+    if size > limits.package.list_bytes {
+        fail refuse_file(.TooLarge, part.text(), 0, "${opc.short(part.text())} unpacks to ${opc.grouped(size)} bytes. The limit for it is ${opc.grouped(limits.package.list_bytes)}.")
+    }
+    open_part(package, part, known, root)?
+}
+
+@inline
+priv fn keeps_space(c: opc.Cursor) -> bool { c.attribute_in(opc.Space.xml(), "space") is .Some(word) && word == "preserve" }
+
+/// Adds the text of the element that was opened last to `out`, as Excel reads it, and goes on behind its end. False when
+/// `out` would hold more than `most` bytes.
+@inline
+priv fn read_text(mut c: opc.Cursor, mut piece: std.bytes.Bytes, mut out: std.bytes.Bytes, most: u64) -> bool fails { opc.Refused } {
+    let keep = keeps_space(c)
+    piece.clear()
+    if out.len() > most || !collect(mut c, mut piece, most - out.len())? { return false }
+    push_unescaped(mut out, if keep { piece.view_of() } else { trim(piece.view_of()) })
+    true
+}
+
+/// Adds the text of the element that was opened last as it is in the XML, without the elements inside it. False when it is
+/// longer than `most` bytes, because a small file can unpack to a text that fills the memory.
+@inline
+priv fn collect(mut c: opc.Cursor, mut piece: std.bytes.Bytes, most: u64) -> bool fails { opc.Refused } {
+    loop {
+        match c.next()? {
+            .Text { .. } => { c.text(mut piece); if piece.len() > most { return false } },
+            .Close { .. } | .End => return true,
+            .Open { .. } => c.skip()?,
+        }
+    }
+}
+
+/// Reads the texts inside an `<si>` or an `<is>`, whose tag was opened last. Formatting is passed over, and so are the reading
+/// aids of Japanese texts. False when `out` would hold more than `most` bytes.
+priv fn read_item(mut c: opc.Cursor, main: opc.Space, mut piece: std.bytes.Bytes, mut out: std.bytes.Bytes, most: u64) -> bool fails { opc.Refused } {
+    let inside: u64 = 1
+    while inside > 0 {
+        match c.next()? {
+            .Open { space, .. } => {
+                if space == main && c.name_is("t") { if !read_text(mut c, mut piece, mut out, most)? { return false } }
+                else if space == main && c.name_is("r") { inside += 1 }
+                else { c.skip()? }
+            },
+            .Close { .. } => inside -= 1,
+            .Text { .. } => {},
+            .End => break,
+        }
+    }
+    true
+}
+
+priv fn read_shared(mut b: Book, part: opc.PartName, known: Known) -> SharedTexts fails { opc.Refused, FileRefusal } {
+    let c = open_part(b.package, part, known, "sst")?
+    let main = known.main
+    // The texts are never longer than their part. A buffer that grew would be there twice for a moment.
+    let room = std.num.min(size_of(b, part), b.left.memory)
+    let (ends, all, piece): (Vec<u32>, std.bytes.Bytes, std.bytes.Bytes) = ([], std.bytes.Bytes.with_capacity(room), std.bytes.Bytes.new())
+    loop {
+        match c.next()? {
+            .Open { space, .. } => {
+                if space != main || !c.name_is("si") { c.skip()?; continue }
+                let before = all.len()
+                if !read_item(mut c, main, mut piece, mut all, std.num.min(before + b.left.memory, 0xffffffff))? { fail too_much_memory(b.left, "the texts that its cells share") }
+                // The end of a text takes 4 bytes, and as many again while the list grows.
+                keep(mut b.left, all.len() - before + 8, "the texts that its cells share")?
+                ends.push(all.len().to_u32())
+            },
+            .Text { .. } | .Close { .. } => {},
+            .End => return SharedTexts { ends, all: all.into_str_lossy() },
+        }
+    }
+}
+
+/// The address that the workbook gives its own elements. The strict form of the standard has another one than Excel's usual.
+priv fn main_namespace(b: Book) -> str fails { opc.Refused } {
+    let xml = b.package.xml(b.main)?
+    let root = next_tag(xml, 0)
+    let tag = xml[root..tag_end(xml, root)]
+    let prefix = prefix_of(tag)
+    let name = if prefix.len() == 0 { "xmlns" } else { "xmlns:${prefix[0..prefix.len() - 1]}" }
+    if find_attribute(tag, name) is .Some(f) { as_text(tag[f.from..f.to]) } else { "http://schemas.openxmlformats.org/spreadsheetml/2006/main" }
+}

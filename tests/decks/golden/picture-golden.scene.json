@@ -1,0 +1,95 @@
+{
+  "lineage": "7001808f-b68f-4670-9f21-5b13c44acec0",
+  "export_id": "97b4897e6f5a7f1de9abc0159afe62d8363aabf22cad1ce0b50bc4d678f07883",
+  "committed_at": "2026-11-19T14:16:22Z",
+  "width": 9144000,
+  "height": 5143500,
+  "theme": {
+    "title_font": "Arial",
+    "body_font": "Arial",
+    "foreground": [23, 36, 60],
+    "background": [255, 255, 255],
+    "accent": [49, 91, 166]
+  },
+  "sections": [
+    {
+      "id": "pictures",
+      "name": "Pictures",
+      "slides": [
+        {
+          "id": "photo-slide",
+          "layout": "content",
+          "title": {
+            "rect": { "x": 406400, "y": 228600, "w": 8331200, "h": 711200 },
+            "text": {
+              "runs": {
+                "Uniform": {
+                  "style": {
+                    "face": { "family": "Arial", "measured": null },
+                    "points_hundredths": 2000,
+                    "color": [23, 36, 60],
+                    "bold": false,
+                    "italic": false,
+                    "language": "en-GB"
+                  },
+                  "paragraphs": [
+                    { "lines": ["A staged picture"], "align": "Left" }
+                  ]
+                }
+              },
+              "insets": [0, 0, 0, 0],
+              "policy": "Planned",
+              "anchor": "Top"
+            }
+          },
+          "number": {
+            "rect": { "x": 7924800, "y": 4546600, "w": 812800, "h": 457200 },
+            "text": {
+              "runs": {
+                "Uniform": {
+                  "style": {
+                    "face": { "family": "Arial", "measured": null },
+                    "points_hundredths": 1000,
+                    "color": [73, 86, 109],
+                    "bold": false,
+                    "italic": false,
+                    "language": "en-GB"
+                  },
+                  "paragraphs": [{ "lines": ["1"], "align": "Left" }]
+                }
+              },
+              "insets": [0, 0, 0, 0],
+              "policy": "Planned",
+              "anchor": "Top"
+            }
+          },
+          "source": null,
+          "tracker": [],
+          "parts": [
+            {
+              "id": "photo",
+              "role": "body",
+              "rect": { "x": 406400, "y": 1016000, "w": 1524000, "h": 1524000 },
+              "description": "A single dot.",
+              "decorative": false,
+              "content": {
+                "Picture": {
+                  "format": "Png",
+                  "bytes": [
+                    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68,
+                    82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0, 0, 0, 181, 28, 12, 2,
+                    0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0,
+                    1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68,
+                    174, 66, 96, 130
+                  ],
+                  "crop": [0, 0, 0, 0]
+                }
+              }
+            }
+          ],
+          "notes": []
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+/// What the host of WebAssembly calls. It imports nothing. The host sends a file in pieces and takes the reply in pieces, so that the memory of
+/// the module, which never shrinks, holds a file only once.
+namespace office_kernel
+
+/// A call that is to come: its request, or why it is refused already, and the files so far.
+struct Sent { request: Result<Request, Reply>, files: Vec<Vec<u8>>, sizes: Sizes }
+
+/// Starts a call with its request, and returns its number. 0 means that there is no memory for it.
+@export("office_start")
+pub fn office_start(request: [u8]) -> u64 { match std.hot.try_box_new(Sent { request: read_request(request), files: [], sizes: Sizes {} }) { .Ok(number) => number, .Err(_) => 0 } }
+
+/// Starts the next file of a call. 0 means that the call is refused, so the host sends no more and asks for the reply. Nothing is reserved for a
+/// file before its size fits into the limits.
+@export("office_file")
+pub fn office_file(started: u64, size: u64) -> u32 {
+    std.hot.try_with_box_mut<Sent, u32>(started) { s => {
+        let refused: Option<Reply> = if s.request is .Ok(r) { refuse_size(r, mut s.sizes, size) } else { return 0 }
+        if refused is .Some(reply) { s.request = .Err(Reply { text: reply.text.clone(), bytes: [] }); return 0 }
+        s.files.push(Vec.with_capacity<u8>(size))
+        1
+    } } ?? 0
+}
+
+/// The next bytes of the file that was started last.
+@export("office_give")
+pub fn office_give(started: u64, piece: [u8]) {
+    let _ = std.hot.try_with_box_mut<Sent, ()>(started) { s => if s.files.len() > 0 { let last = s.files.len() - 1; s.files[last].push_bytes(piece) } }
+}
+
+/// Does the call, and returns the number of its reply, or 0 when there is no such call.
+@export("office_call")
+pub fn office_call(started: u64) -> u64 {
+    let .Some(sent) = std.hot.try_box_into_inner<Sent>(started) else { return 0 }
+    let Sent { request, files, .. } = move sent
+    let reply = match move request { .Ok(r) => reply_to(r, move files), .Err(refused) => refused }
+    match std.hot.try_box_new(move reply) { .Ok(number) => number, .Err(_) => 0 }
+}
+
+/// The length of the JSON of a reply for the part 0, and of its bytes for the part 1.
+@export("office_length")
+pub fn office_length(reply: u64, part: u32) -> u64 { std.hot.try_with_box<Reply, u64>(reply) { r => if part == 0 { r.text.len() } else { r.bytes.len() } } ?? 0 }
+
+/// Copies a part of a reply, from the byte `from` on, and returns how many bytes it copied.
+@export("office_take")
+pub fn office_take(reply: u64, part: u32, from: u64, mut out: [u8]) -> u64 {
+    let piece = std.hot.try_with_box<Reply, Vec<u8>>(reply) { r => {
+        let all: [u8] = if part == 0 { r.text } else { r.bytes.view_of() }
+        let start = std.num.min(from, all.len)
+        all[start..std.num.min(all.len, start + out.len)].to_vec()
+    } } ?? []
+    for i in 0..piece.len() { out[i] = piece[i] }
+    piece.len()
+}

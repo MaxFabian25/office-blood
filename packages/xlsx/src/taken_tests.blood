@@ -1,0 +1,29 @@
+namespace xlsx_blood
+
+/// Two names of each line are the same to Excel, and none of two lines are. It repairs a workbook with two sheets, tables or columns of one line.
+test "names that Excel takes for the same are taken" {
+    let lines: Vec<Vec<str>> = [
+        ["Data", "data", "DATA", "da\u{ad}ta", "Da\u{34f}ta", "\u{feff}Data", "Da\u{200d}ta"], ["Da ta"], ["Da-ta"], ["Da\u{200b}ta"], ["Date"],
+        ["Straße", "STRASSE", "strasse", "Stra\u{1e9e}e"], ["Strase"], ["Ærø", "AERØ", "aerø"], ["Aero"], ["Ǽ", "ǽ", "æ\u{301}", "ae\u{301}"], ["á\u{65}"], ["ﬁx", "FIX"], ["Fi"], ["kg", "㎏"],
+        ["Résumé", "RÉSUMÉ", "Re\u{301}sume\u{301}", "re\u{301}sumé"], ["Resume"], ["Resumé"], ["Rèsumé"], ["Ka\u{308}se", "Käse", "KÄSE"], ["Ko\u{308}se", "Köse"], ["Kase"], ["Ka\u{301}se"], ["Naïve café", "nai\u{308}ve cafe\u{301}"], ["Naive cafe"],
+        ["a\u{323}\u{302}x", "a\u{302}\u{323}x", "ậx", "ạ\u{302}x", "â\u{323}x"], ["ạx"], ["âx"], ["å", "a\u{30a}", "\u{212b}"], ["Σίσυφος", "ΣΊΣΥΦΟΣ", "σίσυφοσ"], ["Σίσυφο"], ["Ҙ", "ҙ"], ["µ"], ["μ", "Μ"], ["ſ"], ["s"], ["\u{5e9}\u{5c1}x", "\u{5e9}\u{5c1}X", "\u{fb2a}x"], ["\u{5e9}\u{5bc}\u{5c1}x", "\u{5e9}\u{5c1}\u{5bc}x"], ["\u{5e9}\u{5c2}x"], ["ά", "\u{1f71}", "α\u{301}"], ["①", "¹", "➊"], ["②"], ["x²"], ["x2"], ["İ"], ["ı"], ["i", "I"],
+        ["\u{1f600}"], ["\u{1f601}"], ["\u{d55c}"], ["\u{1112}\u{1161}\u{11ab}"],
+    ]
+    for i in 0..lines.len() {
+        for one in lines[i] {
+            let t = no_taken([0; 32])
+            take_name(mut t, one)
+            for k in 0..lines.len() { for other in lines[k] { assert "$one, $other: ${is_taken(t, other)}" == "$one, $other: ${i == k}" } }
+        }
+    }
+}
+
+test "the tables of characters are in order, and what stands for a character stands for itself" {
+    for i in 1..NOTHING.len() { assert NOTHING[i - 1].1 + 1 < NOTHING[i].0 && NOTHING[i].0 <= NOTHING[i].1 }
+    for i in 1..MARKS.len() { assert MARKS[i - 1].0 < MARKS[i].0 && MARKS[i].1 > 0 }
+    for i in 0..PARTS.len() {
+        let (c, first, second, _) = PARTS[i]
+        assert i == 0 || PARTS[i - 1].0 < c
+        assert parts_in(first, PARTS).is_none() && mark_in(first, MARKS).is_none() && !is_unread(first, NOTHING) && second < 0x80
+    }
+}

@@ -1,0 +1,145 @@
+/// Prints everything that the Excel package reads from a workbook, one thing on each line, so that another reader's answer
+/// can be compared with it.
+namespace checks.xlsx
+
+/// A text on one line.
+fn put_text(mut out: std.bytes.Bytes, text: str) {
+    for i in 0..text.len() {
+        match text.byte(i) {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            b => out.push_byte(b),
+        }
+    }
+}
+
+fn put_number(mut out: std.bytes.Bytes, n: u64) { out.push_byte(9); out.push_str("$n") }
+
+fn put_field(mut out: std.bytes.Bytes, text: str) { out.push_byte(9); put_text(mut out, text) }
+
+/// A date as year, month, day, hour, minute, second and millisecond, without zeros in front.
+fn date_text(dated: xlsx_blood.Dated) -> str {
+    match dated {
+        .Moment(m) => { let p = m.parts(); "${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}.${p.millisecond}" },
+        .LeapDay1900 => "1900-2-29",
+        .TimeOfDay { milliseconds } => "time ${clock(milliseconds)}",
+        .Elapsed { .. } => "length",
+    }
+}
+
+fn clock(ms: u32) -> str { "${ms / 3600000}:${ms / 60000 % 60}:${ms / 1000 % 60}.${ms % 1000}" }
+
+fn put_sheet(book: xlsx_blood.Book, sheet: xlsx_blood.SheetId, mut out: std.bytes.Bytes) fails { xlsx_blood.FileRefusal } {
+    let cells = book.cells(sheet)?
+    while cells.next()? is .Some(cell) {
+        if cells.formula()? is .Some(formula) {
+            out.push_str("F")
+            put_number(mut out, cell.place.row().to_u64())
+            put_number(mut out, cell.place.column().to_u64())
+            put_field(mut out, formula.text)
+            put_field(mut out, match formula.fills { .Itself => "", .Spill(area) => "spill ${area.text()}", .Fixed(area) => "fixed ${area.text()}", .WhatIf(area) => "what-if ${area.text()}" })
+            out.push_byte(10)
+        }
+        let .Some(value) = cell.value else { continue }
+        out.push_str("C")
+        put_number(mut out, cell.place.row().to_u64())
+        put_number(mut out, cell.place.column().to_u64())
+        match value {
+            .Number(n) => {
+                if book.dated(cell)? is .Some(dated) { out.push_str("\td"); put_number(mut out, n.value().to_bits()); put_field(mut out, date_text(dated)) }
+                else { out.push_str("\tn"); put_number(mut out, n.value().to_bits()) }
+            },
+            .Text(text) => { out.push_str("\ts"); put_field(mut out, text) },
+            .Bool(yes) => out.push_str(if yes { "\tb\t1" } else { "\tb\t0" }),
+            .Error(e) => { out.push_str("\te"); put_field(mut out, e.text()) },
+            .NewError(e) => { out.push_str("\tw"); put_field(mut out, e.text()) },
+        }
+        out.push_byte(10)
+    }
+}
+
+/// How many cells each sheet has. It holds only what the package holds itself, so the test of hostile files counts nothing else.
+pub fn count(move file: Vec<u8>, limits: xlsx_blood.Limits, mut out: Vec<(str, u64)>) fails { xlsx_blood.FileRefusal } {
+    let book = xlsx_blood.Book.open(move file, limits)?
+    for sheet in book.sheets() {
+        let cells = book.cells(sheet)?
+        let n: u64 = 0
+        while cells.next()? is .Some(_) { n += 1 }
+        out.push((book.sheet_name(sheet)?.to_owned(), n))
+    }
+}
+
+/// How much of each kind a workbook has. A long name or text in it changes none of these numbers, unless a part of the workbook lost
+/// its connection to the others.
+struct Found { sheets: u64 = 0, names: u64 = 0, tables: u64 = 0, columns: u64 = 0, cells: u64 = 0, numbers: u64 = 0, texts: u64 = 0, others: u64 = 0, spilled: u64 = 0, formulas: u64 = 0, fills: u64 = 0, dates: u64 = 0, formats: u64 = 0, linked: u64 = 0 }
+
+/// Reads everything that a program can ask for and keeps nothing. The answer is the first refusal, or nothing, and what doesn't
+/// depend on it is read anyway. The second one says how much there was.
+pub fn read_through(move file: Vec<u8>, limits: xlsx_blood.Limits) -> (str, str) {
+    let book = match try xlsx_blood.Book.open(move file, limits) { .Ok(book) => book, .Err(r) => { return (sentence(r), "") } }
+    let refused = ""
+    let f = Found {}
+    for name in book.names() { f.names += 1; if name.formula.contains("[Prices") { f.linked += 1 } }
+    f.sheets = book.other_sheets().len()
+    let tables: Vec<str> = []
+    match try book.tables() { .Ok(all) => for t in all { f.columns += t.columns.len(); tables.push(t.name.clone()) }, .Err(r) => note(mut refused, r) }
+    for name in tables { match try book.table(name) { .Ok(_) => f.tables += 1, .Err(r) => note(mut refused, r) } }
+    for sheet in book.sheets() {
+        f.sheets += 1
+        match try by_cell(book, sheet, mut f) { .Ok(_) => {}, .Err(r) => note(mut refused, r) }
+        match try by_column(book, sheet) { .Ok(_) => {}, .Err(r) => note(mut refused, r) }
+    }
+    (refused, "${f.sheets} sheets, ${f.names} names, ${f.tables} tables, ${f.columns} columns, ${f.cells} cells, ${f.numbers} numbers, ${f.texts} texts, ${f.others} others, ${f.spilled} new errors, ${f.formulas} formulas, ${f.fills} filling, ${f.dates} dates, ${f.formats} formats, ${f.linked} linked")
+}
+
+fn sentence(r: xlsx_blood.FileRefusal) -> str { "${r.code.name()}: ${r.message}" }
+
+fn note(mut refused: str, r: xlsx_blood.FileRefusal) { if refused.len() == 0 { refused = sentence(r) } }
+
+fn by_cell(book: xlsx_blood.Book, sheet: xlsx_blood.SheetId, mut f: Found) fails { xlsx_blood.FileRefusal } {
+    let _ = book.sheet(book.sheet_name(sheet)?)?
+    let cells = book.cells(sheet)?
+    while cells.next()? is .Some(cell) {
+        f.cells += 1
+        match cell.value { .None => {}, .Some(.Number(_)) => f.numbers += 1, .Some(.Text(_)) => f.texts += 1, .Some(.NewError(_)) => f.spilled += 1, .Some(_) => f.others += 1 }
+        if cells.formula()? is .Some(formula) {
+            f.formulas += 1
+            if formula.fills != .Itself { f.fills += 1 }
+            if formula.text.contains("[Prices") { f.linked += 1 }
+        }
+        if book.dated(cell)?.is_some() { f.dates += 1 }
+        if book.format(cell.style)? != "General" { f.formats += 1 }
+    }
+}
+
+fn by_column(book: xlsx_blood.Book, sheet: xlsx_blood.SheetId) fails { xlsx_blood.FileRefusal } {
+    let cells = book.cells(sheet)?
+    let batch = xlsx_blood.Batch.new()
+    while cells.next_batch(8192, mut batch)? {}
+}
+
+/// Everything in a workbook. A sheet that is refused gives a line with the reason, and the others go on.
+pub fn all(move file: Vec<u8>, mut out: std.bytes.Bytes) fails { xlsx_blood.FileRefusal } {
+    let book = xlsx_blood.Book.open(move file, xlsx_blood.Limits {})?
+    for sheet in book.sheets() {
+        out.push_str("S")
+        put_field(mut out, book.sheet_name(sheet)?)
+        out.push_str(match book.visible(sheet)? { .Shown => "\tshown\n", .Hidden => "\thidden\n", .VeryHidden => "\tvery hidden\n" })
+        match try put_sheet(book, sheet, mut out) { .Ok(_) => {}, .Err(refused) => { out.push_str("R"); put_field(mut out, "${refused.code.name()}: ${refused.message}"); out.push_byte(10) } }
+    }
+    for name in book.other_sheets() { out.push_str("O"); put_field(mut out, name); out.push_byte(10) }
+    for name in book.names() { out.push_str("N"); put_field(mut out, name.name); put_field(mut out, name.formula); out.push_byte(10) }
+    match try book.tables() {
+        .Ok(tables) => for t in tables {
+            out.push_str("T")
+            put_field(mut out, t.name)
+            put_field(mut out, book.sheet_name(t.sheet)?)
+            put_field(mut out, if t.data() is .Some(area) { area.text() } else { "" })
+            for column in t.columns { put_field(mut out, column) }
+            out.push_byte(10)
+        },
+        .Err(refused) => { out.push_str("R"); put_field(mut out, "${refused.code.name()}: ${refused.message}"); out.push_byte(10) },
+    }
+}

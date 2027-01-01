@@ -1,0 +1,14 @@
+/// A program and a WebAssembly module that the tests of this repository run. Not a package for others.
+Package {
+    name: "checks"
+    entry: "checks.main.main"
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi { symbols: ["check_*", "clock"] }
+    deps: [
+        Dep { name: "opc" }
+        Dep { name: "xlsx_blood" }
+        Dep { name: "pptx_blood" }
+        Dep { name: "office_kernel" }
+        Dep { name: "zip", source: .Blood, caps: [] }
+    ]
+}

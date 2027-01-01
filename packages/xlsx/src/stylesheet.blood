@@ -1,0 +1,335 @@
+/// The styles of a workbook, and new ones made from them. A style that is there never changes, because other cells may use it.
+namespace xlsx_blood
+
+/// The most styles in one workbook, together with those that the named ones are made from. Excel's own page says 65,490, but the one
+/// that was asked opens no file with 65,434, and one with 65,430.
+priv const MAX_STYLES: u64 = 65400
+
+/// The most number formats of a workbook's own. Excel has room for 200 to 250, depending on its language, and repairs a file
+/// with more. The one that was asked has room for 206.
+priv const MAX_FORMATS: u64 = 200
+
+/// The lists of the part, in the order of the standard.
+priv const ORDER: [str; 11] = ["numFmts", "fonts", "fills", "borders", "cellStyleXfs", "cellXfs", "cellStyles", "dxfs", "tableStyles", "colors", "extLst"]
+
+/// Those that a new style adds to: where they stand in `ORDER`, and what their entries are called.
+priv const LISTS: [(u64, str); 5] = [(0, "numFmt"), (1, "font"), (2, "fill"), (3, "border"), (5, "xf")]
+priv const FORMATS: u64 = 0
+priv const FONTS: u64 = 1
+priv const FILLS: u64 = 2
+priv const BORDERS: u64 = 3
+priv const STYLES: u64 = 4
+
+priv const FIRST_STYLE: str = "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
+
+/// What a list holds at least once something is added to it. The first two fills are Excel's own.
+priv fn first_entries(list: u64) -> Vec<str> {
+    match list {
+        FONTS => ["<font><sz val=\"11\"/><name val=\"Calibri\"/></font>"],
+        FILLS => ["<fill><patternFill patternType=\"none\"/></fill>", "<fill><patternFill patternType=\"gray125\"/></fill>"],
+        BORDERS => ["<border/>"],
+        STYLES => [FIRST_STYLE],
+        _ => [],
+    }
+}
+
+/// A list such as `<fonts>`. When it isn't there, `from` says where it belongs. `places` finds an entry by its hash, once one is
+/// looked for.
+priv struct Listed { is_there: bool, from: u64, tag_to: u64, close: u64, to: u64, entries: Vec<(u64, u64)>, added: Vec<str>, is_indexed: bool, places: Map<u64, u32> }
+
+priv struct Stylesheet {
+    /// The part, or nothing when the workbook has none.
+    part: Option<opc.PartName>
+    xml: Vec<u8>
+    prefix: str
+    lists: Vec<Listed>
+    /// How many styles the named ones are made from.
+    named: u64
+    known: Map<(u32, Style), u32>
+    /// What the edit has left of the limits, and what makes a hash here differ from one in any other file.
+    left: Budget
+    seed: u64
+    /// The number of each format by its code, and which numbers are taken, once a format is looked for.
+    has_formats: bool
+    formats: std.SecureMap<str, u32>
+    taken: std.SecureMap<u32, u32>
+    next_format: u32
+    /// Whether a cell with a style is locked in a protected sheet, as far as somebody asked.
+    locked: Map<u32, bool>
+}
+
+priv fn no_list(from: u64) -> Listed { Listed { is_there: false, from, tag_to: 0, close: 0, to: 0, entries: [], added: [], is_indexed: false, places: Map.new<u64, u32>() } }
+
+priv fn read_stylesheet(b: Book, known: Known, left: Budget) -> Stylesheet fails { opc.Refused, FileRefusal } {
+    let out = Stylesheet {
+        part: .None, xml: [], prefix: "", lists: [no_list(NOWHERE) for _ in LISTS], named: 0, known: Map.new<(u32, Style), u32>(), left, seed: std.hash.xxh64(b.digest, 0), has_formats: false,
+        formats: std.SecureMap.with_key<str, u32>(map_key(b.digest)), taken: std.SecureMap.with_key<u32, u32>(map_key(b.digest)), next_format: 164, locked: Map.new<u32, bool>(),
+    }
+    let .Some(part) = only_part(b.package.relations(b.main)?, "styles")? else {
+        let (head, middle) = ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<styleSheet xmlns=\"${main_namespace(b)?}\">", "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>")
+        let text = "$head$middle</styleSheet>"
+        for i in 0..LISTS.len() { out.lists[i].from = if i == STYLES { head.len() + middle.len() } else { head.len() } }
+        out.xml = bytes_of(text)
+        out.named = 1
+        return out
+    }
+    let c = open_list(b.package, b.limits, part, known, "styleSheet")?
+    out.xml = b.package.xml(part)?
+    out.part = .Some(part.clone())
+    let root = next_tag(out.xml, 0)
+    let tag: Vec<u8> = out.xml.view_range(root, tag_end(out.xml, root)).to_vec()
+    out.prefix = prefix_of(tag)
+    if is_empty_tag(tag) {
+        out.xml = opened(tag)
+        for i in 0..LISTS.len() { out.lists[i].from = out.xml.len() }
+        out.xml.push_str("</${as_text(name_of(tag))}>")
+        return out
+    }
+    loop {
+        match c.next()? {
+            .Open { space, from, to, .. } => {
+                let rank = ORDER.len()
+                for i in 0..ORDER.len() { if space == known.main && c.name_is(ORDER[i]) { rank = i } }
+                let is_read = false
+                for i in 0..LISTS.len() {
+                    if out.lists[i].is_there {
+                        if LISTS[i].0 == rank { fail bad_part(part.text(), from, "it has two lists called <${ORDER[rank]}>") }
+                        continue
+                    }
+                    if LISTS[i].0 < rank { out.lists[i].from = std.num.min(out.lists[i].from, from) }
+                    if LISTS[i].0 == rank { out.lists[i] = read_entries(mut c, known, LISTS[i].1, from, to)?; is_read = true; keep(mut out.left, 16 * out.lists[i].entries.len(), "its styles")? }
+                }
+                if rank < ORDER.len() && ORDER[rank] == "cellStyleXfs" { out.named += read_entries(mut c, known, "xf", from, to)?.entries.len(); is_read = true }
+                if !is_read { c.skip()? }
+            },
+            .Close { from, .. } => for i in 0..LISTS.len() { if !out.lists[i].is_there { out.lists[i].from = std.num.min(out.lists[i].from, from) } },
+            .Text { .. } => {},
+            .End => return out,
+        }
+    }
+}
+
+priv const NOWHERE: u64 = 0xffffffffffffffff
+
+/// Reads the places of the entries in the list whose tag was opened last.
+priv fn read_entries(mut c: opc.Cursor, known: Known, name: str, from: u64, tag_to: u64) -> Listed fails { opc.Refused } {
+    let out = Listed { is_there: true, tag_to, close: tag_to, to: tag_to, ..no_list(from) }
+    loop {
+        match c.next()? {
+            .Open { space, from: start, .. } => {
+                if space == known.main && c.name_is(name) { out.entries.push((start, skip_to(mut c)?)) }
+                else if space == known.choices && (c.name_is("AlternateContent") || c.name_is("Fallback")) { continue }
+                else { c.skip()? }
+            },
+            .Close { space, from: close, to } => if space != known.choices { out.close = close; out.to = to; return out },
+            .Text { .. } => {},
+            .End => return out,
+        }
+    }
+}
+
+/// Goes behind the end of the element that was opened last, and gives that place.
+priv fn skip_to(mut c: opc.Cursor) -> u64 fails { opc.Refused } {
+    let inside: u64 = 1
+    loop {
+        match c.next()? {
+            .Open { .. } => inside += 1,
+            .Close { to, .. } => { inside -= 1; if inside == 0 { return to } },
+            .Text { .. } => {},
+            .End => return 0,
+        }
+    }
+}
+
+priv fn count_of(l: Listed) -> u64 { l.entries.len() + l.added.len() }
+
+priv fn entry_of_list(s: Stylesheet, list: u64, i: u64) -> str { as_text(entry_bytes(s, list, i)) }
+
+priv fn entry_bytes(s: Stylesheet, list: u64, i: u64) -> [u8] {
+    let l = s.lists[list]
+    if i < l.entries.len() { s.xml.view_range(l.entries[i].0, l.entries[i].1) } else if i < count_of(l) { l.added[i - l.entries.len()] } else { b"" }
+}
+
+/// Puts into a list what it needs before anything else.
+priv fn pad(mut s: Stylesheet, list: u64) {
+    let first = first_entries(list)
+    while count_of(s.lists[list]) < first.len() { let next = prefixed(first[count_of(s.lists[list])], s.prefix); s.lists[list].added.push(next) }
+}
+
+/// The number of an entry in its list. It is added unless the list has the same one already.
+priv fn place_entry(mut s: Stylesheet, list: u64, entry: str) -> u64 fails { FileRefusal } {
+    pad(mut s, list)
+    let count = count_of(s.lists[list])
+    if !s.lists[list].is_indexed {
+        keep(mut s.left, 32 * count, "its styles")?
+        s.lists[list].is_indexed = true
+        for i in 0..count {
+            let key = std.hash.xxh64(entry_bytes(s, list, i), s.seed)
+            if !s.lists[list].places.contains(key) { s.lists[list].places.insert(key, i.to_u32()) }
+        }
+    }
+    let key = std.hash.xxh64(entry, s.seed)
+    if s.lists[list].places.lookup(key) is .Some(at) && std.bytes.eq(entry_bytes(s, list, at.to_u64()), entry) { return at.to_u64() }
+    keep(mut s.left, ENTRY + entry.len(), "its new styles")?
+    s.lists[list].added.push(entry.clone())
+    s.lists[list].places.insert(key, count.to_u32())
+    count
+}
+
+/// The number of the style that `base` becomes with this change. When the workbook has no room for it, the end of a sentence about that.
+priv fn derive(mut s: Stylesheet, base: u32, change: Style) -> Result<u32, str> fails { FileRefusal } {
+    if s.known.lookup((base, change.clone())) is .Some(id) { return .Ok(id) }
+    // A style names an entry of each of these, so none of them can be missing.
+    for i in 0..LISTS.len() { if !s.lists[i].is_there { pad(mut s, i) } }
+    pad(mut s, STYLES)
+    let old = entry_of_list(s, STYLES, if base.to_u64() < count_of(s.lists[STYLES]) { base.to_u64() } else { 0 })
+    let p = s.prefix.clone()
+    keep(mut s.left, 2 * ENTRY, "its new styles")?
+    spend(mut s.left, old.len(), "its new styles")?
+    let parts: Vec<(str, str)> = []
+    let tag: Vec<u8> = opened(old[0..tag_end(old, 0)])
+    if change.format is .Some(code) { set_number(mut tag, "numFmtId", "applyNumberFormat", format_number(mut s, code)? ?? return .Err("a new number format. The workbook has ${s.formats.len()} of its own already, and Excel has room for $MAX_FORMATS")) }
+    if change.bold.is_some() || change.italic.is_some() || change.half_points.is_some() || change.font.is_some() || change.color.is_some() {
+        let font = with_font(entry_of_list(s, FONTS, number_in(tag, "fontId")), change, p)
+        spend(mut s.left, font.len(), "its new styles")?
+        set_number(mut tag, "fontId", "applyFont", place_entry(mut s, FONTS, font)?)
+    }
+    if change.fill is .Some(color) {
+        let fill = prefixed("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"${color_code(color)}\"/><bgColor indexed=\"64\"/></patternFill></fill>", p)
+        set_number(mut tag, "fillId", "applyFill", place_entry(mut s, FILLS, fill)?)
+    }
+    if change.top.is_some() || change.right.is_some() || change.bottom.is_some() || change.left.is_some() {
+        let border = with_lines(entry_of_list(s, BORDERS, number_in(tag, "borderId")), change, p)
+        spend(mut s.left, border.len(), "its new styles")?
+        set_number(mut tag, "borderId", "applyBorder", place_entry(mut s, BORDERS, border)?)
+    }
+    if change.horizontal.is_some() || change.vertical.is_some() || change.wrap.is_some() {
+        tag = with_attribute(tag, "applyAlignment", .Some("1"))
+        parts.push(("alignment", with_alignment(old, change, p)))
+    }
+    let rest = old[tag_end(old, 0)..old.len()]
+    let whole = if rest.len() == 0 { "${as_text(tag)}</${as_text(name_of(old))}>" } else { "${as_text(tag)}$rest" }
+    let id = place_entry(mut s, STYLES, with_children(whole, ["alignment", "protection", "extLst"], parts))?
+    if id >= s.lists[STYLES].entries.len() && id + s.named >= MAX_STYLES { return .Err("one style more than the ${opc.grouped(MAX_STYLES)} that Excel has room for") }
+    s.known.insert((base, change.clone()), id.to_u32())
+    .Ok(id.to_u32())
+}
+
+priv fn number_in(tag: [u8], name: str) -> u64 { if find_attribute(tag, name) is .Some(f) { (small(tag[f.from..f.to]) ?? 0).to_u64() } else { 0 } }
+
+priv fn set_number(mut tag: Vec<u8>, name: str, applied: str, number: u64) {
+    tag = with_attribute(tag, name, .Some("$number"))
+    tag = with_attribute(tag, applied, .Some("1"))
+}
+
+/// The number of a format, which is one of Excel's own, one of the workbook or a new one. `.None` when there is no room for a new one.
+priv fn format_number(mut s: Stylesheet, code: str) -> Option<u64> fails { FileRefusal } {
+    if !s.has_formats { read_format_numbers(mut s)? }
+    // Excel shows the others of its own in the way of the user's country. A workbook can give one of these numbers another meaning.
+    for number in [0u32, 1, 2, 3, 4, 9, 10, 11, 12, 13, 49] { if built_in(number) is .Some(own) && own == code && !s.taken.contains(number) { return .Some(number.to_u64()) } }
+    let written = opc.escape_attribute(with_escapes(code))
+    if s.formats.get_cloned_str(written) is .Some(number) { return .Some(number.to_u64()) }
+    // Excel leaves the numbers up to 163 to itself, and takes 65,536 as 0.
+    while s.taken.contains(s.next_format) { s.next_format += 1 }
+    let number = s.next_format
+    if number > 65535 || s.formats.len() >= MAX_FORMATS { return .None }
+    let _ = place_entry(mut s, FORMATS, prefixed("<numFmt numFmtId=\"$number\" formatCode=\"$written\"/>", s.prefix))?
+    s.taken.insert(number, 0)
+    s.formats.insert(written, number)
+    .Some(number.to_u64())
+}
+
+/// Learns which formats the workbook has. Of two with one number, Excel goes by the last, so the first can't be used again.
+priv fn read_format_numbers(mut s: Stylesheet) fails { FileRefusal } {
+    s.has_formats = true
+    let count = count_of(s.lists[FORMATS])
+    let highest: u32 = 163
+    for i in 0..count {
+        let number = number_in(entry_bytes(s, FORMATS, i), "numFmtId").to_u32()
+        highest = std.num.max(highest, number)
+        s.taken.insert(number, i.to_u32())
+    }
+    if highest < 65535 { s.next_format = highest + 1 }
+    for i in 0..count {
+        let entry = entry_bytes(s, FORMATS, i)
+        let number = number_in(entry, "numFmtId").to_u32()
+        let .Some(f) = find_attribute(entry, "formatCode") else { continue }
+        let code = as_text(entry[f.from..f.to])
+        if s.taken.get_cloned(number) != .Some(i.to_u32()) || s.formats.contains_str(code) { continue }
+        keep(mut s.left, 2 * ENTRY + code.len(), "its number formats")?
+        s.formats.insert(code, number)
+    }
+}
+
+priv fn with_font(old: str, change: Style, prefix: str) -> str {
+    let parts: Vec<(str, str)> = []
+    if change.bold is .Some(yes) { parts.push(("b", if yes { prefixed("<b/>", prefix) } else { "" })) }
+    if change.italic is .Some(yes) { parts.push(("i", if yes { prefixed("<i/>", prefix) } else { "" })) }
+    if change.half_points is .Some(n) { parts.push(("sz", prefixed("<sz val=\"${n / 2}${if n % 2 == 1 { ".5" } else { "" }}\"/>", prefix))) }
+    if change.color is .Some(color) { parts.push(("color", prefixed("<color rgb=\"${color_code(color)}\"/>", prefix))) }
+    if change.font is .Some(name) {
+        parts.push(("name", prefixed("<name val=\"${opc.escape_attribute(with_escapes(name))}\"/>", prefix)))
+        // They describe the old font.
+        for x in ["family", "charset", "scheme"] { parts.push((x.clone(), "")) }
+    }
+    with_children(if old.len() > 0 { old.clone() } else { prefixed(first_entries(FONTS)[0], prefix) }, ["b", "i", "strike", "condense", "extend", "outline", "shadow", "u", "vertAlign", "sz", "color", "name", "family", "charset", "scheme"], parts)
+}
+
+priv fn with_lines(old: str, change: Style, prefix: str) -> str {
+    let parts: Vec<(str, str)> = []
+    // The strict form of the standard calls the left side the start.
+    for x in [("left", "start", change.left), ("right", "end", change.right), ("top", "", change.top), ("bottom", "", change.bottom)] {
+        let .Some(line) = x.2 else { continue }
+        parts.push((x.0.clone(), prefixed(if line == .None { "<${x.0}/>" } else { "<${x.0} style=\"${line_word(line)}\"><color indexed=\"64\"/></${x.0}>" }, prefix)))
+        parts.push((x.1.clone(), ""))
+    }
+    with_children(if old.len() > 0 { old.clone() } else { prefixed("<border/>", prefix) }, ["start", "left", "end", "right", "top", "bottom", "diagonal", "vertical", "horizontal"], parts)
+}
+
+priv fn with_alignment(style: str, change: Style, prefix: str) -> str {
+    let tag: Vec<u8> = bytes_of(prefixed("<alignment/>", prefix))
+    for c in children_of(style) { if local_name(style[c.0..c.1]) == "alignment" { tag = bytes_of(style[c.0..c.1]) } }
+    if change.horizontal is .Some(h) { tag = with_attribute(tag, "horizontal", .Some(horizontal_word(h))) }
+    if change.vertical is .Some(v) { tag = with_attribute(tag, "vertical", .Some(vertical_word(v))) }
+    if change.wrap is .Some(yes) { tag = with_attribute(tag, "wrapText", .Some(if yes { "1" } else { "0" })) }
+    as_text(tag)
+}
+
+/// Whether a cell with this style is locked once its sheet is protected. It is, unless the style says no.
+priv fn is_locked(mut s: Stylesheet, style: u32) -> bool {
+    if s.locked.lookup(style) is .Some(yes) { return yes }
+    let yes = says_locked(s, style)
+    s.locked.insert(style, yes)
+    yes
+}
+
+priv fn says_locked(s: Stylesheet, style: u32) -> bool {
+    let entry = entry_of_list(s, STYLES, style.to_u64())
+    if entry.len() == 0 { return true }
+    for c in children_of(entry) {
+        let child = entry[c.0..c.1]
+        if local_name(child) == "protection" && find_attribute(child, "locked") is .Some(f) { return says_yes(.Some(as_text(child[f.from..f.to]))) }
+    }
+    true
+}
+
+/// The part with the new styles in it, or `.None` when nothing was added.
+priv fn stylesheet_xml(s: Stylesheet) -> Option<Vec<u8>> {
+    // Where each piece goes, and its turn when two go to the same place.
+    let pieces: Vec<(u64, u64, u64, str)> = []
+    for i in 0..LISTS.len() {
+        let l = s.lists[i]
+        if l.added.len() == 0 { continue }
+        let added = ""
+        for x in l.added { added.push(x) }
+        if !l.is_there { let name = "${s.prefix}${ORDER[LISTS[i].0]}"; pieces.push((l.from, i, l.from, "<$name count=\"${count_of(l)}\">$added</$name>")); continue }
+        let tag = s.xml.view_range(l.from, l.tag_to)
+        pieces.push((l.from, i, l.tag_to, as_text(opened(with_attribute(tag, "count", .Some("${count_of(l)}"))))))
+        pieces.push((l.close, i, l.close, if is_empty_tag(tag) { "$added</${as_text(name_of(tag))}>" } else { added }))
+    }
+    if pieces.len() == 0 { return .None }
+    pieces.sort_by_key { p => (p.0, p.1) }
+    let sorted: Vec<(u64, u64, str)> = []
+    for p in pieces { sorted.push((p.0, p.2, p.3.clone())) }
+    .Some(spliced(s.xml, sorted))
+}

@@ -1,0 +1,7 @@
+/// Reads, checks and changes the files of Office: a ZIP archive of parts, the relations between them and their types.
+Package {
+    name: "opc"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "xml", source: .Blood, caps: [] }]
+}

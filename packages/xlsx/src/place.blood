@@ -1,0 +1,209 @@
+/// Where a cell is, and rectangles of cells.
+namespace xlsx_blood
+
+priv const ROWS: u32 = 1048576
+priv const COLUMNS: u32 = 16384
+
+/// A cell from A1 to XFD1048576. `Place.at` and `Place.parse` make one only for a cell that Excel has. A place is smaller
+/// than another when it comes first in a file: by its row, then by its column.
+@derive(Copy, Eq, Hash, Ord, Show)
+pub struct Place { priv row: u32, priv column: u32 }
+
+/// The cell in this row and column, both counted from 0. So `Place.at(0, 0)` is A1.
+///
+/// ```blood
+/// assert xlsx_blood.Place.at(6, 1) == xlsx_blood.Place.parse("B7")
+/// assert xlsx_blood.Place.at(1048576, 0).is_none()
+/// ```
+@inline
+pub fn Place.at(row: u32, column: u32) -> Option<Place> {
+    if row < ROWS && column < COLUMNS { .Some(Place { row, column }) } else { .None }
+}
+
+/// The cell with this name. As in Excel, letters can be small and dollar signs change nothing.
+///
+/// ```blood
+/// assert xlsx_blood.Place.parse("$$b$$7") == xlsx_blood.Place.parse("B7")
+/// assert xlsx_blood.Place.parse("XFE1").is_none()
+/// ```
+pub fn Place.parse(text: [u8]) -> Option<Place> {
+    let i: u64 = 0
+    let .Some(column) = read_column(text, mut i) else { return .None }
+    let .Some(row) = read_row(text, mut i) else { return .None }
+    if i != text.len { return .None }
+    .Some(Place { row: row.at, column: column.at })
+}
+
+/// One half of a reference, such as `$B` or `7`. It is counted from 0.
+@derive(Copy, Eq)
+priv struct Half { at: u32, fixed: bool }
+
+/// Reads a column at `i` and goes on behind it. Without one, `i` stays where it was.
+@inline
+priv fn read_column(text: [u8], mut i: u64) -> Option<Half> {
+    let at = i
+    let fixed = at < text.len && text[at] == '$'
+    if fixed { at += 1 }
+    let first = at
+    let n: u32 = 0
+    while at < text.len && at < first + 3 {
+        let letter = text[at] | 32
+        if letter < 'a' || letter > 'z' { break }
+        n = n * 26 + (letter - 96).to_u32()
+        at += 1
+    }
+    if at == first || n > COLUMNS { return .None }
+    i = at
+    .Some(Half { at: n - 1, fixed })
+}
+
+/// Reads a row at `i` and goes on behind it. Without one, `i` stays where it was.
+@inline
+priv fn read_row(text: [u8], mut i: u64) -> Option<Half> {
+    let at = i
+    let fixed = at < text.len && text[at] == '$'
+    if fixed { at += 1 }
+    let first = at
+    let n: u32 = 0
+    while at < text.len && at < first + 7 {
+        let digit = text[at]
+        if digit < '0' || digit > '9' { break }
+        n = n * 10 + (digit - 48).to_u32()
+        at += 1
+    }
+    if at == first || n == 0 || n > ROWS { return .None }
+    i = at
+    .Some(Half { at: n - 1, fixed })
+}
+
+/// The row, counted from 0. Excel shows one more.
+///
+/// ```blood
+/// fn is_header(place: xlsx_blood.Place) -> bool { place.row() == 0 }
+/// ```
+@inline
+pub fn Place.row(p: Place) -> u32 { p.row }
+
+/// The column, counted from 0. So it is 1 for B.
+///
+/// ```blood
+/// fn is_price(place: xlsx_blood.Place) -> bool { place.column() == 1 }
+/// ```
+@inline
+pub fn Place.column(p: Place) -> u32 { p.column }
+
+/// The name that Excel shows, such as `B7`.
+///
+/// ```blood
+/// if xlsx_blood.Place.at(6, 27) is .Some(place) { assert place.text() == "AB7" } else { assert false }
+/// ```
+pub fn Place.text(p: Place) -> str {
+    let out = std.bytes.Bytes.new()
+    push_place(mut out, p)
+    out.into_str_lossy()
+}
+
+@inline
+priv fn push_place(mut out: std.bytes.Bytes, p: Place) {
+    push_column(mut out, p.column)
+    out.push_u64(p.row.to_u64() + 1)
+}
+
+@inline
+priv fn push_column(mut out: std.bytes.Bytes, column: u32) {
+    // AAA is 702 and AA is 26. The first letter of each length counts from 0 there.
+    if column >= 702 { out.push_byte(65 + ((column - 702) / 676).to_u8()) }
+    if column >= 26 { out.push_byte(65 + ((column - 26) / 26 % 26).to_u8()) }
+    out.push_byte(65 + (column % 26).to_u8())
+}
+
+/// A rectangle of cells. Its first corner is never below or to the right of its last.
+@derive(Copy, Eq, Hash, Show)
+pub struct Area { priv first: Place, priv last: Place }
+
+/// The rectangle between two corners, in any order.
+///
+/// ```blood
+/// fn both(a: xlsx_blood.Place, b: xlsx_blood.Place) { assert xlsx_blood.Area.between(a, b) == xlsx_blood.Area.between(b, a) }
+/// ```
+pub fn Area.between(a: Place, b: Place) -> Area {
+    Area {
+        first: Place { row: std.num.min(a.row, b.row), column: std.num.min(a.column, b.column) },
+        last: Place { row: std.num.max(a.row, b.row), column: std.num.max(a.column, b.column) },
+    }
+}
+
+/// The rectangle with this name, such as `A1:D9`. A single cell is one too.
+///
+/// ```blood
+/// assert xlsx_blood.Area.parse("D9:A1") == xlsx_blood.Area.parse("A1:D9")
+/// assert xlsx_blood.Area.parse("B2") == xlsx_blood.Area.parse("B2:B2")
+/// ```
+pub fn Area.parse(text: [u8]) -> Option<Area> {
+    let colon = std.bytes.find_byte(text, 0, text.len, ':')
+    let .Some(a) = Place.parse(text[0..colon]) else { return .None }
+    if colon == text.len { return .Some(Area { first: a, last: a }) }
+    let .Some(b) = Place.parse(text[colon + 1..text.len]) else { return .None }
+    .Some(Area.between(a, b))
+}
+
+/// The corner at the top left.
+///
+/// ```blood
+/// fn header_row(table: xlsx_blood.Area) -> u32 { table.first().row() }
+/// ```
+pub fn Area.first(a: Area) -> Place { a.first }
+
+/// The corner at the bottom right.
+///
+/// ```blood
+/// fn last_row(table: xlsx_blood.Area) -> u32 { table.last().row() }
+/// ```
+pub fn Area.last(a: Area) -> Place { a.last }
+
+/// Whether a cell is in the rectangle.
+///
+/// ```blood
+/// if xlsx_blood.Area.parse("A1:D9") is .Some(area) && xlsx_blood.Place.parse("D9") is .Some(place) {
+///     assert area.contains(place)
+/// } else { assert false }
+/// ```
+@inline
+pub fn Area.contains(a: Area, p: Place) -> bool {
+    p.row >= a.first.row && p.row <= a.last.row && p.column >= a.first.column && p.column <= a.last.column
+}
+
+/// Whether two rectangles have a cell in common.
+///
+/// ```blood
+/// if xlsx_blood.Area.parse("A1:D9") is .Some(a) && xlsx_blood.Area.parse("D9:F12") is .Some(b) {
+///     assert a.meets(b)
+/// } else { assert false }
+/// ```
+pub fn Area.meets(a: Area, b: Area) -> bool {
+    a.first.row <= b.last.row && b.first.row <= a.last.row && a.first.column <= b.last.column && b.first.column <= a.last.column
+}
+
+/// How many cells the rectangle has.
+///
+/// ```blood
+/// if xlsx_blood.Area.parse("A1:D9") is .Some(area) { assert area.count() == 36 } else { assert false }
+/// ```
+pub fn Area.count(a: Area) -> u64 {
+    (a.last.row - a.first.row + 1).to_u64() * (a.last.column - a.first.column + 1).to_u64()
+}
+
+/// The name of the rectangle, such as `A1:D9`, or `B2` for a single cell.
+///
+/// ```blood
+/// if xlsx_blood.Area.parse("$$D$$9:$$A$$1") is .Some(area) { assert area.text() == "A1:D9" } else { assert false }
+/// ```
+pub fn Area.text(a: Area) -> str {
+    let out = std.bytes.Bytes.new()
+    push_place(mut out, a.first)
+    if a.first != a.last {
+        out.push_byte(':')
+        push_place(mut out, a.last)
+    }
+    out.into_str_lossy()
+}

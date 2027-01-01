@@ -1,0 +1,273 @@
+namespace opc.tests
+
+test "a file gives its parts in its own order, with their bytes" {
+    let picture = Item { stored: true, comment: "a picture", ..item("xl\\media\\image1.png", "not really") }
+    let folder = stored("xl/media/", "")
+    let package = open(file_of([folder, picture, item("/docProps/core.xml", "<a/>")]))?
+    let names = [name.text() for name in package.parts()]
+    assert names == ["_rels/.rels", "xl/workbook.xml", "xl/media/image1.png", "docProps/core.xml"]
+    assert text_of(package, "XL/media/Image1.png")? == "not really"
+    assert text_of(package, "docProps/core.xml")? == "<a/>"
+    assert package.size(named("docProps/core.xml"))? == 4
+    assert package.contains(named("docprops/core.xml"))
+    assert !package.contains(named("docProps/app.xml"))
+    assert !package.contains(named("xl/media"))
+}
+
+test "a descriptor behind the bytes is read in each of its forms" {
+    for sizes in [Sizes.Signed, Sizes.Bare, Sizes.SignedWide, Sizes.BareWide] {
+        let package = open(file_of([Item { sizes, ..item("a.xml", "<a>one</a>") }, Item { sizes, stored: true, ..item("b.xml", "<b/>") }]))?
+        assert text_of(package, "a.xml")? == "<a>one</a>"
+        assert text_of(package, "b.xml")? == "<b/>"
+    }
+}
+
+test "Zip64 fields and a Zip64 end are read in a small file" {
+    let items = book([Item { wide: true, ..item("a.xml", "<a>one</a>") }])
+    for wide_end in [false, true] {
+        let package = open(archive_with(items, wide_end, "made by a test"))?
+        assert text_of(package, "a.xml")? == "<a>one</a>"
+        assert package.parts().len() == 3
+    }
+}
+
+test "a file that two programs would read in two ways is refused" {
+    // The last 20 bytes in front of the end record point at a second directory.
+    let locator = "PK\u{6}\u{7}0123456789abcdef"
+    let named_twice = whole(file_of([Item { comment: "a second directory$locator", ..item("a.xml", "<a/>") }]), opc.Limits {})
+    assert named_twice.starts_with("The file is damaged at byte ") && named_twice.ends_with(": it has two directories.")
+    assert whole(file_of([Item { comment: "${locator}x", ..item("a.xml", "<a/>") }]), opc.Limits {}) == "read"
+    // Python and libarchive follow a name in an extra field, and most others don't.
+    for (other_name, listed_name, says) in [("a.xml", "a.xml", "read"), ("", "b.xml", ": it gives a.xml a second name."), ("b.xml", "", "The file is damaged: the archive gives a.xml a second name."), ("", "a.xm", ": it gives a.xml a second name.")] {
+        assert whole(file_of([Item { other_name: other_name.clone(), listed_name: listed_name.clone(), ..item("a.xml", "<a/>") }]), opc.Limits {}).ends_with(says)
+    }
+}
+
+test "a refusal names its part as a whole, and its sentence shows the start" {
+    let long = "${"a".repeat(200)}.xml"
+    let .Err(refused) = try open(file_of([]))?.bytes(named(long)) else { assert false; return }
+    assert refused.part == long && refused.message() == "This file has no part ${"a".repeat(80)}…."
+}
+
+fn why(move file: Vec<u8>) -> opc.Why {
+    match try read_all(move file, opc.Limits {}) { .Ok(_) => opc.Why.MissingPart, .Err(refused) => refused.why }
+}
+
+test "a file that is no archive says what it is" {
+    let old = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".to_vec()
+    for _ in 0..600 { old.push(0) }
+    let locked = old.clone()
+    locked.push_bytes(b"E\0n\0c\0r\0y\0p\0t\0e\0d\0P\0a\0c\0k\0a\0g\0e\0")
+    assert why(old.clone()) == opc.Why.OldFormat
+    assert why(locked.clone()) == opc.Why.Encrypted
+    assert whole(move locked, opc.Limits {}) == "This file has a password. Open it in Office, remove the password and save it again."
+    assert whole([], opc.Limits {}) == "This is not an Office file. It is empty."
+    assert why(std.bytes.of_str("Just a text that is long enough for an end record.")) == opc.Why.NotAPackage
+    let whole_file = file_of([])
+    assert whole(whole_file.view_of()[0..whole_file.len() - 30].to_vec(), opc.Limits {}) == "The file is damaged: its end is missing. It may be a download that was cut off."
+    let longer = whole_file.clone()
+    for _ in 0..3 { longer.push('x') }
+    assert whole(move longer, opc.Limits {}) == "The file is damaged at byte ${whole_file.len()}: it goes on behind its end."
+    assert whole(archive_with([item("readme.txt", "hello")], false, ""), opc.Limits {}) == "This is not an Office file. It is a ZIP archive without a list of types ([Content_Types].xml)."
+}
+
+test "line ends, spaces and zeros behind the end are no harm, and anything else is" {
+    for comment in ["", "a comment\n"] {
+        let file = archive_with(book([]), false, comment)
+        // Some programs fill a file up with zeros. A comment and what follows it can have 65,535 bytes together, as far as others look for the end.
+        for tail in ["\n", "\r\n", "\0\0\0\0", " ".repeat(22), "\0".repeat(65535 - comment.len())] {
+            let longer = file.clone()
+            longer.push_str(tail)
+            assert whole(longer.clone(), opc.Limits {}) == "read"
+            // They stay where they are, after a change too.
+            assert opc.Change.of(open(longer.clone())?).finish()? == longer
+            let change = opc.Change.of(open(longer)?)
+            change.replace(named("xl/workbook.xml"), b"<new/>")?
+            let after = change.finish()?
+            assert after.view_of()[after.len() - comment.len() - tail.len()..after.len()].to_vec() == std.bytes.of_str("$comment$tail") && whole(after, opc.Limits {}) == "read"
+        }
+        for tail in ["\nx", "x\n", "${"\0".repeat(40)}x"] {
+            let longer = file.clone()
+            longer.push_str(tail)
+            assert whole(move longer, opc.Limits {}) == "The file is damaged at byte ${file.len()}: it goes on behind its end."
+        }
+        let twice = file.clone()
+        twice.push('\n')
+        twice.push_bytes(file.view_of())
+        assert whole(move twice, opc.Limits {}).starts_with("The file is damaged at byte ")
+        let longest = file.clone()
+        longest.push_str("\0".repeat(65536 - comment.len()))
+        assert whole(move longest, opc.Limits {}) == "The file is damaged: its end is missing. It may be a download that was cut off."
+    }
+}
+
+test "a comment can't hide a second archive" {
+    let end = std.text.from_utf8_lossy(b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0")
+    let cut_off = "The file is damaged: its end is missing. It may be a download that was cut off."
+    // Programs that take the last end record would read the parts that it leads to, and others the parts of the first one. The two numbers
+    // behind it promise a comment of its own.
+    for (comment, says) in [("$end\0\0", "The file is damaged at byte "), ("$end\0\0\n", "The file is damaged at byte "), ("$end\x05\0", cut_off.clone()), ("${end}ab and more", cut_off)] {
+        assert whole(archive_with(book([]), false, comment), opc.Limits {}).starts_with(says)
+    }
+}
+
+/// The refusal of a file in which some bytes were changed: from the start of the `nth` place that holds `mark`.
+fn lie(file: Vec<u8>, mark: [u8], nth: u64, skip: u64, with: [u8]) -> str {
+    let out = file.clone()
+    let at = at_nth(file, mark, nth) + skip
+    for i in 0..with.len { out[at + i] = with[i] }
+    whole(move out, opc.Limits {})
+}
+
+const LOCAL_HEAD: [u8; 4] = b"PK\x03\x04"
+const ENTRY_HEAD: [u8; 4] = b"PK\x01\x02"
+const END_HEAD: [u8; 4] = b"PK\x05\x06"
+
+test "a header that disagrees with the directory is refused and named" {
+    let file = file_of([stored("a.xml", "<a>one</a>")])
+    let two_ways = "The file is damaged: the archive describes a.xml in two different ways."
+    let two_sizes = "The file is damaged: the archive gives a.xml two different sizes."
+    assert lie(file, LOCAL_HEAD, 3, 0, b"PK\x03\x04") == "read"
+    assert lie(file, LOCAL_HEAD, 3, 8, b"\x08\0") == two_ways
+    assert lie(file, LOCAL_HEAD, 3, 30, b"b") == two_ways
+    assert lie(file, LOCAL_HEAD, 3, 6, b"\x01\x08") == two_ways
+    assert lie(file, LOCAL_HEAD, 3, 6, b"\x08\x08") == two_ways
+    assert lie(file, LOCAL_HEAD, 3, 14, b"\0\0\0\0") == two_sizes
+    assert lie(file, LOCAL_HEAD, 3, 18, b"\x09") == two_sizes
+    assert lie(file, LOCAL_HEAD, 3, 22, b"\x09") == two_sizes
+    assert lie(file, LOCAL_HEAD, 3, 0, b"XX") == "The file is damaged: a.xml isn't where the archive says."
+    assert lie(file, LOCAL_HEAD, 3, 28, b"\xff\xff") == "The file is damaged: a.xml is cut off."
+}
+
+test "a descriptor that disagrees with the directory is refused" {
+    let file = file_of([Item { sizes: .Signed, ..item("a.xml", "<a>one</a>") }])
+    let two_sizes = "The file is damaged: the archive gives a.xml two different sizes."
+    let mark = b"PK\x07\x08"
+    assert lie(file, mark, 0, 0, mark) == "read"
+    assert lie(file, mark, 0, 4, b"\0\0") == two_sizes
+    assert lie(file, mark, 0, 8, b"\0") == two_sizes
+    assert lie(file, mark, 0, 12, b"\0") == two_sizes
+}
+
+test "an entry that can't be true is refused" {
+    let file = file_of([stored("a.xml", "<a>one</a>")])
+    assert lie(file, ENTRY_HEAD, 3, 0, b"XX").contains("an entry of its directory doesn't start here")
+    assert lie(file, ENTRY_HEAD, 3, 32, b"\xff\xff").contains("an entry reaches past the end of its directory")
+    assert lie(file, ENTRY_HEAD, 3, 24, b"\x0b") == "The file is damaged: the archive gives a.xml an impossible size."
+    assert lie(file, ENTRY_HEAD, 2, 24, b"\0\0\x0f") == "The file is damaged: the archive gives xl/workbook.xml an impossible size."
+    assert lie(file, ENTRY_HEAD, 3, 8, b"\x01") == "a.xml is locked with a password, which Office doesn't do. Unpack the file and pack it again without one."
+    assert lie(file, ENTRY_HEAD, 3, 8, b"\x20") == "a.xml is packed in a way that Office doesn't use."
+    assert lie(file, ENTRY_HEAD, 3, 10, b"\x09") == "a.xml is packed with method 9. Office uses only DEFLATE, or none."
+    assert lie(file, ENTRY_HEAD, 3, 34, b"\x01") == "This is one piece of an archive that was split into several."
+    assert lie(file, ENTRY_HEAD, 3, 42, b"\xff\xff\xff\xff") == "The file is damaged at byte ${at_nth(file, ENTRY_HEAD, 3)}: the Zip64 field of a.xml is missing."
+}
+
+test "an end record that can't be true is refused" {
+    let file = file_of([])
+    assert lie(file, END_HEAD, 0, 4, b"\x01").contains("one piece of an archive")
+    assert lie(file, END_HEAD, 0, 8, b"\x02").contains("one piece of an archive")
+    assert lie(file, END_HEAD, 0, 8, b"\x02\0\x02").contains("its directory is longer than its parts")
+    assert lie(file, END_HEAD, 0, 8, b"\x04\0\x04").contains("an entry of its directory doesn't start here")
+    assert lie(file, END_HEAD, 0, 8, b"\xf0\0\xf0").contains("it promises 240 parts, more than its directory has room for")
+    assert lie(file, END_HEAD, 0, 12, b"\0\0").contains("its directory isn't where the end of the file says")
+    assert lie(file, END_HEAD, 0, 16, b"\0\0").contains("its directory isn't where the end of the file says")
+    let wide = archive_with(book([]), true, "")
+    let mark = b"PK\x06\x06"
+    assert lie(wide, mark, 0, 0, mark) == "read"
+    assert lie(wide, mark, 0, 0, b"XX").contains("its Zip64 record isn't where the file says")
+    assert lie(wide, mark, 0, 4, b"\x2d").contains("its Zip64 record has the wrong length")
+    assert lie(wide, mark, 0, 24, b"\x02").contains("its two end records disagree")
+    assert lie(wide, END_HEAD, 0, 8, b"\x03\0\x03\0") == "read"
+    assert lie(wide, END_HEAD, 0, 8, b"\x02\0\x02\0").contains("its two end records disagree")
+    assert lie(wide, mark, 0, 48, b"\x01").contains("its directory isn't where the end of the file says")
+    assert lie(wide, mark, 0, 52, b"\x01") == "This file is built for more than 4 GB, which this package doesn't read."
+}
+
+test "two parts can't share bytes or a name" {
+    let file = file_of([stored("a.xml", "<a>one</a>"), stored("b.xml", "<a>one</a>")])
+    let shared = file.clone()
+    // The first record gets the length of both, as in an archive that unpacks to more than it should.
+    let entry = at_nth(file, ENTRY_HEAD, 3)
+    let local = at_nth(file, LOCAL_HEAD, 3)
+    for at in [entry + 20, entry + 24, local + 18, local + 22] { shared[at] = 40 }
+    assert whole(move shared, opc.Limits {}).contains("two parts share the same bytes")
+    assert whole(file_of([item("xl/a.xml", "<a/>"), item("xl/A.xml", "<a/>")]), opc.Limits {}).contains("it has two parts with the name xl/A.xml")
+    assert whole(file_of([item("xl/a.xml", "<a/>"), item("/xl\\%61.xml", "<a/>")]), opc.Limits {}).contains("it has two parts with the name")
+}
+
+test "an entry whose name no part can have stays, and is no part" {
+    for name in ["xl//b.xml", "./xl/b.xml", "//xl/b.xml", "xl/.../b.xml", "xl/b.xml/", "/", ""] {
+        let other = stored(name, "what it holds")
+        for items in [[other.clone(), item("xl/a.xml", "<a/>")], [item("xl/a.xml", "<a/>"), other.clone()]] {
+            let package = open(file_of(items.to_vec()))?
+            assert [p.text() for p in package.parts()] == ["_rels/.rels", "xl/workbook.xml", "xl/a.xml"] && text_of(package, "xl/a.xml")? == "<a/>"
+            let change = opc.Change.of(move package)
+            change.replace(named("xl/a.xml"), b"<new/>")?
+            let after = change.finish()?
+            assert std.bytes.find(after, 0, after.len(), b"what it holds") < after.len() && whole(after.clone(), opc.Limits {}) == "read"
+            assert text_of(open(move after)?, "xl/a.xml")? == "<new/>"
+        }
+    }
+}
+
+test "an entry that another program could take for a part is refused" {
+    for (name, part) in [
+        ("xl//a.xml", "xl/a.xml"), ("xl\\\\a.xml", "xl/a.xml"), ("./xl/a.xml", "xl/a.xml"), ("//XL/%61.xml", "XL/%61.xml"), ("xl/.../a.xml", "xl/a.xml"), ("xl/a.xml/", "xl/a.xml"),
+        ("xl//_rels/b.xml.rels", "xl/_rels/b.xml.rels"), ("_rels/.rels/", "_rels/.rels"), ("//[content_types].xml", "[content_types].xml"),
+    ] {
+        // Some programs read the first of the two, and others the last.
+        for items in [[item(name, "<other/>"), item("xl/a.xml", "<a/>")], [item("xl/a.xml", "<a/>"), item(name, "<other/>")]] {
+            let says = whole(file_of(items.to_vec()), opc.Limits {})
+            assert says.starts_with("The file is damaged at byte ") && says.ends_with(": the name \"$name\" could be taken for $part.")
+        }
+    }
+}
+
+test "a name with a control character, a step back or another encoding is refused" {
+    for name in ["a\tb.xml", "xl/workbook.xml\0", "xl//\u{7f}"] {
+        assert whole(file_of([item(name, "<a/>")]), opc.Limits {}).contains("has a control character")
+    }
+    for name in ["../a.xml", "xl/../xl/a.xml", "xl\\..\\a.xml", "xl/.."] {
+        assert whole(file_of([item(name, "<a/>")]), opc.Limits {}).contains("goes back a folder")
+    }
+    assert whole(file_of([item("a\tb.xml", "<a/>")]), opc.Limits {}).contains("the name \"a?b.xml\" has")
+    assert whole(file_of([Item { name: [0x61, 0xff], data: [] }]), opc.Limits {}).ends_with(": the name of a part isn't in UTF-8.")
+    // A long name with characters that would confuse a terminal is cut and cleaned in the sentence.
+    let long = "\u{202e}x"
+    for _ in 0..100 { long.push("y") }
+    long.push("\n")
+    let sentence = whole(file_of([item(long, "")]), opc.Limits {})
+    assert sentence.contains("\"?xyyy") && sentence.contains("…") && sentence.len() < 200
+}
+
+test "each limit lets the last honest file through and refuses the next one" {
+    let items = book([item("a.xml", "<a>one</a>")])
+    let file = archive_with(items, false, "")
+    let sizes = [x.data.len() for x in items]
+    let all: u64 = 0
+    for n in sizes { all += n }
+    let types = sizes[0]
+    assert whole(file.clone(), opc.Limits { file_bytes: file.len(), part_bytes: types, whole_bytes: types, all_bytes: all, list_bytes: types, parts: 4, ..opc.Limits {} }) == "read"
+    assert whole(file.clone(), opc.Limits { file_bytes: file.len() - 1, ..opc.Limits {} }) == "The file has ${file.len()} bytes. The limit is ${file.len() - 1}."
+    assert whole(file.clone(), opc.Limits { part_bytes: types - 1, ..opc.Limits {} }) == "[Content_Types].xml unpacks to $types bytes. The limit for one part is ${types - 1}."
+    assert whole(file.clone(), opc.Limits { all_bytes: all - 1, ..opc.Limits {} }) == "The parts of this file unpack to more than ${all - 1} bytes, the limit for all of them."
+    assert whole(file.clone(), opc.Limits { parts: 3, ..opc.Limits {} }) == "The file has 4 parts. The limit is 3."
+    assert whole(file.clone(), opc.Limits { list_bytes: types - 1, ..opc.Limits {} }) == "[Content_Types].xml unpacks to $types bytes. The limit for reading it is ${types - 1}."
+    assert whole(file.clone(), opc.Limits { whole_bytes: 9, ..opc.Limits {} }).contains("The limit for reading it is 9.")
+    // 1,048,576 is easier to read than 1048576.
+    assert whole(Vec.filled<u8>(1048577, 0), opc.Limits { file_bytes: 1048576, ..opc.Limits {} }) == "The file has 1,048,577 bytes. The limit is 1,048,576."
+}
+
+test "a Zip64 field that is too short is refused" {
+    let file = file_of([Item { wide: true, ..item("a.xml", "<a>one</a>") }])
+    // The field of the entry follows its name and an unknown field of five bytes, and says that it has 24 bytes.
+    assert lie(file, ENTRY_HEAD, 3, 46 + 5 + 5 + 2, b"\x18") == "read"
+    assert lie(file, ENTRY_HEAD, 3, 46 + 5 + 5 + 2, b"\x08").contains("a Zip64 field is too short")
+}
+
+test "the limits are the ones that the documentation names" {
+    let all = opc.Limits {}
+    assert all.file_bytes == 512 * 1048576 && all.part_bytes == 1024 * 1048576 && all.whole_bytes == 1024 * 1048576 && all.all_bytes == 2048 * 1048576
+    let worker = opc.Limits.worker()
+    assert worker.file_bytes == 20 * 1048576 && worker.whole_bytes == 32 * 1048576 && worker.parts == all.parts && worker.relations == 100000
+}

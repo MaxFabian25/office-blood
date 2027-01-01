@@ -1,0 +1,155 @@
+/// Changes workbooks as a list of jobs says, so that Excel and other readers can look at the results.
+namespace checks.edit
+
+/// One change. `place` is a cell, or the name of a table for a new row, whose values stand in `text` with `|` between them.
+@derive(std.Json)
+pub struct Step { kind: str, sheet: str, place: str, text: str }
+
+@derive(std.Json)
+pub struct Job { file: str, leave: bool, protected: bool, steps: Vec<Step> }
+
+@derive(std.Json)
+pub struct Jobs { jobs: Vec<Job> }
+
+@derive(std.Json)
+pub struct Done { file: str, refused: str, parts: Vec<str> }
+
+fn number(text: str) -> Option<xlsx_blood.Content> {
+    let value: Option<f64> = try std.num.parse_f64(text)
+    if value is .Some(value) && xlsx_blood.Finite.of(value) is .Some(n) { .Some(.Number(n)) } else { .None }
+}
+
+fn christmas() -> Option<xlsx_blood.Content> {
+    if xlsx_blood.Moment.of(xlsx_blood.Parts { year: 2026, month: 12, day: 24, hour: 18, minute: 30, second: 0, millisecond: 0 }) is .Some(m) { .Some(.Moment(m)) } else { .None }
+}
+
+/// A value of a new row: a number, a formula, a text, or nothing.
+fn value_of(text: str) -> Option<xlsx_blood.Content> {
+    if text.len() == 0 { return .None }
+    if text.starts_with("=") { return .Some(.Formula(xlsx_blood.NewFormula { text: text.clone() })) }
+    if number(text) is .Some(n) { .Some(n) } else { .Some(.Text(text.clone())) }
+}
+
+fn content_of(step: Step) -> Option<xlsx_blood.Content> {
+    match step.kind {
+        "number" => number(step.text),
+        "text" => .Some(.Text(step.text.clone())),
+        "formula" => .Some(.Formula(xlsx_blood.NewFormula { text: step.text.clone() })),
+        "spill" => .Some(.Formula(xlsx_blood.NewFormula { text: step.text.clone(), fills: true })),
+        "bool" => .Some(.Bool(step.text == "1")),
+        "error" => if xlsx_blood.ErrorCode.parse(step.text) is .Some(e) { .Some(.Error(e)) } else { .None },
+        "moment" => christmas(),
+        _ => .None,
+    }
+}
+
+fn change(mut e: xlsx_blood.Edit, step: Step) fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    if step.kind == "sheet" { let _ = e.add_sheet(step.sheet)?; return }
+    if step.kind == "append" {
+        // Without a name it is the first table, if there is one.
+        let table = step.place.clone()
+        if table.len() == 0 {
+            let all = e.book().tables()?
+            if all.len() == 0 { return }
+            table = all[0].name.clone()
+            // As many values as the table has columns.
+            let words = step.text.split("|")
+            let row: Vec<Option<xlsx_blood.Content>> = [value_of(words[i]) for i in 0..std.num.min(words.len(), all[0].columns.len())]
+            // One with a row of totals can't grow, and that isn't what this asks about.
+            if !all[0].has_totals { e.append(table, row)? }
+            return
+        }
+        let row: Vec<Option<xlsx_blood.Content>> = [value_of(word) for word in step.text.split("|")]
+        e.append(table, row)?
+        return
+    }
+    let sheets = e.book().sheets()
+    // A workbook can have nothing but charts.
+    if step.sheet.len() == 0 && sheets.len() == 0 { return }
+    let sheet = if step.sheet.len() == 0 { sheets[0] } else { e.book().sheet(step.sheet)? }
+    let .Some(place) = xlsx_blood.Place.parse(step.place) else { return }
+    if content_of(step) is .Some(content) { e.put(sheet, place, content)?; return }
+    let plain = xlsx_blood.Style {}
+    let blue = xlsx_blood.Color { red: 31, green: 78, blue: 121 }
+    match step.kind {
+        "clear" => e.clear(sheet, place)?,
+        "bold" => e.restyle(sheet, place, xlsx_blood.Style { bold: .Some(true), ..plain })?,
+        "format" => e.restyle(sheet, place, xlsx_blood.Style { format: .Some(step.text.clone()), ..plain })?,
+        "all" => e.restyle(sheet, place, xlsx_blood.Style {
+            format: .Some("#,##0.00 \"kr\""), bold: .Some(true), italic: .Some(true), half_points: .Some(27), font: .Some("Georgia"), color: .Some(blue), fill: .Some(xlsx_blood.Color { red: 255, green: 242, blue: 204 }),
+            top: .Some(.Thin), right: .Some(.Double), bottom: .Some(.Thick), left: .Some(.Medium), horizontal: .Some(.Center), vertical: .Some(.Top), wrap: .Some(true),
+        })?,
+        _ => {},
+    }
+}
+
+fn run(move file: Vec<u8>, job: Job) -> xlsx_blood.Edited fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    let e = xlsx_blood.Edit.of(xlsx_blood.Book.open(move file, xlsx_blood.Limits {})?)?
+    for step in job.steps { change(mut e, step)? }
+    e.finish(xlsx_blood.EditOptions { recalculate: if job.leave { .Leave } else { .OnOpen }, even_if_protected: job.protected })?
+}
+
+/// Formulas for one column of a sheet, from the row `first` on. `fills` says whether they may fill cells beside them.
+@derive(std.Json)
+pub struct Column { file: str, sheet: str, column: str, first: u32, fills: bool, formulas: Vec<str> }
+
+/// Why each of them was refused, or nothing for one that the new file has.
+@derive(std.Json)
+pub struct Answers { refused: Vec<str> }
+
+/// The new file with those that weren't refused, or why there is none.
+pub fn put_all(move file: Vec<u8>, c: Column) -> Result<(Vec<u8>, Answers), str> {
+    try { .Ok(put_column(move file, c)?) } catch { xlsx_blood.FileRefusal { message, .. } => .Err(message), xlsx_blood.ChangeRefusal { message, .. } => .Err(message) }
+}
+
+fn put_column(move file: Vec<u8>, c: Column) -> (Vec<u8>, Answers) fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    let e = xlsx_blood.Edit.of(xlsx_blood.Book.open(move file, xlsx_blood.Limits {})?)?
+    let (sheet, refused): (xlsx_blood.SheetId, Vec<str>) = (e.book().sheet(c.sheet)?, [])
+    for i in 0..c.formulas.len() {
+        let .Some(place) = xlsx_blood.Place.parse("${c.column}${c.first.to_u64() + i}") else { refused.push("no such cell"); continue }
+        refused.push(match try e.put(sheet, place, .Formula(xlsx_blood.NewFormula { text: c.formulas[i].clone(), fills: c.fills })) { .Ok(_) => "", .Err(why) => why.message.clone() })
+    }
+    (e.finish(xlsx_blood.EditOptions {})?.file, Answers { refused })
+}
+
+/// Makes every kind of change in the first sheet, one in every other sheet and a new row in every table, and writes the workbook. The
+/// answer is the first refusal, or nothing, and a second one says which parts changed. A change that is refused doesn't keep the others from being made.
+pub fn change_through(move file: Vec<u8>, limits: xlsx_blood.Limits) -> (str, str) {
+    let (refused, parts) = ("", "")
+    try { let e = xlsx_blood.Edit.of(xlsx_blood.Book.open(move file, limits)?)?; change_all(mut e, mut refused); for part in e.finish(xlsx_blood.EditOptions { even_if_protected: true })?.changed_parts { parts = "$parts $part" } } catch {
+        xlsx_blood.FileRefusal { code, message, .. } => refused = "${code.name()}: $message",
+        xlsx_blood.ChangeRefusal { code, message, .. } => refused = "${code.name()}: $message",
+    }
+    (refused, parts)
+}
+
+fn change_all(mut e: xlsx_blood.Edit, mut refused: str) {
+    for (kind, sheet, place, text) in [
+        ("number", "", "B2", "1"), ("text", "", "C2", "a"), ("formula", "", "D2", "SUM(A1:A2)"), ("format", "", "E2", "0.0"), ("all", "", "F2", ""), ("clear", "", "G2", ""), ("append", "", "", "1|2|3|4"), ("sheet", "Added by a test", "", ""),
+    ] {
+        try { change(mut e, Step { kind: kind.clone(), sheet: sheet.clone(), place: place.clone(), text: text.clone() })? } catch {
+            xlsx_blood.FileRefusal { code, message, .. } => if refused.len() == 0 { refused = "${code.name()}: $message" },
+            xlsx_blood.ChangeRefusal { code, message, .. } => if refused.len() == 0 { refused = "${code.name()}: $message" },
+        }
+    }
+    try { change_others(mut e)? } catch {
+        xlsx_blood.FileRefusal { code, message, .. } => if refused.len() == 0 { refused = "${code.name()}: $message" },
+        xlsx_blood.ChangeRefusal { code, message, .. } => if refused.len() == 0 { refused = "${code.name()}: $message" },
+    }
+}
+
+/// A number far below everything else in each sheet but the first, and a row of one value in each table but the first.
+fn change_others(mut e: xlsx_blood.Edit) fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    let (sheets, names) = (e.book().sheets(), [table.name.clone() for table in e.book().tables()? if !table.has_totals])
+    let .Some(below) = xlsx_blood.Place.parse("D1000000") else { return }
+    for i in 1..sheets.len() { if number("1") is .Some(one) { e.put(sheets[i], below, one)? } }
+    for i in 1..names.len() { e.append(names[i], [number("1")])? }
+}
+
+/// The new file, or nothing when the change is refused, and what `Done` says about it.
+pub fn edited(move file: Vec<u8>, job: Job) -> (Vec<u8>, Done) {
+    try { let done = run(move file, job)?; (done.file, Done { file: job.file.clone(), refused: "", parts: done.changed_parts }) } catch {
+        xlsx_blood.FileRefusal { code, message, .. } => ([], Done { file: job.file.clone(), refused: "${code.name()}: $message", parts: [] }),
+        xlsx_blood.ChangeRefusal { code, message, .. } => ([], Done { file: job.file.clone(), refused: "${code.name()}: $message", parts: [] }),
+    }
+}

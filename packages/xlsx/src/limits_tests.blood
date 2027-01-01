@@ -1,0 +1,242 @@
+namespace xlsx_blood
+
+test "the limits let an honest file through, and those of a Worker fit into 128 MB" {
+    let computer = Limits {}
+    assert computer.cells == 20000000 && computer.memory == 268435456 && computer.work == 1000000000 && computer.package == opc.Limits {}
+    let worker = Limits.worker()
+    assert worker.cells == 2000000 && worker.memory == 16777216 && worker.work == 1000000000 && worker.package == opc.Limits.worker()
+}
+
+/// The smallest limit within which `m` is read and changed, for the work or for the memory. More would be enough too, so this halves
+/// what is left.
+fn least(m: Made, steps: Vec<str>, of_work: bool) -> u64 {
+    let file = file_of(m)
+    let (from, to): (u64, u64) = (0, 65536)
+    while from < to {
+        let middle = (from + to) / 2
+        let limits = if of_work { Limits { work: middle, ..Limits {} } } else { Limits { memory: middle, ..Limits {} } }
+        if refusal_within(file, steps, limits).len() == 0 { to = middle } else { from = middle + 1 }
+    }
+    from
+}
+
+fn refusal_within(file: Vec<u8>, steps: Vec<str>, limits: Limits) -> str {
+    try { read_and_change(file.clone(), steps, limits)?; "" } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+fn read_and_change(move file: Vec<u8>, steps: Vec<str>, limits: Limits) fails { FileRefusal, ChangeRefusal } {
+    let _ = read_through(file.clone(), limits)?
+    let book = Book.open(file.clone(), limits)?
+    let _ = book.tables()?
+    if steps.len() == 0 { return }
+    let e = Edit.of(Book.open(move file, limits)?)?
+    let sheet = e.book().sheets()[0]
+    for step in steps { change(mut e, step, mut sheet)? }
+    let _ = e.finish(EditOptions {})?
+}
+
+/// What `more` takes that `less` doesn't.
+fn added(less: Made, more: Made, steps: Vec<str>, of_work: bool) -> u64 { least(more, steps, of_work) - least(less, steps, of_work) }
+
+/// A sheet with a row of `count` cells that share the formula of the first one.
+fn sharing(text: str, count: u64) -> Made {
+    let more = "<c><f t=\"shared\" si=\"0\"/></c>".repeat(count)
+    row_of("<c><f t=\"shared\" si=\"0\" ref=\"A1:Z1\">$text</f></c>$more")
+}
+
+fn leads(count: u64) -> Made {
+    let cells = ""
+    for i in 0..count { cells = "$cells<c><f t=\"shared\" si=\"$i\" ref=\"A1:Z1\">12345</f></c>" }
+    row_of(cells)
+}
+
+fn naming(list: str) -> Made { Made { after: "<definedNames>$list</definedNames>", ..one_sheet("<row/>") } }
+
+fn pointing(name: str, text: str) -> Made {
+    let m = Made { after: "<externalReferences><externalReference r:id=\"rId2\"/></externalReferences>", ..row_of(text) }
+    m = with(move m, Extra { from: "xl/workbook.xml", kind: "externalLink", name: "xl/externalLinks/externalLink1.xml", content: "${SHEET_TYPE}externalLink+xml", xml: "<externalLink xmlns=\"$MAIN\"/>" })
+    m.outside.push(("xl/externalLinks/externalLink1.xml", "externalLinkPath", "file:///C:/x/$name"))
+    m
+}
+
+test "what a file has once takes its size of the memory" {
+    let (sheet, two) = (one_sheet("<row/>"), Made { sheets: [("Data", "<row/>"), ("Sheet2", "<row/>")], ..one_sheet("<row/>") })
+    let sheet_takes = added(sheet, two, [], false)
+    let name: str = "<definedName name=\"ab\">12</definedName>"
+    let name_takes = added(naming(""), naming(name), [], false)
+    let text: str = "<si><t>12345</t></si>"
+    let text_takes = added(with(row_of(""), shared_texts("")), with(row_of(""), shared_texts(text)), [], false)
+    let formula_takes = added(leads(9), leads(10), [], false)
+    let format_takes = added(with(row_of(""), styles("")), with(row_of(""), styles("<numFmts><numFmt numFmtId=\"200\" formatCode=\"0.0\"/></numFmts>")), [], false)
+    let style_takes = added(with(row_of(""), styles("<cellXfs/>")), with(row_of(""), styles("<cellXfs><xf/></cellXfs>")), [], false)
+    let table_takes = added(sheet, with(one_sheet("<row/>"), table_part(1, 1, "Orders", "C1:C9", ["Qty"], "")), [], false)
+    let column_takes = added(with(one_sheet("<row/>"), table_part(1, 1, "Orders", "C1:C9", ["Qty"], "")), with(one_sheet("<row/>"), table_part(1, 1, "Orders", "C1:D9", ["Qty", "Price"], "")), [], false)
+    let link_takes = added(sheet, pointing("P.xlsx", ""), [], false)
+    assert "sheet ${sheet_takes}, name ${name_takes}, text ${text_takes}, formula ${formula_takes}, format ${format_takes}, style ${style_takes}, table ${table_takes}, column ${column_takes}, link ${link_takes}" == "sheet 1044, name 262, text 13, formula 133, format 134, style 16, table 655, column 133, link 398"
+}
+
+test "each sheet takes something to read, also when many of them lead to one part" {
+    let few = Limits { package: opc.Limits { all_bytes: 100000, ..opc.Limits {} }, ..Limits {} }
+    let more = ""
+    for i in 1..6 { more = "$more<sheet name=\"S$i\" sheetId=\"${i + 1}\" r:id=\"rId1\"/>" }
+    assert refusal_of(Made { more: more.clone(), ..one_sheet("<row/>") }, few) == ""
+    assert refusal_of(Made { more: "$more<sheet name=\"S6\" sheetId=\"7\" r:id=\"rId1\"/>", ..one_sheet("<row/>") }, few) == "TOO_LARGE: The sheets of this workbook take 114,688 bytes to read. The limit for all parts is 100,000."
+}
+
+test "what is done again takes steps" {
+    // The text, 16 steps for each of its pieces, and the text that comes out.
+    assert added(sharing("A1+1", 0), sharing("A1+1", 1), [], true) == 4 + 3 * 16 + 4
+    assert added(sharing("A1+1", 1), sharing("A1+1", 9), [], true) == 8 * 56
+    assert added(sharing("A1+1", 1), sharing("A1+1+1", 1), [], true) == 2 + 2 * 16 + 2
+    // Each of two sheets has its share, and the sentence names the limit that somebody set.
+    let two = Made { sheets: [("Data", sharing("A1+1", 1).sheets[0].1.clone()), ("Other", "<row/>")] }
+    assert refusal_of(two, Limits { work: 111, ..Limits {} }) == "TOO_LARGE: With the formulas of \"Data\", this workbook takes more than 111 steps of work, the limit for that."
+    assert refusal_of(two, Limits { work: 112, ..Limits {} }) == ""
+    // A formula that stands in the file costs nothing, unless it names another workbook, whose name can be long.
+    let text: str = "0123456789"
+    assert "${least(row_of("<c><f>A1+1</f></c>"), [], true)} ${least(pointing("P.xlsx", "<c><f>[1]!x</f></c>"), [], true)}" == "0 8"
+    // A text that cells share takes a step for each 16 bytes.
+    assert least(with(row_of("<c t=\"s\"><v>0</v></c><c t=\"s\"><v>0</v></c>"), shared_texts("<si><t>${text.repeat(16)}</t></si>")), [], true) == 20
+}
+
+/// A table whose third column has this formula, in a workbook with one name.
+fn calculating(formula: str, name: str) -> Made {
+    Made { after: "<definedNames><definedName name=\"$name\">1</definedName></definedNames>", ..orders("", "", "<tableColumn id=\"1\" name=\"Item\"/><tableColumn id=\"2\" name=\"Qty\"/><tableColumn id=\"3\" name=\"Total\"><calculatedColumnFormula>$formula</calculatedColumnFormula></tableColumn>") }
+}
+
+test "what a change needs and adds takes its size of the memory" {
+    // The names that a formula can use, for reading and for changing.
+    let one: str = "<definedName name=\"ab\">12</definedName>"
+    let names = added(naming(""), naming(one), ["number A1 5"], false)
+    let xf: str = "<cellXfs><xf numFmtId=\"0\" fontId=\"0\"/></cellXfs>"
+    let plain = with(row_of(""), styles("<fonts><font><sz val=\"9\"/></font></fonts>$xf"))
+    let bold = least(plain, ["bold A1"], false) - least(plain, ["number A1 1"], false)
+    // The formulas of a table are read for its first new row. Each row gets the text of them, and a cell for each value that nobody gives.
+    let table = orders("", "", "")
+    let row = least(table, ["append Orders 1"], false) - least(table, ["number F1 1"], false)
+    let rows = least(table, ["append Orders 1", "append Orders 2"], false) - least(table, ["append Orders 1"], false)
+    // The columns of a table, which a formula can name.
+    let columns = added(with(row_of(""), table_part(1, 1, "T", "A1:A2", ["ab"], "")), with(row_of(""), table_part(1, 1, "T", "A1:C2", ["ab", "cd", "ef"], "")), ["number F1 1"], false)
+    // "something is missing at its end" is kept for a row that gives no value there.
+    assert least(calculating("1+", "n"), ["append Orders 1|2|3"], false) == least(calculating("12", "n"), ["append Orders 1|2|3"], false) + 31
+    assert "names $names, bold $bold, row $row, rows $rows, columns $columns" == "names 396, bold 649, row 992, rows 578, columns 784"
+}
+
+test "the styles of a file take memory and steps in a change" {
+    let xf: str = "<cellXfs><xf numFmtId=\"0\" fontId=\"0\"/></cellXfs>"
+    // The place of each entry, of a list that the change doesn't touch.
+    let fills = [with(row_of(""), styles("<fills>${"<fill/>".repeat(n)}</fills>$xf")) for n in [2u64, 102]]
+    assert added(fills[0].clone(), fills[1].clone(), ["bold A1"], false) == 100 * 16
+    // A format is kept when the file is opened and again when a cell gets a new one.
+    let formats = [with(row_of(""), styles("<numFmts><numFmt numFmtId=\"200\" formatCode=\"0.0\"/>$more</numFmts>$xf")) for more in ["", "<numFmt numFmtId=\"201\" formatCode=\"0.00\"/>"]]
+    let (opened, changed) = (added(formats[0].clone(), formats[1].clone(), ["bold A1"], false), added(formats[0].clone(), formats[1].clone(), ["format A1 0.000"], false))
+    // The lines of a cell are written out again.
+    let borders = [with(row_of(""), styles("<borders><border>$inside</border></borders>$xf")) for inside in ["", "<diagonal/>"]]
+    let lines = added(borders[0].clone(), borders[1].clone(), ["line A1"], true)
+    assert "opened $opened, changed $changed, lines $lines" == "opened 152, changed 444, lines 11"
+}
+
+test "a text that cells share is read no further than the memory goes" {
+    // The rest of this part is broken, which only a reader that goes on would see.
+    let m = with(row_of(""), shared_texts("<si><t>${"a".repeat(9000)}</t></r></si>"))
+    assert refusal_of(m, Limits { memory: 8000, ..Limits {} }) == "TOO_LARGE: With the texts that its cells share, this workbook takes more than 8,000 bytes of memory, the limit for that."
+    assert refusal_of(m, Limits {}).contains("xl/sharedStrings.xml")
+}
+
+test "what a change goes through again takes steps" {
+    let step: Vec<str> = ["number Z1 5"]
+    let sheet = one_sheet("<row/>")
+    let columns = added(sheet, Made { sheets: [("Data", "<cols><col min=\"1\" max=\"100\" style=\"0\"/></cols><sheetData><row/></sheetData>")], ..one_sheet("") }, step, true)
+    let array = added(sheet, row_of("<c/><c><f t=\"array\" ref=\"B1:K1\">1</f></c>"), step, true)
+    let merges = added(sheet, Made { sheets: [("Data", "<sheetData><row/></sheetData><mergeCells><mergeCell ref=\"C1:D1\"/><mergeCell ref=\"E1:F1\"/><mergeCell ref=\"E3:F3\"/></mergeCells>")], ..one_sheet("") }, step, true)
+    // Each name is read once more in file form when one of them does something that can end Excel.
+    let some = [least(naming("<definedName name=\"ab\">1+2+3+4+5</definedName><definedName name=\"web\">$formula</definedName>"), step, true) for formula in ["_xleta.SUM", "_xleta.WEBSERVICE", "_xleta.INDIRECT"]]
+    assert some[1] == some[0] + 9 + 17 && some[2] == some[0] + 9 + 15
+    // Then each takes 128 bytes and its name, and so does each time that one stands in the formula of another.
+    let ends = [least(naming("<definedName name=\"ab\">12+1</definedName><definedName name=\"web\">$formula</definedName>"), step, false) for formula in ["_xleta.SUM", "_xleta.WEBSERVICE"]]
+    assert ends[1] == ends[0] + 14 + 2 * 128 + 5
+    let webs = [least(naming("<definedName name=\"ab\">$formula</definedName><definedName name=\"web\">_xleta.WEBSERVICE</definedName>"), step, false) for formula in ["12+1", "web1", "web*1", "web*web"]]
+    assert "${webs[1] - webs[0]} ${webs[2] - webs[1]} ${webs[3] - webs[2]}" == "4 139 144"
+    let row = least(orders("", "", ""), ["append Orders 1"], true)
+    let pivot = with(one_sheet("<row/>"), Extra { from: SHEET, kind: "pivotTable", name: "xl/pivotTables/pivotTable1.xml", content: "${SHEET_TYPE}pivotTable+xml", xml: "<pivotTableDefinition xmlns=\"$MAIN\"><location ref=\"B5:C9\"/></pivotTableDefinition>" })
+    let pivots = least(pivot, ["number A1 1", "number A2 1"], true)
+    let bold = least(with(row_of(""), styles("<fonts><font><sz val=\"9\"/></font></fonts><cellXfs><xf numFmtId=\"0\" fontId=\"0\"/></cellXfs>")), ["bold A1"], true)
+    // A word of one letter can mean a name with many soft hyphens, and what a file has as signs in front of a value counts too.
+    let given: Vec<str> = ["append Orders 1|2|3"]
+    assert least(calculating("n", "n${"\u{ad}".repeat(10)}"), given, true) == least(calculating("n", "n"), given, true) + 20 * 16
+    assert least(calculating("_xlfn.ANCHORARRAY(A1)", "n"), given, true) == least(calculating("A1", "n"), given, true) + 3 * 128 + 2 * 19 * 16
+    // Up to the mistake, a refused one is written too.
+    assert least(calculating("123456+n+Missing!A1", "n"), given, true) == least(calculating("1+n+Missing!A1", "n"), given, true) + 2 * 5 * 16
+    // Each cell that is changed in the first row of a table.
+    let header = least(orders("", "", ""), ["bold A1", "bold B1", "bold C1"], true) - least(orders("", "", ""), ["bold A5", "bold B5", "bold C5"], true)
+    assert "columns $columns, array $array, merges $merges, row $row, pivots $pivots, bold $bold, header $header" == "columns 100, array 10, merges 2, row 1728, pivots 2, bold 59, header 3"
+}
+
+test "a workbook change past list_bytes, all_bytes or relations is refused, and every accepted one reopens" {
+    // Adding a sheet whose least_size (16 KB) pushes unpacked past all_bytes.
+    let base = file_of(one_sheet("<row/>"))
+    let two_sheets = Limits { package: opc.Limits { all_bytes: 32768, ..opc.Limits {} }, ..Limits {} }
+    let e1 = Edit.of(Book.open(base.clone(), two_sheets.clone())?)?
+    let _ = e1.add_sheet("Second")?
+    let f1 = e1.finish(EditOptions {})?.file.clone()
+    assert Book.open(f1, two_sheets)?.sheets().len() == 2
+    let e2 = Edit.of(Book.open(base.clone(), Limits { package: opc.Limits { all_bytes: 32767, ..opc.Limits {} }, ..Limits {} })?)?
+    let _ = e2.add_sheet("Second")?
+    let said_all = try { let _ = e2.finish(EditOptions {})?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+    assert said_all.contains("The sheets of this workbook take 32,768 bytes to read.")
+
+    // Growing workbook.xml past list_bytes on add_sheet: exact passes and reopens, one below refuses.
+    let wb_base = file_of(Made { after: "<definedNames><definedName name=\"Pad\">\"${"a".repeat(700)}\"</definedName></definedNames>", ..one_sheet("<row/>") })
+    let probe = Edit.of(Book.open(wb_base.clone(), Limits {})?)?
+    let _ = probe.add_sheet("A long sheet name")?
+    let wb_size = opc.Package.open(probe.finish(EditOptions {})?.file.clone(), opc.Limits {})?.size(opc.PartName.parse(BOOK) ?? opc.PartName.root())?
+    let at_wb = Limits { package: opc.Limits { list_bytes: wb_size, ..opc.Limits {} }, ..Limits {} }
+    let ew = Edit.of(Book.open(wb_base.clone(), at_wb.clone())?)?
+    let _ = ew.add_sheet("A long sheet name")?
+    assert Book.open(ew.finish(EditOptions {})?.file.clone(), at_wb)?.sheets().len() == 2
+    let under_wb = Limits { package: opc.Limits { list_bytes: wb_size - 1, ..opc.Limits {} }, ..Limits {} }
+    let ew2 = Edit.of(Book.open(wb_base, under_wb)?)?
+    let _ = ew2.add_sheet("A long sheet name")?
+    let said_wb = try { let _ = ew2.finish(EditOptions {})?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+    assert said_wb.contains("xl/workbook.xml unpacks to ${opc.grouped(wb_size)} bytes. The limit for it is ${opc.grouped(wb_size - 1)}.")
+
+    // Growing xl/_rels/workbook.xml.rels past relations count on add_sheet.
+    let one_rel = Limits { package: opc.Limits { relations: 1, ..opc.Limits {} }, ..Limits {} }
+    let er = Edit.of(Book.open(base, one_rel)?)?
+    let _ = er.add_sheet("Second")?
+    let said_rel = try { let _ = er.finish(EditOptions {})?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+    assert said_rel.contains("has more than 1 relations then")
+
+    // Growing a table part past list_bytes on rename_columns.
+    let tbl_file = file_of(orders("", "", ""))
+    let new_col = "c".repeat(250)
+    let pt = Book.open(tbl_file.clone(), Limits {})?.rename_columns([Rename { table: "Orders", column: "Qty", name: new_col.clone() }], EditOptions {})?.file.clone()
+    let tbl_size = opc.Package.open(pt, opc.Limits {})?.size(opc.PartName.parse("xl/tables/table1.xml") ?? opc.PartName.root())?
+    let at_tbl = Limits { package: opc.Limits { list_bytes: tbl_size, ..opc.Limits {} }, ..Limits {} }
+    let rt = Book.open(tbl_file.clone(), at_tbl.clone())?.rename_columns([Rename { table: "Orders", column: "Qty", name: new_col.clone() }], EditOptions {})?.file.clone()
+    let reopened_tbl = Book.open(rt, at_tbl)?
+    assert reopened_tbl.table("Orders")?.columns[1] == new_col
+    let under_tbl = Limits { package: opc.Limits { list_bytes: tbl_size - 1, ..opc.Limits {} }, ..Limits {} }
+    let said_tbl = try { let _ = Book.open(tbl_file, under_tbl)?.rename_columns([Rename { table: "Orders", column: "Qty", name: new_col }], EditOptions {})?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+    assert said_tbl.contains("xl/tables/table1.xml unpacks to ${opc.grouped(tbl_size)} bytes.")
+}
+
+test "a sheet whose formulas took too many steps already can be changed" {
+    let text = "A1+${"1+".repeat(200)}1"
+    let rows = "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><f t=\"shared\" si=\"0\" ref=\"B1:B40\">$text</f><v>2</v></c></row>"
+    for i in 2..41 { rows.push("<row r=\"$i\"><c r=\"B$i\"><f t=\"shared\" si=\"0\"/><v>2</v></c></row>") }
+    let file = file_of(one_sheet(rows))
+    // With so short a limit for a tag, every changed sheet is read again.
+    let limits = Limits {}
+    limits.package.token_bytes = 100000
+    let (from, to): (u64, u64) = (0, 1048576)
+    while from < to { limits.work = (from + to) / 2; if refusal_within(file, [], limits) == "" { to = limits.work } else { from = limits.work + 1 } }
+    limits.work = from - 1
+    assert refusal_within(file, [], limits).starts_with("TOO_LARGE")
+    let e = Edit.of(Book.open(file, limits)?)?
+    let sheet = e.book().sheets()[0]
+    change(mut e, "number A1 7", mut sheet)?
+    let first = Book.open(e.finish(EditOptions {})?.file.clone(), Limits {})?
+    let cells = first.cells(first.sheets()[0])?
+    assert cells.next()? is .Some(cell) && value_text(cell.value) == value_text(.Some(.Number(Finite.whole(7))))
+}

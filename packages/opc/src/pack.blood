@@ -1,0 +1,475 @@
+/// Packs a part with DEFLATE (RFC 1951) as it is written, so that a long part never lies in memory as a whole.
+///
+/// It is written here, and not taken from `std`, because the same input has to give the same bytes in every program, also
+/// after an update of Blood. So it uses nothing but whole numbers, and where the pieces of the input end changes nothing.
+namespace opc
+
+/// How far back a stream can point.
+priv const WINDOW: u64 = 32768
+priv const RUN_BASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+priv const RUN_EXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+priv const BACK_BASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+priv const BACK_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+/// The order in which a stream gives the lengths of the codes that pack the other lengths.
+priv const LENGTH_ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+/// A part that is packed and ready for a file. `pack`, `Packer.finish` and `Package.packed` make one.
+///
+/// ```blood
+/// let logo = opc.pack(b"not really an image", opc.Packing.Stored)
+/// assert logo.size() == 19
+/// ```
+pub struct Packed { priv packing: Packing, priv crc: u32, priv size: u64, priv bytes: Vec<u8> }
+
+/// How many bytes it takes in the file.
+///
+/// ```blood
+/// assert opc.pack(b"abc", opc.Packing.Stored).len() == 3
+/// ```
+pub fn Packed.len(p: Packed) -> u64 { p.bytes.len() }
+
+/// How many bytes it unpacks to.
+///
+/// ```blood
+/// assert opc.pack(b"<worksheet/>", opc.Packing.Deflated).size() == 12
+/// ```
+pub fn Packed.size(p: Packed) -> u64 { p.size }
+
+/// Packs bytes that are there as a whole. For XML that is still being written, `Packer` needs less memory.
+///
+/// ```blood
+/// let packed = opc.pack(b"<a/><a/><a/><a/><a/><a/><a/><a/><a/>", opc.Packing.Deflated)
+/// assert packed.len() < packed.size()
+/// ```
+pub fn pack(bytes: [u8], packing: Packing) -> Packed {
+    let p = Packer.new(packing)
+    p.write(bytes)
+    p.finish()
+}
+
+priv const MAX_RUN: u64 = 258
+/// A run of this length is taken without a look for a longer one.
+priv const GOOD_RUN: u64 = 32
+/// So many bytes have to follow a place before it is packed, unless the input has ended. Otherwise the end of the buffer
+/// would cut a run in two.
+priv const AHEAD: u64 = 272
+/// A block ends after so many bytes or steps, and gets codes of its own.
+priv const BLOCK_BYTES: u64 = 131072
+priv const BLOCK_STEPS: u64 = 32768
+priv const BUFFER: u64 = 425984
+
+/// Packs a part that is written in pieces. It holds about 1 MB, and the bytes that are packed already.
+///
+/// ```blood
+/// let packer = opc.Packer.new(opc.Packing.Deflated)
+/// packer.write(b"<sheetData>")
+/// for _ in 0..1000 { packer.write(b"<row/>") }
+/// packer.write(b"</sheetData>")
+/// let packed = packer.finish()
+/// assert packed.size() == 6023 && packed.len() < 100
+/// ```
+pub struct Packer {
+    priv packing: Packing
+    priv crc: u32
+    priv size: u64
+    priv out: Vec<u8>
+    /// The last 32 kB that are packed, and what still has to be. `at` is the first place that isn't packed.
+    priv input: Vec<u8>
+    priv used: u64
+    priv at: u64
+    /// The place in the whole part of the first byte of `input`.
+    priv base: u64
+    /// Where the block starts in `input`.
+    priv block: u64
+    /// The latest place that started with some eight bytes, and the latest with some five. One look into each finds nearly as
+    /// much as going through all earlier places would, in half the time.
+    priv eights: Vec<u32>
+    priv fives: Vec<u32>
+    /// The steps of the block: a byte, or a run as length * 65536 + distance.
+    priv steps: Vec<u32>
+    priv literals: Vec<u32>
+    priv distances: Vec<u32>
+    priv bits: u64
+    priv count: u64
+}
+
+/// Starts an empty part.
+///
+/// ```blood
+/// assert opc.Packer.new(opc.Packing.Stored).finish().size() == 0
+/// ```
+pub fn Packer.new(packing: Packing) -> Packer {
+    let deflated = packing is .Deflated
+    Packer {
+        packing, crc: 0, size: 0, out: [], input: if deflated { Vec.filled<u8>(BUFFER, 0) } else { [] }, used: 0, at: 0, base: 0, block: 0,
+        eights: zeros(deflated, 32768), fives: zeros(deflated, 32768), steps: [], literals: zeros(deflated, 286), distances: zeros(deflated, 30), bits: 0, count: 0,
+    }
+}
+
+priv fn zeros(wanted: bool, n: u64) -> Vec<u32> { if wanted { Vec.filled<u32>(n, 0) } else { [] } }
+
+/// Adds the next bytes.
+///
+/// ```blood
+/// let packer = opc.Packer.new(opc.Packing.Stored)
+/// packer.write(b"one ")
+/// packer.write(b"two")
+/// assert packer.finish().size() == 7
+/// ```
+pub fn Packer.write(mut p: Packer, bytes: [u8]) {
+    p.crc = std.hash.crc32_from(p.crc, bytes)
+    p.size += bytes.len
+    if p.packing is .Stored { p.out.push_bytes(bytes); return }
+    let from: u64 = 0
+    while from < bytes.len {
+        let n = std.num.min(bytes.len - from, p.input.len() - p.used)
+        p.input.copy_from_slice(p.used, bytes, from, n)
+        p.used += n
+        from += n
+        if p.used == p.input.len() { pack_steps(mut p, AHEAD); make_room(mut p) }
+    }
+}
+
+/// Ends the part.
+///
+/// ```blood
+/// let packer = opc.Packer.new(opc.Packing.Deflated)
+/// packer.write(b"<a/>")
+/// assert packer.finish().size() == 4
+/// ```
+pub fn Packer.finish(move p: Packer) -> Packed {
+    if p.packing is .Deflated {
+        pack_steps(mut p, 0)
+        end_block(mut p, true)
+        while p.count > 0 { p.out.push_byte((p.bits & 255).to_u8()); p.bits >>= 8; p.count = p.count.saturating_sub(8) }
+    }
+    let Packer { packing, crc, size, out, .. } = move p
+    Packed { packing, crc, size, bytes: out }
+}
+
+/// Moves what is still needed to the front: the block that is open, and 32 kB before the next place.
+priv fn make_room(mut p: Packer) {
+    let from = std.num.min(p.block, p.at.saturating_sub(WINDOW))
+    let _ = p.input.items.copy_within(0, from, p.used - from)
+    p.used -= from
+    p.at -= from
+    p.block -= from
+    p.base += from
+}
+
+/// Notes a place in both tables, and gives the distances to the places that were there.
+@inline(always) @overflow(wrap)
+priv fn note_place(mut eights: [u32], mut fives: [u32], place: u32, eight: u64) -> (u64, u64) {
+    let a = eight * 0x9e3779b97f4a7c15 >> 49
+    let b = (eight << 24) * 0x9e3779b97f4a7c15 >> 49
+    let far = (place - eights[a]).to_u64()
+    let near = (place - fives[b]).to_u64()
+    eights[a] = place
+    fives[b] = place
+    (far, near)
+}
+
+/// How many bytes are the same from `at` on and `back` bytes before it, at most `most`.
+@inline @overflow(wrap)
+priv fn run_length(input: [u8], at: u64, back: u64, most: u64) -> u64 {
+    let from = at - back
+    let n: u64 = 0
+    while n + 8 <= most {
+        let differ = std.bytes.load_u64_le(input, from + n) ^ std.bytes.load_u64_le(input, at + n)
+        if differ != 0 { return n + (differ.trailing_zeros() >> 3) }
+        n += 8
+    }
+    while n < most && input[from + n] == input[at + n] { n += 1 }
+    n
+}
+
+/// Turns the input into steps while more than `ahead` bytes follow.
+priv fn pack_steps(mut p: Packer, ahead: u64) {
+    while p.used - p.at > ahead {
+        if p.steps.len() >= BLOCK_STEPS || p.at - p.block >= BLOCK_BYTES { end_block(mut p, false) }
+        let stop = std.num.min(p.used - ahead, p.block + BLOCK_BYTES)
+        p.at = find_steps(p.input.view_of()[0..p.used], mut p.eights, mut p.fives, mut p.steps, p.at, stop, p.base)
+    }
+}
+
+/// Adds steps until `stop`, or until the block has enough of them, and gives the place behind the last one.
+@overflow(wrap)
+priv fn find_steps(input: [u8], mut eights: [u32], mut fives: [u32], mut steps: Vec<u32>, from: u64, stop: u64, base: u64) -> u64 {
+    let at = from
+    while at < stop && steps.len() < BLOCK_STEPS {
+        let room = input.len - at
+        // Eight bytes are read at once, here and at the next place.
+        if room < 9 { steps.push(input[at].to_u32()); at += 1; continue }
+        let eight = std.bytes.load_u64_le(input, at)
+        let (far, near) = note_place(mut eights, mut fives, (base + at).to_u32(), eight)
+        let most = if room < MAX_RUN { room } else { MAX_RUN }
+        let back: u64 = 0
+        let run: u64 = 0
+        if far - 1 < WINDOW - 1 && std.bytes.load_u64_le(input, at - far) == eight { back = far; run = run_length(input, at, far, most) }
+        else if near - 1 < WINDOW - 1 && std.bytes.load_u32_le(input, at - near) == (eight & 0xffffffff).to_u32() { back = near; run = run_length(input, at, near, most) }
+        else { steps.push((eight & 255).to_u32()); at += 1; continue }
+        let first = at
+        if run < GOOD_RUN {
+            // A longer run at the next place is worth one byte more.
+            let other = std.bytes.load_u64_le(input, at + 1)
+            let (next, _) = note_place(mut eights, mut fives, (base + at + 1).to_u32(), other)
+            if next - 1 < WINDOW - 1 && next != back && std.bytes.load_u64_le(input, at + 1 - next) == other {
+                let more = run_length(input, at + 1, next, if room - 1 < MAX_RUN { room - 1 } else { MAX_RUN })
+                if more > run { steps.push((eight & 255).to_u32()); first = at + 1; run = more; back = next }
+            }
+        }
+        steps.push((run << 16 | back).to_u32())
+        at = first + run
+        // The places at both ends of a run are the ones that later runs start at.
+        for next in [first + 1, first + 2, first + 3, at - 3, at - 2, at - 1] {
+            if next + 8 <= input.len { let _ = note_place(mut eights, mut fives, (base + next).to_u32(), std.bytes.load_u64_le(input, next)) }
+        }
+    }
+    at
+}
+
+/// Which of the 29 codes stands for a length from 3 to 258.
+@inline @overflow(wrap)
+priv fn run_code(run: u64) -> u64 {
+    if run == MAX_RUN { return 28 }
+    let n = run - 3
+    if n < 8 { return n }
+    let top = 63 - n.leading_zeros()
+    (top - 1) * 4 + ((n >> (top - 2)) & 3)
+}
+
+/// Which of the 30 codes stands for a distance from 1 to 32768.
+@inline @overflow(wrap)
+priv fn distance_code(distance: u64) -> u64 {
+    let n = distance - 1
+    if n < 4 { return n }
+    let top = 63 - n.leading_zeros()
+    top * 2 + ((n >> (top - 1)) & 1)
+}
+
+/// Adds at most 32 bits.
+@inline(always) @overflow(wrap)
+priv fn put_bits(mut p: Packer, value: u64, n: u64) {
+    p.bits |= value << p.count
+    p.count += n
+    if p.count >= 32 {
+        p.out.push_u32_le((p.bits & 0xffffffff).to_u32())
+        p.bits >>= 32
+        p.count -= 32
+    }
+}
+
+/// The codes of a block: for each symbol its length and its bits, the first one lowest.
+priv struct CodeSet { lengths: Vec<u8>, codes: Vec<u16> }
+
+/// Writes the block in the shortest of three ways: with codes made for it, with the fixed codes, or as it is.
+priv fn end_block(mut p: Packer, last: bool) {
+    let final_bit: u64 = if last { 1 } else { 0 }
+    for step in p.steps {
+        if step < 256 { p.literals[step.to_u64()] += 1; continue }
+        p.literals[257 + run_code((step >> 16).to_u64())] += 1
+        p.distances[distance_code((step & 65535).to_u64())] += 1
+    }
+    p.literals[256] = 1
+    let literals = make_codes(p.literals, 15)
+    let distances = make_codes(p.distances, 15)
+    let literal_count: u64 = 286
+    while literal_count > 257 && literals.lengths[literal_count - 1] == 0 { literal_count -= 1 }
+    let distance_count: u64 = 30
+    while distance_count > 1 && distances.lengths[distance_count - 1] == 0 { distance_count -= 1 }
+    // The lengths of both sets are packed themselves, with runs of the same length as one step.
+    let all: Vec<u8> = literals.lengths.view_of()[0..literal_count].to_vec()
+    all.push_bytes(distances.lengths.view_of()[0..distance_count])
+    let (short_steps, short_counts) = shorten(all)
+    let small = make_codes(short_counts, 7)
+    let small_count: u64 = 19
+    while small_count > 4 && small.lengths[LENGTH_ORDER[small_count - 1].to_u64()] == 0 { small_count -= 1 }
+    let extra: u64 = 0
+    for i in 0..29 { extra += p.literals[257 + i].to_u64() * RUN_EXTRA[i].to_u64() }
+    for i in 0..30 { extra += p.distances[i].to_u64() * BACK_EXTRA[i].to_u64() }
+    let own = 17 + small_count * 3 + cost(short_counts, small.lengths) + short_counts[16].to_u64() * 2 + short_counts[17].to_u64() * 3
+        + short_counts[18].to_u64() * 7 + cost(p.literals, literals.lengths) + cost(p.distances, distances.lengths) + extra
+    let (fixed_literals, fixed_distances) = fixed_codes()
+    let fixed = 3 + cost(p.literals, fixed_literals.lengths) + cost(p.distances, fixed_distances.lengths) + extra
+    let length = p.at - p.block
+    let plain = (length + (length / 65535 + 1) * 5) * 8
+    if plain <= own && plain <= fixed { store_block(mut p, length, final_bit) }
+    else if fixed <= own {
+        put_bits(mut p, final_bit | 2, 3)
+        put_steps(mut p, fixed_literals, fixed_distances)
+    } else {
+        put_bits(mut p, final_bit | 4, 3)
+        put_bits(mut p, literal_count - 257, 5)
+        put_bits(mut p, distance_count - 1, 5)
+        put_bits(mut p, small_count - 4, 4)
+        for i in 0..small_count { put_bits(mut p, small.lengths[LENGTH_ORDER[i].to_u64()].to_u64(), 3) }
+        for step in short_steps {
+            let symbol = (step & 31).to_u64()
+            put_bits(mut p, small.codes[symbol].to_u64(), small.lengths[symbol].to_u64())
+            if symbol >= 16 { put_bits(mut p, (step >> 5).to_u64(), if symbol == 16 { 2 } else if symbol == 17 { 3 } else { 7 }) }
+        }
+        put_steps(mut p, literals, distances)
+    }
+    p.steps.clear()
+    for i in 0..286 { p.literals[i] = 0 }
+    for i in 0..30 { p.distances[i] = 0 }
+    p.block = p.at
+}
+
+priv fn cost(counts: Vec<u32>, lengths: Vec<u8>) -> u64 {
+    let sum: u64 = 0
+    for i in 0..counts.len() { sum += counts[i].to_u64() * lengths[i].to_u64() }
+    sum
+}
+
+@overflow(wrap)
+priv fn put_steps(mut p: Packer, literals: CodeSet, distances: CodeSet) {
+    let steps = std.mem.take(mut p.steps)
+    for step in steps {
+        if step < 256 {
+            put_bits(mut p, literals.codes[step.to_u64()].to_u64(), literals.lengths[step.to_u64()].to_u64())
+            continue
+        }
+        let run = (step >> 16).to_u64()
+        let distance = (step & 65535).to_u64()
+        let r = run_code(run)
+        // A code has at most 15 bits, and 5 or 13 more follow it, so both go in at once.
+        let n = literals.lengths[257 + r].to_u64()
+        put_bits(mut p, literals.codes[257 + r].to_u64() | (run - RUN_BASE[r].to_u64()) << n, n + RUN_EXTRA[r].to_u64())
+        let d = distance_code(distance)
+        let m = distances.lengths[d].to_u64()
+        put_bits(mut p, distances.codes[d].to_u64() | (distance - BACK_BASE[d].to_u64()) << m, m + BACK_EXTRA[d].to_u64())
+    }
+    put_bits(mut p, literals.codes[256].to_u64(), literals.lengths[256].to_u64())
+    p.steps = steps
+}
+
+/// Images and other bytes that no code makes shorter.
+priv fn store_block(mut p: Packer, length: u64, final_bit: u64) {
+    let from = p.block
+    let left = length
+    loop {
+        let n = std.num.min(left, 65535)
+        left -= n
+        put_bits(mut p, if left == 0 { final_bit } else { 0 }, 3)
+        // The length starts at the next whole byte.
+        while p.count > 0 { p.out.push_byte((p.bits & 255).to_u8()); p.bits >>= 8; p.count = p.count.saturating_sub(8) }
+        p.out.push_u16_le(n.to_u16())
+        p.out.push_u16_le((65535 - n).to_u16())
+        p.out.push_bytes(p.input.view_of()[from..from + n])
+        from += n
+        if left == 0 { return }
+    }
+}
+
+priv fn fixed_codes() -> (CodeSet, CodeSet) {
+    let literals: Vec<u8> = []
+    for i in 0..288 { literals.push(if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 }) }
+    (assign_codes(move literals), assign_codes(Vec.filled<u8>(30, 5)))
+}
+
+/// Codes that make the block shortest, with at most `limit` bits. A symbol that never comes gets none.
+@overflow(wrap)
+priv fn make_codes(counts: Vec<u32>, limit: u64) -> CodeSet {
+    // The count comes first, and then the symbol, so that equal counts have one order everywhere.
+    let order: Vec<u64> = []
+    for i in 0..counts.len() { if counts[i] > 0 { order.push(counts[i].to_u64() << 16 | i) } }
+    let lengths = Vec.filled<u8>(counts.len(), 0)
+    // A set needs two codes to be complete, also when the block uses only one of them or none.
+    if order.len() < 2 {
+        let only: u64 = if order.len() == 0 { 0 } else { order[0] & 65535 }
+        let other: u64 = if only == 0 { 1 } else { 0 }
+        lengths[only] = 1
+        lengths[other] = 1
+        return assign_codes(move lengths)
+    }
+    order.sort()
+    let n = order.len()
+    // The two smallest trees become one, until there is one tree. New trees come out in order, so two queues are enough.
+    let weights: Vec<u64> = Vec.with_capacity<u64>(2 * n)
+    for x in order { weights.push(x >> 16) }
+    let parents = Vec.filled<u32>(2 * n, 0)
+    let leaf: u64 = 0
+    let tree = n
+    while weights.len() < 2 * n - 1 {
+        let next = weights.len()
+        let sum: u64 = 0
+        for _ in 0..2 {
+            let from_leaves = leaf < n && (tree >= next || weights[leaf] <= weights[tree])
+            let k = if from_leaves { leaf += 1; leaf - 1 } else { tree += 1; tree - 1 }
+            sum += weights[k]
+            parents[k] = next.to_u32()
+        }
+        weights.push(sum)
+    }
+    let depths = Vec.filled<u32>(2 * n, 0)
+    let per_length = [0u64; 64]
+    let k = 2 * n - 2
+    while k > 0 {
+        k -= 1
+        let depth = depths[parents[k].to_u64()] + 1
+        depths[k] = depth
+        if k < n { per_length[std.num.min(depth.to_u64(), limit)] += 1 }
+    }
+    // Codes that were cut to the limit take more room than there is. Longer codes for others make up for it.
+    let room: u64 = 0
+    for i in 1..limit + 1 { room += per_length[i] << (limit - i) }
+    while room > 1u64 << limit {
+        per_length[limit] -= 1
+        let i = limit - 1
+        while per_length[i] == 0 { i -= 1 }
+        per_length[i] -= 1
+        per_length[i + 1] += 2
+        room -= 1
+    }
+    // The rarest symbols come first in the order, and get the longest codes.
+    let at: u64 = 0
+    for i in 0..limit {
+        for _ in 0..per_length[limit - i] { lengths[order[at] & 65535] = (limit - i).to_u8(); at += 1 }
+    }
+    assign_codes(move lengths)
+}
+
+/// The codes that follow from the lengths alone.
+@overflow(wrap)
+priv fn assign_codes(move lengths: Vec<u8>) -> CodeSet {
+    let counts = [0u32; 16]
+    for n in lengths { counts[n.to_u64()] += 1 }
+    counts[0] = 0
+    let next = [0u32; 16]
+    let code: u32 = 0
+    for i in 1..16 { code = (code + counts[i - 1]) << 1; next[i] = code }
+    let codes: Vec<u16> = Vec.with_capacity<u16>(lengths.len())
+    for n in lengths {
+        if n == 0 { codes.push(0); continue }
+        let value = next[n.to_u64()]
+        next[n.to_u64()] += 1
+        let turned: u32 = 0
+        for i in 0..n.to_u32() { turned |= ((value >> i) & 1) << (n.to_u32() - 1 - i) }
+        codes.push(turned.to_u16())
+    }
+    CodeSet { lengths, codes }
+}
+
+/// Lengths with their runs as one step: the symbol, plus 32 times what is written behind it. Also how often each comes.
+priv fn shorten(lengths: Vec<u8>) -> (Vec<u32>, Vec<u32>) {
+    let steps: Vec<u32> = []
+    let counts = Vec.filled<u32>(19, 0)
+    let at: u64 = 0
+    while at < lengths.len() {
+        let value = lengths[at]
+        let same: u64 = 1
+        while at + same < lengths.len() && lengths[at + same] == value { same += 1 }
+        at += same
+        if value != 0 { steps.push(value.to_u32()); counts[value.to_u64()] += 1; same -= 1 }
+        while same > 0 {
+            let (symbol, least, most): (u32, u64, u64) = if value != 0 { (16, 3, 6) } else if same > 10 { (18, 11, 138) } else { (17, 3, 10) }
+            if same < least { steps.push(value.to_u32()); counts[value.to_u64()] += 1; same -= 1; continue }
+            let n = std.num.min(same, most)
+            steps.push(symbol | ((n - least) << 5).to_u32())
+            counts[symbol.to_u64()] += 1
+            same -= n
+        }
+    }
+    (steps, counts)
+}

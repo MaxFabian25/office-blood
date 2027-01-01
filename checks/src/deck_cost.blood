@@ -1,0 +1,233 @@
+/// Measures each call on a deck: `checks deck cost all FILE...` writes a line for each file, with the time of the processor and the most memory
+/// that each call took. `checks deck copies FILE...` does what a caller does with a template: 50 copies of the first slide, each filled, and
+/// what the first ten and then the other forty took. `checks deck most FILE...` copies until the deck takes no more.
+///
+/// `cost` is for decks with very many of something. Each plan starts from the deck as it was opened, and what an earlier
+/// plan measured isn't measured again. With names of calls in place of `all`, such as `read,svg picture`, it makes only the plans that have
+/// one of them.
+namespace checks.deck_cost
+
+@derive(std.Json) struct Call { name: str, milliseconds: u64, megabytes: u64, refused: str }
+@derive(std.Json) struct Calls { file: str, calls: Vec<Call> }
+
+/// Calls that follow each other on one deck. `finish` comes behind the last.
+const PLANS: [str; 29] = [
+    "read", "read-last", "layouts", "text text", "echo", "cell", "png picture picture", "svg picture", "pixels", "fill", "fill-first", "notes notes", "notes-last", "morph fade none", "group remove-new", "table", "place", "chart", "numbers", "remove", "section",
+    "section-first", "copy copy-copy delete-copy delete-copy", "copy delete", "delete-second", "delete-last", "move", "move-first", "add",
+]
+
+/// What the calls are about, besides the shapes of the first slide as it was opened. Those are there once, because they can be most of what
+/// the program holds.
+struct About { slides: Vec<pptx_blood.SlideId>, layout: Option<pptx_blood.LayoutId>, layouts: Vec<pptx_blood.Layout>, picture: Option<pptx_blood.MediaId> = .None, added: Option<pptx_blood.ShapeId> = .None, copies: Vec<pptx_blood.SlideId> = [] }
+
+const SVG: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>"
+
+fn flat(move shapes: Vec<pptx_blood.Shape>, mut out: Vec<pptx_blood.Shape>) {
+    for s in move shapes { if s.holds is .Group(inside) { flat(inside.clone(), mut out); out.push(pptx_blood.Shape { holds: .Group([]), ..s }) } else { out.push(s) } }
+}
+
+/// The last shape that holds one kind of thing, because a search for it goes through all the others.
+fn last(shapes: Vec<pptx_blood.Shape>, kind: str) -> Option<pptx_blood.Shape> {
+    let i = shapes.len()
+    while i > 0 {
+        i -= 1
+        let found = match shapes[i].holds { .Text(_) => "text", .Picture(_) => "picture", .Chart(.Some(_)) => "chart", .Table(rows) => if rows.len() > 0 && rows[rows.len() - 1].len() > 0 { "table" } else { "" }, _ => "" }
+        if found == kind { return .Some(shapes[i].clone()) }
+    }
+    .None
+}
+
+/// Makes one call. It gives false when the deck has nothing for it.
+fn call(mut d: pptx_blood.Deck, what: str, shapes: Vec<pptx_blood.Shape>, mut a: About) -> bool fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let (first, end) = (a.slides[0], a.slides[a.slides.len() - 1])
+    match what {
+        "read" => { let _ = d.read(first)? },
+        "read-last" => { let _ = d.read(end)? },
+        "layouts" => { let _ = d.layouts() },
+        "text" => d.set_text((last(shapes, "text") ?? return false).id, "a\nb\nc")?,
+        "echo" => {
+            // The one with the most in it, of those that this version can write.
+            let best: Option<pptx_blood.Shape> = .None
+            let most: u64 = 0
+            for s in shapes {
+                let .Text(text) = s.holds else { continue }
+                let n: u64 = 1
+                let can_write = true
+                for p in text.paragraphs {
+                    n += 1 + p.pieces.len()
+                    for piece in p.pieces { if piece is .Other { .. } { can_write = false } }
+                }
+                if can_write && n > most { most = n; best = .Some(s.clone()) }
+            }
+            let s = best ?? return false
+            if s.holds is .Text(text) { d.set_paragraphs(s.id, text)? }
+        },
+        "cell" => { let s = last(shapes, "table") ?? return false; if s.holds is .Table(rows) { d.set_cell(s.id, rows.len().to_u32() - 1, rows[rows.len() - 1].len().to_u32() - 1, "a\nb")? } },
+        "png" => a.picture = .Some(d.add_picture(checks.pptx.PNG)?),
+        "svg" => a.picture = .Some(d.add_picture(SVG)?),
+        "picture" => d.set_picture((last(shapes, "picture") ?? return false).id, a.picture ?? return false)?,
+        "pixels" => if (last(shapes, "picture") ?? return false).holds is .Picture(picture) { let _ = d.picture_bytes(picture)? },
+        "fill" => { let _ = d.fill(.None, "{{x}}", "1\n2")? },
+        "fill-first" => { let _ = d.fill(.Some(first), "{{x}}", "1\n2")? },
+        "notes" => d.set_notes(first, pptx_blood.Text.plain("a\nb"))?,
+        "notes-last" => d.set_notes(end, pptx_blood.Text.plain("a\nb"))?,
+        "morph" => d.set_transition(first, .Some(.Morph))?,
+        "fade" => d.set_transition(first, .Some(.Fade))?,
+        "none" => d.set_transition(first, .None)?,
+        "numbers" => if (last(shapes, "chart") ?? return false).holds is .Chart(.Some(old)) { d.set_chart((last(shapes, "chart") ?? return false).id, other_numbers(old)?)? },
+        "chart" => { let new = checks.pptx.new_charts()?; a.added = .Some(d.add_shape(first, new[0].clone())?) },
+        "group" | "table" | "place" => {
+            let new = checks.pptx.new_shapes(d.add_picture(checks.pptx.PNG)?)?
+            let one = match what { "group" => new[5].clone(), "table" => new[4].clone(), _ => {
+                let place: Option<pptx_blood.PlaceId> = .None
+                for l in a.layouts { if a.layout is .Some(id) && l.id == id && l.places.len() > 0 { place = .Some(l.places[l.places.len() - 1].id) } }
+                if place.is_none() { return false }
+                pptx_blood.NewShape { place, ..new[0].clone() }
+            } }
+            a.added = .Some(d.add_shape(first, one)?)
+        },
+        "remove" => { if shapes.is_empty() { return false }; d.remove_shape(shapes[shapes.len() - 1].id)? },
+        "remove-new" => d.remove_shape(a.added ?? return false)?,
+        "section" => d.start_section(end, "one", .Some(std.Uuid { hi: 0x4000, lo: 0x8000000000000000 }))?,
+        "section-first" => d.start_section(first, "two", .Some(std.Uuid { hi: 0x4001, lo: 0x8000000000000000 }))?,
+        "copy" => a.copies.push(d.copy_slide(first)?),
+        "copy-copy" => a.copies.push(d.copy_slide(a.copies[a.copies.len() - 1])?),
+        "delete-copy" => { let last: Option<pptx_blood.SlideId> = try a.copies.pop(); d.delete_slide(last ?? return false)? },
+        "delete" => d.delete_slide(first)?,
+        "delete-second" => { if a.slides.len() < 2 { return false }; d.delete_slide(a.slides[1])? },
+        "delete-last" => d.delete_slide(end)?,
+        "move" => d.move_slide(end, 0)?,
+        "move-first" => d.move_slide(first, a.slides.len().to_u32() - 1)?,
+        "add" => { let c = checks.pptx.Change {}; checks.pptx.add(mut d, mut c)? },
+        _ => return false,
+    }
+    true
+}
+
+/// Every name and value is another one, and there is one more category.
+fn other_numbers(old: pptx_blood.ChartData) -> pptx_blood.ChartData fails { pptx_blood.ChangeRefusal } {
+    let (names, series) = (["$name." for name in old.categories()], [s.clone() for s in old.series()])
+    names.push("One more")
+    for i in 0..series.len() {
+        for k in 0..series[i].values.len() { if series[i].values[k] is .Some(n) { series[i].values[k] = xlsx_blood.Finite.of(n.value() + 1.5) } }
+        series[i].values.push(.Some(xlsx_blood.Finite.whole(7)))
+        series[i].name = "Series $i"
+    }
+    pptx_blood.ChartData.of(names, series)?
+}
+
+fn why(code: str, message: str) -> str { "$code: $message" }
+
+/// Forgets the most memory so far, and gives the time until now.
+fn start() -> u64 needs { checks.main.Processor, std.sys.Fs } fails { std.sys.IoError } {
+    checks.main.forget_peak()?
+    checks.main.processor_time()
+}
+
+fn end(name: str, since: u64, refused: str) -> Call needs { checks.main.Processor, std.sys.Fs } fails { std.sys.IoError } {
+    let time = checks.main.processor_time() - since
+    Call { name: name.clone(), milliseconds: time / 1000000, megabytes: checks.main.peak()?, refused: refused.clone() }
+}
+
+/// Whether a plan makes one of the calls that nothing measured yet.
+fn has_one(plan: str, names: Vec<str>, done: Set<str>) -> bool {
+    for name in names { if !done.contains(name) && "$plan finish ".starts_with("$name ") { return true } }
+    false
+}
+
+/// `names` are the calls to measure, or none for all of them.
+fn measure(path: str, names: Vec<str>) -> Calls needs { checks.main.Processor, std.sys.Fs } fails { std.sys.IoError } {
+    let out = Calls { file: path.clone(), calls: [] }
+    let file = std.sys.Fs.read(path)?
+    let since = start()?
+    let refused = ""
+    let opened: Option<pptx_blood.Deck> = try { .Some(pptx_blood.Deck.open(move file, pptx_blood.Limits {})?) } catch { pptx_blood.FileRefusal { code, message, .. } => { refused = why(code.name(), message); .None } }
+    out.calls.push(end("open", since, refused)?)
+    let .Some(opened) = move opened else { return out }
+    let about = About { slides: opened.slides(), layout: .None, layouts: opened.layouts() }
+    if about.slides.is_empty() { return out }
+    // A slide that can't be read has no shapes to change.
+    let slide: Option<pptx_blood.Slide> = try { .Some(opened.read(about.slides[0])?) } catch { pptx_blood.FileRefusal { .. } => .None, pptx_blood.ChangeRefusal { .. } => .None }
+    let shapes: Vec<pptx_blood.Shape> = []
+    if move slide is .Some(slide) { about.layout = slide.layout; flat(move slide.shapes, mut shapes) }
+    let done: Set<str> = Set.new<str>()
+    for plan in PLANS {
+        if !names.is_empty() && !has_one(plan, names, done) { continue }
+        let (d, a, so_far) = (opened.clone(), about.clone(), "")
+        let last = ""
+        for what in plan.split(" ") {
+            so_far = if so_far.len() > 0 { "$so_far $what" } else { what.clone() }
+            let since = start()?
+            let was_there = true
+            last = try { was_there = call(mut d, what, shapes, mut a)?; "" } catch { pptx_blood.FileRefusal { code, message, .. } => why(code.name(), message), pptx_blood.ChangeRefusal { code, message, .. } => why(code.name(), message) }
+            let one = end(so_far, since, if was_there { last } else { "nothing there" })?
+            if done.insert(so_far.clone()) { out.calls.push(one) }
+            if last.len() > 0 || !was_there { last = "stopped"; break }
+        }
+        if last.len() > 0 { continue }
+        let since = start()?
+        let refused = try { let _ = (move d).finish(.AsItWas)?; "" } catch { pptx_blood.FileRefusal { code, message, .. } => why(code.name(), message), pptx_blood.ChangeRefusal { code, message, .. } => why(code.name(), message) }
+        out.calls.push(end("$so_far finish", since, refused)?)
+    }
+    out
+}
+
+/// What many copies take. Each fills its word, as the example of `Deck.copy_slide` does, and at the end the first slide goes.
+fn measure_copies(path: str) -> Calls needs { checks.main.Processor, std.sys.Fs } fails { std.sys.IoError } {
+    let out = Calls { file: path.clone(), calls: [] }
+    let file = std.sys.Fs.read(path)?
+    let since = start()?
+    let refused = ""
+    let opened: Option<pptx_blood.Deck> = try { .Some(pptx_blood.Deck.open(move file, pptx_blood.Limits {})?) } catch { pptx_blood.FileRefusal { code, message, .. } => { refused = why(code.name(), message); .None } }
+    out.calls.push(end("open", since, refused)?)
+    let .Some(d) = move opened else { return out }
+    let first = d.slides()[0]
+    let done: u64 = 0
+    for (name, count) in [("10 copies", 10u64), ("50 copies", 50)] {
+        let since = start()?
+        let refused = ""
+        while done < count && refused.len() == 0 {
+            refused = try { let copy = d.copy_slide(first)?; let _ = d.fill(.Some(copy), "{{x}}", "Name $done")?; "" } catch { pptx_blood.FileRefusal { code, message, .. } => why(code.name(), message), pptx_blood.ChangeRefusal { code, message, .. } => why(code.name(), message) }
+            done += 1
+        }
+        out.calls.push(end(name, since, refused)?)
+        if refused.len() > 0 { return out }
+    }
+    let since = start()?
+    let refused = try { d.delete_slide(first)?; let _ = (move d).finish(.AsItWas)?; "" } catch { pptx_blood.FileRefusal { code, message, .. } => why(code.name(), message), pptx_blood.ChangeRefusal { code, message, .. } => why(code.name(), message) }
+    out.calls.push(end("finish", since, refused)?)
+    out
+}
+
+/// How many copies of its first slide a deck takes, in one call for all of them, whose refusal says why there are no more.
+fn measure_most(path: str) -> Calls needs { checks.main.Processor, std.sys.Fs } fails { std.sys.IoError } {
+    let out = Calls { file: path.clone(), calls: [] }
+    let file = std.sys.Fs.read(path)?
+    let since = start()?
+    let refused = ""
+    let opened: Option<pptx_blood.Deck> = try { .Some(pptx_blood.Deck.open(move file, pptx_blood.Limits {})?) } catch { pptx_blood.FileRefusal { code, message, .. } => { refused = why(code.name(), message); .None } }
+    let .Some(d) = move opened else { out.calls.push(end("open", since, refused)?); return out }
+    let first = d.slides()[0]
+    let done: u64 = 0
+    while refused.len() == 0 {
+        refused = try { let _ = d.copy_slide(first)?; done += 1; "" } catch { pptx_blood.FileRefusal { code, message, .. } => why(code.name(), message), pptx_blood.ChangeRefusal { code, message, .. } => why(code.name(), message) }
+    }
+    out.calls.push(end("$done copies", since, refused)?)
+    out
+}
+
+pub fn run_most(files: [str]) -> u8 needs { checks.main.Processor, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for path in files { std.sys.Stdio.write_out("${std.json.encode<Calls>(measure_most(path)?)}\n")? }
+    0
+}
+
+pub fn run_copies(files: [str]) -> u8 needs { checks.main.Processor, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for path in files { std.sys.Stdio.write_out("${std.json.encode<Calls>(measure_copies(path)?)}\n")? }
+    0
+}
+
+pub fn run(calls: str, files: [str]) -> u8 needs { checks.main.Processor, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let names: Vec<str> = if calls == "all" { [] } else { calls.split(",") }
+    for path in files { std.sys.Stdio.write_out("${std.json.encode<Calls>(measure(path, names)?)}\n")? }
+    0
+}

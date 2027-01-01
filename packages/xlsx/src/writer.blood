@@ -1,0 +1,297 @@
+/// Writes a new workbook, row by row, and packs it as it comes.
+namespace xlsx_blood
+
+/// A new workbook. A sheet is packed while it is written, so a long one takes little memory. Its cells come row by row, and in a row
+/// from left to right. Several sheets can be written side by side.
+///
+/// Excel gets no name, date or program with the file, and the same calls give the same bytes everywhere.
+///
+/// ```blood
+/// /// A report with a bold head that stays in view.
+/// fn report(sales: Vec<(str, f64)>) -> Vec<u8> fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+///     let writer = xlsx_blood.Writer.new(xlsx_blood.WriterOptions {})
+///     let head = writer.style(xlsx_blood.Style { bold: .Some(true), ..xlsx_blood.Style {} })?
+///     let money = writer.style(xlsx_blood.Style { format: .Some("#,##0.00"), ..xlsx_blood.Style {} })?
+///     let sheet = writer.add_sheet("Sales", xlsx_blood.Layout {
+///         columns: [xlsx_blood.Column { width: .Some(20), ..xlsx_blood.Column {} }, xlsx_blood.Column { width: .Some(14), style: .Some(money) }],
+///         freeze: xlsx_blood.Place.parse("A2"),
+///     })?
+///     writer.add_row(sheet, [.Some(.Text("City")), .Some(.Text("Amount"))], .All(head))?
+///     for (city, amount) in sales { if xlsx_blood.Finite.of(amount) is .Some(n) { writer.add_row(sheet, [.Some(.Text(city.clone())), .Some(.Number(n))], .Plain)? } }
+///     writer.finish()?
+/// }
+/// ```
+pub struct Writer {
+    /// A change of a workbook that has nothing yet. It checks names, formulas and contents here as it does in an old one.
+    priv edit: Edit
+    priv packing: opc.Packing
+    priv styles: Stylesheet
+    /// The styles that the program made, and where each is.
+    priv asked: Vec<Asked>
+    priv known: Map<Style, u32>
+    /// The style in the file for a style of a column, one of a cell on top of it, and the kind of date that needs a format.
+    priv finals: Map<u64, u32>
+    priv pages: Vec<Page>
+    priv tables: Vec<NewTable>
+    priv table_names: Taken
+    priv texts: NewTexts
+    priv has_formula: bool
+    priv spills: bool
+}
+
+/// `shows` is `.None` for a style that says nothing about the format of numbers.
+priv struct Asked { style: Style, mark: u32, shows: Option<Shows> }
+
+/// How a workbook is written. A later version can have more fields, so end one that you write out with
+/// `..xlsx_blood.WriterOptions {}`.
+@derive(Copy, Eq, Show)
+pub struct WriterOptions {
+    /// `Stored` leaves every part as it is, for a small workbook that goes into another packed file, such as one behind a chart.
+    pub packing: opc.Packing = .Deflated
+}
+
+/// How a new sheet is laid out. A later version can have more fields, so end one that you write out with `..xlsx_blood.Layout {}`.
+@derive(Eq, Show)
+pub struct Layout {
+    /// From column A on. The columns after the last one here are Excel's usual ones.
+    pub columns: Vec<Column> = []
+    /// The first cell that moves when somebody scrolls. The rows above it and the columns before it stay in view.
+    pub freeze: Option<Place> = .None
+}
+
+/// A column of a new sheet. A later version can have more fields, so end one that you write out with `..xlsx_blood.Column {}`.
+@derive(Copy, Eq, Show)
+pub struct Column {
+    /// How many digits fit in, from 1 to 255. Excel's usual columns have room for 8.
+    pub width: Option<u32> = .None
+    /// What each cell of the column looks like, also those that nobody writes. The style of a cell goes on top of it.
+    pub style: Option<StyleId> = .None
+}
+
+/// The styles of the cells in a row. Each goes on top of the style of the column, and what it doesn't name stays. The list is
+/// closed.
+@derive(Eq, Show)
+pub enum Look {
+    /// As the columns say.
+    Plain
+    /// One style for the whole row, also for its blank cells.
+    All(StyleId)
+    /// A style for each cell. A row can have more cells than this, and those look as the columns say.
+    Each(Vec<Option<StyleId>>)
+}
+
+/// Where a link leads. A later version can have more, so end a `match` over it with `_`.
+@derive(Eq, Show)
+pub enum Destination {
+    /// An address such as `https://example.com/` or `mailto:orders@example.com`.
+    Address(str)
+    /// A cell of the workbook.
+    Cell(SheetId, Place)
+}
+
+/// Starts a new workbook.
+///
+/// ```blood
+/// fn blank() -> Vec<u8> fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } { xlsx_blood.Writer.new(xlsx_blood.WriterOptions {}).finish()? }
+/// ```
+pub fn Writer.new(options: WriterOptions) -> Writer {
+    // It opens the same few bytes each time, so nothing here can be refused.
+    let made: Option<(Edit, Stylesheet)> = try empty_edit()
+    let (edit, styles) = loop { if std.mem.take(mut made) is .Some(both) { break both }; assert false }
+    // Excel takes the first font for the usual one.
+    for list in [FONTS, FILLS, BORDERS, STYLES] { pad(mut styles, list) }
+    Writer {
+        edit, packing: options.packing, styles, asked: [], known: Map.new<Style, u32>(), finals: Map.new<u64, u32>(), pages: [], tables: [], table_names: no_taken([0; 32]),
+        texts: new_texts(options.packing), has_formula: false, spills: false,
+    }
+}
+
+/// Makes a style for cells and columns. The same style gives the same ID again. Another `Writer` refuses it with
+/// `ChangeCode.OtherWorkbook`, unless it has the same style in its place.
+///
+/// ```blood
+/// fn red(mut writer: xlsx_blood.Writer) -> xlsx_blood.StyleId fails { xlsx_blood.ChangeRefusal } {
+///     writer.style(xlsx_blood.Style { color: .Some(xlsx_blood.Color { red: 192, green: 0, blue: 0 }), ..xlsx_blood.Style {} })?
+/// }
+/// ```
+pub fn Writer.style(mut w: Writer, style: Style) -> StyleId fails { ChangeRefusal } {
+    let mark = mark_of_style(style)
+    if w.known.lookup(style) is .Some(id) { return StyleId { id, book: mark } }
+    if style_fault(style) is .Some(what) { fail refuse_change(.BadStyle, "", .None, "A cell can't look like that. $what") }
+    let id = w.asked.len().to_u32()
+    w.asked.push(Asked { style: style.clone(), mark, shows: if style.format is .Some(code) { .Some(shows(code)) } else { .None } })
+    w.known.insert(style.clone(), id)
+    StyleId { id, book: mark }
+}
+
+/// Adds a sheet behind the others. Add every sheet that a formula names before you write that formula.
+///
+/// ```blood
+/// fn two_sheets(mut writer: xlsx_blood.Writer) -> (xlsx_blood.SheetId, xlsx_blood.SheetId) fails { xlsx_blood.ChangeRefusal } {
+///     (writer.add_sheet("Summary", xlsx_blood.Layout {})?, writer.add_sheet("Data", xlsx_blood.Layout {})?)
+/// }
+/// ```
+pub fn Writer.add_sheet(mut w: Writer, name: str, layout: Layout) -> SheetId fails { ChangeRefusal } {
+    // The other refusals name the sheet, so its name comes first.
+    check_new_sheet(mut w.edit, name)?
+    let columns: Vec<u32> = []
+    if layout.columns.len() > COLUMNS.to_u64() { fail refuse_change(.BadLayout, name, .None, "\"${opc.short(name)}\" can't have ${opc.grouped(layout.columns.len())} columns. Excel has ${opc.grouped(COLUMNS.to_u64())}.") }
+    for i in 0..layout.columns.len() {
+        let c = layout.columns[i]
+        if c.width is .Some(n) && (n == 0 || n > 255) { fail refuse_change(.BadLayout, name, .None, "Column ${i + 1} of \"${opc.short(name)}\" can't be $n wide. Excel takes a width from 1 to 255.") }
+        columns.push(if c.style is .Some(style) { place_of_style(w, style)? + 1 } else { 0 })
+    }
+    let numbers: Vec<u32> = [column_number(mut w, name, c)? for c in columns]
+    let _ = w.edit.add_sheet(name)?
+    let page = new_page(w.packing, columns)
+    push_head(mut page.out.xml, layout, numbers)
+    w.pages.push(page)
+    SheetId { id: w.pages.len().to_u32() - 1, book: mark_of_name(name) }
+}
+
+/// Writes one cell. It has to come after every cell that the sheet has, row by row and from left to right. With a style and no
+/// content, the cell is blank and only looks like something.
+///
+/// ```blood
+/// fn total(mut writer: xlsx_blood.Writer, sheet: xlsx_blood.SheetId, place: xlsx_blood.Place) fails { xlsx_blood.ChangeRefusal } {
+///     let bold = writer.style(xlsx_blood.Style { bold: .Some(true), ..xlsx_blood.Style {} })?
+///     writer.put(sheet, place, .Some(.Formula(xlsx_blood.NewFormula { text: "SUM(B2:B9)" })), .Some(bold))?
+/// }
+/// ```
+pub fn Writer.put(mut w: Writer, sheet: SheetId, place: Place, content: Option<Content>, style: Option<StyleId>) fails { ChangeRefusal } {
+    let i = page_of(w, sheet)?
+    let look = if style is .Some(style) { place_of_style(w, style)? + 1 } else { 0 }
+    check_free(w, i, place)?
+    let ready = ready_for(mut w, i, place, content)?
+    let (cells, texts) = most_bytes(content, ready)
+    check_room(w, i, cells, texts)?
+    if style_for(mut w, i, place, content, ready, look)? is .Some(number) { write_cell(mut w, i, place, content, ready, number); pack_piece(mut w.pages[i].out) }
+    w.pages[i].next_row = std.num.max(w.pages[i].next_row, place.row + 1)
+}
+
+/// Writes a row of cells from column A on, under everything that the sheet has. `.None` leaves a cell blank, and an empty row leaves
+/// a gap.
+///
+/// ```blood
+/// fn head(mut writer: xlsx_blood.Writer, sheet: xlsx_blood.SheetId, names: Vec<str>, bold: xlsx_blood.StyleId) fails { xlsx_blood.ChangeRefusal } {
+///     writer.add_row(sheet, [.Some(.Text(name.clone())) for name in names], .All(bold))?
+/// }
+/// ```
+pub fn Writer.add_row(mut w: Writer, sheet: SheetId, row: Vec<Option<Content>>, look: Look) fails { ChangeRefusal } {
+    let i = page_of(w, sheet)?
+    if row.len() > COLUMNS.to_u64() { fail refuse_change(.TooManyValues, w.edit.book.sheets[i].name, .None, "A row can't have ${opc.grouped(row.len())} cells. Excel has ${opc.grouped(COLUMNS.to_u64())} columns.") }
+    let at = w.pages[i].next_row
+    if at >= ROWS { fail no_more_rows(w, i) }
+    write_row(mut w, i, Place { row: at, column: 0 }, row, look)?
+    w.pages[i].next_row = at + 1
+}
+
+/// Starts a table, as Excel's own "Format as table" makes one, with a filter in each header. `first` is the cell of its first header.
+/// `Writer.append` adds its rows. Formulas can name the table and its columns as soon as it is there, as in `SUM(Orders[Pieces])`.
+///
+/// ```blood
+/// fn orders(mut writer: xlsx_blood.Writer, sheet: xlsx_blood.SheetId, first: xlsx_blood.Place) fails { xlsx_blood.ChangeRefusal } {
+///     writer.add_table(sheet, first, "Orders", ["Number", "Pieces"])?
+///     writer.append("Orders", [.Some(.Text("A-17")), .Some(.Number(xlsx_blood.Finite.whole(3)))], .Plain)?
+/// }
+/// ```
+pub fn Writer.add_table(mut w: Writer, sheet: SheetId, first: Place, name: str, columns: Vec<str>) fails { ChangeRefusal } {
+    let i = page_of(w, sheet)?
+    let shown = w.edit.book.sheets[i].name.clone()
+    if bad_table_name(name) is .Some(what) { fail refuse_change(.BadName, shown, .None, "A table can't be called \"${opc.short(name)}\", because $what.") }
+    if is_taken(w.table_names, name) { fail refuse_change(.TableExists, shown, .None, "This workbook has a table \"${opc.short(name)}\" already, or one that Excel takes for the same.") }
+    let called = "The table \"${opc.short(name)}\""
+    if columns.len() == 0 { fail refuse_change(.BadName, shown, .None, "$called has no columns.") }
+    if first.column.to_u64() + columns.len() > COLUMNS.to_u64() || first.row + 1 >= ROWS { fail refuse_change(.NoRoom, shown, .Some(first), "$called with ${counted(columns.len(), "column")} has no room at ${place_in(shown, first)}.") }
+    let seen = no_taken([0; 32])
+    for c in columns {
+        if bad_column_name(c) is .Some(what) { fail refuse_change(.BadName, shown, .None, "$called can't have a column \"${opc.short(c)}\", because $what.") }
+        if is_taken(seen, c) { fail refuse_change(.BadName, shown, .None, "$called has two columns \"${opc.short(c)}\", or two that Excel takes for the same.") }
+        take_name(mut seen, c)
+    }
+    check_free(w, i, first)?
+    let id = id_of(w.edit.book, i)
+    for k in 0..columns.len() {
+        if table_around(w.edit.words, id, Place { column: first.column + k.to_u32(), ..first }) is .Some(other) { fail refuse_change(.Overlaps, shown, .Some(first), "The tables \"${opc.short(w.edit.book.tables.list[other.to_u64()].name)}\" and \"${opc.short(name)}\" share a cell. A table without rows takes a blank one.") }
+    }
+    write_row(mut w, i, first, [.Some(.Text(c.clone())) for c in columns], .Plain)?
+    let area = Area { first, last: Place { row: first.row + 1, column: first.column + columns.len().to_u32() - 1 } }
+    let at = w.tables.len()
+    add_alike(mut w.edit.book.tables.names, name, at)
+    take_name(mut w.table_names, name)
+    let new = Table { name: name.clone(), sheet: id, area, has_header: true, has_totals: false, columns: columns.clone() }
+    w.edit.words.areas.push(area)
+    note_table(mut w.edit.words, at.to_u32(), new)
+    w.edit.book.tables.list.push(new)
+    w.tables.push(NewTable { page: i, next: first.row + 1 })
+    // Excel doesn't know a table without a row, so its first one is there and blank.
+    w.pages[i].next_row = std.num.max(w.pages[i].next_row, first.row + 2)
+}
+
+/// Adds a row to a table. The values are in the order of its columns, and `.None` leaves a cell blank.
+///
+/// ```blood
+/// fn order(mut writer: xlsx_blood.Writer, number: str, pieces: i64) fails { xlsx_blood.ChangeRefusal } {
+///     writer.append("Orders", [.Some(.Text(number.clone())), .Some(.Number(xlsx_blood.Finite.whole(pieces)))], .Plain)?
+/// }
+/// ```
+pub fn Writer.append(mut w: Writer, table: str, row: Vec<Option<Content>>, look: Look) fails { ChangeRefusal } {
+    let .Some(found) = find_alike(w.edit.book.tables.names, table) else { fail refuse_change(.NoTable, "", .None, no_such_table(w.edit.book.tables, table)) }
+    let t = found.to_u64()
+    let NewTable { page: i, next: at } = w.tables[t]
+    let area = w.edit.words.areas[t]
+    let width = w.edit.book.tables.list[t].columns.len()
+    if row.len() > width { fail refuse_change(.TooManyValues, w.edit.book.sheets[i].name, .None, "The table \"${opc.short(table)}\" has ${counted(width, "column")}, and the new row has ${counted(row.len(), "value")}.") }
+    if at >= ROWS { fail no_more_rows(w, i) }
+    let first = Place { row: at, column: area.first.column }
+    check_free(w, i, first)?
+    // The table has the new row before its formulas are read, because they may name their own row.
+    set_last_row(mut w, t, std.num.max(area.last.row, at))
+    try { write_row(mut w, i, first, row, look)? } catch { refused => { set_last_row(mut w, t, area.last.row); fail refused } }
+    w.tables[t].next = at + 1
+    w.pages[i].next_row = std.num.max(w.pages[i].next_row, at + 1)
+}
+
+/// Makes one cell out of several. Its content is that of the first one, and the others can't have any. Say it before you write the
+/// others. `Writer.finish` refuses a merged area that shares a cell with another one or with a table.
+///
+/// ```blood
+/// fn title(mut writer: xlsx_blood.Writer, sheet: xlsx_blood.SheetId, text: str) fails { xlsx_blood.ChangeRefusal } {
+///     if xlsx_blood.Area.parse("A1:D1") is .Some(area) {
+///         writer.merge(sheet, area)?
+///         writer.put(sheet, area.first(), .Some(.Text(text.clone())), .None)?
+///     }
+/// }
+/// ```
+pub fn Writer.merge(mut w: Writer, sheet: SheetId, area: Area) fails { ChangeRefusal } {
+    let i = page_of(w, sheet)?
+    // One cell is one already.
+    if area.first == area.last { return }
+    let second = if area.last.column > area.first.column { Place { column: area.first.column + 1, ..area.first } } else { Place { row: area.first.row + 1, ..area.first } }
+    check_free(w, i, second)?
+    w.pages[i].merged.push(std.Reverse { value: (index_of(area.first), w.pages[i].merges.len()) })
+    w.pages[i].merges.push(area)
+}
+
+/// Makes a cell lead somewhere when somebody clicks on it. What the cell shows is written with `Writer.put` as always, and `tip` is
+/// what Excel shows beside the pointer.
+///
+/// ```blood
+/// fn site(mut writer: xlsx_blood.Writer, sheet: xlsx_blood.SheetId, place: xlsx_blood.Place) fails { xlsx_blood.ChangeRefusal } {
+///     writer.put(sheet, place, .Some(.Text("Our site")), .None)?
+///     writer.link(sheet, place, .Address("https://example.com/"), .None)?
+/// }
+/// ```
+pub fn Writer.link(mut w: Writer, sheet: SheetId, place: Place, to: Destination, tip: Option<str>) fails { ChangeRefusal } {
+    let i = page_of(w, sheet)?
+    let name = w.edit.book.sheets[i].name.clone()
+    let (address, inside) = match to {
+        .Address(address) => { if bad_address(address) is .Some(what) { fail refuse_change(.BadLink, name, .Some(place), "${place_in(name, place)} can't lead to \"${opc.short(address)}\", because $what.") }; (address.clone(), "") },
+        .Cell(other, cell) => ("", "${quoted_sheet(w.edit.book.sheets[page_of(w, other)?].name)}!${cell.text()}"),
+    }
+    if tip is .Some(tip) && bad_tip(tip) is .Some(what) { fail refuse_change(.BadLink, name, .Some(place), "The tip for ${place_in(name, place)} can't be shown, because $what.") }
+    if w.pages[i].links.len() >= MAX_LINKS { fail refuse_change(.BadLink, name, .Some(place), "\"${opc.short(name)}\" would have more than ${opc.grouped(MAX_LINKS)} links, and Excel has no room for more.") }
+    if w.pages[i].linked.contains(index_of(place)) { fail refuse_change(.Twice, name, .Some(place), "${place_in(name, place)} leads to two places. Decide on one of the two.") }
+    w.pages[i].linked.insert(index_of(place), true)
+    w.pages[i].links.push(Link { place, address, inside, tip: tip.clone() })
+}

@@ -1,0 +1,161 @@
+/// What the JSON of both packages has in common.
+namespace office_kernel
+
+/// What stands in JSON as a text or as an object, such as an ID or `{"named":"summary"}`.
+@derive(Eq, Show)
+pub enum OrText<T> { Text(str), Full(T) }
+
+/// What is in a cell: a number, a text and a truth stand as they are in JSON, and everything else as an object.
+@derive(Eq, Show)
+pub enum Plain<T> { Number(f64), Text(str), Bool(bool), Full(T) }
+
+/// The first byte of the value at `at`, or 0.
+fn first_byte(bytes: [u8], at: u64) -> u8 {
+    let i = at
+    while i < bytes.len && (bytes[i] == ' ' || bytes[i] == '\n' || bytes[i] == '\t' || bytes[i] == '\r') { i += 1 }
+    if i < bytes.len { bytes[i] } else { 0 }
+}
+
+fn missing() -> std.json.Bad { std.json.Bad { at: 0, field: .None, expected: "a value", found: .Missing } }
+
+impl<T: std.Json> std.Json for OrText<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { match x { .Text(s) => std.Json.to_json(s, mut out, mut at), .Full(v) => std.Json.to_json(v, mut out, mut at) } }
+    fn from_json(bytes: [u8], mut at: u64) -> OrText<T> fails { std.json.Bad } { std.Json.from_json_at<OrText<T>>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> OrText<T> fails { std.json.Bad } {
+        if first_byte(bytes, at) == '"' { .Text(std.Json.from_json_at<str>(bytes, mut at, depth)?) } else { .Full(std.Json.from_json_at<T>(bytes, mut at, depth)?) }
+    }
+    fn absent() -> OrText<T> fails { std.json.Bad } { fail missing() }
+}
+
+impl<T: std.Json> std.Json for Plain<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x { .Number(n) => std.Json.to_json(n, mut out, mut at), .Text(s) => std.Json.to_json(s, mut out, mut at), .Bool(b) => std.Json.to_json(b, mut out, mut at), .Full(v) => std.Json.to_json(v, mut out, mut at) }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Plain<T> fails { std.json.Bad } { std.Json.from_json_at<Plain<T>>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Plain<T> fails { std.json.Bad } {
+        match first_byte(bytes, at) {
+            '"' => .Text(std.Json.from_json_at<str>(bytes, mut at, depth)?),
+            't' | 'f' => .Bool(std.Json.from_json_at<bool>(bytes, mut at, depth)?),
+            '{' => .Full(std.Json.from_json_at<T>(bytes, mut at, depth)?),
+            _ => .Number(std.Json.from_json_at<f64>(bytes, mut at, depth)?),
+        }
+    }
+    fn absent() -> Plain<T> fails { std.json.Bad } { fail missing() }
+}
+
+/// A request that asks for something that can't be, such as a length of a billion points. The types of the two packages rule these out, so a
+/// program in Blood never gets there.
+pub struct Wrong { message: str }
+
+fn wrong(move message: str) -> Wrong { Wrong { message } }
+
+/// `#0f716d` as red, green and blue.
+fn read_hex(text: str) -> Option<(u8, u8, u8)> {
+    let s: [u8] = text
+    if s.len != 7 || s[0] != '#' { return .None }
+    let n: u32 = 0
+    for i in 1..7 {
+        let b = s[i]
+        let digit = if b >= '0' && b <= '9' { b - '0' } else if b | 32 >= 'a' && b | 32 <= 'f' { (b | 32) - 'a' + 10 } else { return .None }
+        n = n * 16 + digit.to_u32()
+    }
+    .Some(((n >> 16).to_u8(), (n >> 8 & 255).to_u8(), (n & 255).to_u8()))
+}
+
+fn hex(red: u8, green: u8, blue: u8) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('#')
+    for part in [red, green, blue] { out.push_hex(part.to_u64(), 2, .Lower) }
+    out.into_str_lossy()
+}
+
+/// The limits of a call. What isn't named is as in `base`.
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json)
+pub struct Limits {
+    base: Base = .Usual
+    package: PackageLimits = PackageLimits {}
+    cells: Option<u64> = .None
+    memory: Option<u64> = .None
+    work: Option<u64> = .None
+    xml_bytes: Option<u64> = .None
+    relation_bytes: Option<u64> = .None
+    elements: Option<u64> = .None
+    chart_cells: Option<u64> = .None
+    repeated: Option<u64> = .None
+    /// The bytes of one answer: its JSON, and the pictures that it brings.
+    answer_bytes: Option<u64> = .None
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq)
+pub enum Base { Usual, Worker }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json)
+pub struct PackageLimits {
+    file_bytes: Option<u64> = .None
+    part_bytes: Option<u64> = .None
+    whole_bytes: Option<u64> = .None
+    all_bytes: Option<u64> = .None
+    xml_bytes: Option<u64> = .None
+    relation_bytes: Option<u64> = .None
+    list_bytes: Option<u64> = .None
+    relations: Option<u64> = .None
+    token_bytes: Option<u64> = .None
+    parts: Option<u64> = .None
+    depth: Option<u64> = .None
+    elements: Option<u64> = .None
+    copied_bytes: Option<u64> = .None
+}
+
+fn package_limits(own: PackageLimits, base: opc.Limits) -> opc.Limits {
+    opc.Limits {
+        file_bytes: own.file_bytes ?? base.file_bytes, part_bytes: own.part_bytes ?? base.part_bytes, whole_bytes: own.whole_bytes ?? base.whole_bytes, all_bytes: own.all_bytes ?? base.all_bytes,
+        xml_bytes: own.xml_bytes ?? base.xml_bytes, relation_bytes: own.relation_bytes ?? base.relation_bytes, list_bytes: own.list_bytes ?? base.list_bytes, relations: own.relations ?? base.relations,
+        token_bytes: own.token_bytes ?? base.token_bytes, parts: own.parts ?? base.parts, depth: own.depth ?? base.depth, elements: own.elements ?? base.elements, copied_bytes: own.copied_bytes ?? base.copied_bytes,
+    }
+}
+
+/// The limits of the packages for a Worker count one copy of the file beside the module. JavaScript holds the old file and the new one, so a file
+/// has 16 MB here instead of 20. `tests/memory.test.ts` measures it.
+const WORKER_FILE: u64 = 16777216
+
+fn deck_limits(l: Limits) -> pptx_blood.Limits {
+    let base = if l.base == .Worker { pptx_blood.Limits.worker() } else { pptx_blood.Limits {} }
+    if l.base == .Worker { base.package.file_bytes = WORKER_FILE }
+    pptx_blood.Limits {
+        package: package_limits(l.package, base.package), xml_bytes: l.xml_bytes ?? base.xml_bytes, relation_bytes: l.relation_bytes ?? base.relation_bytes, elements: l.elements ?? base.elements,
+        chart_cells: l.chart_cells ?? base.chart_cells, repeated: l.repeated ?? base.repeated,
+    }
+}
+
+fn book_limits(l: Limits) -> xlsx_blood.Limits {
+    let base = if l.base == .Worker { xlsx_blood.Limits.worker() } else { xlsx_blood.Limits {} }
+    if l.base == .Worker { base.package.file_bytes = WORKER_FILE }
+    xlsx_blood.Limits { package: package_limits(l.package, base.package), cells: l.cells ?? base.cells, memory: l.memory ?? base.memory, work: l.work ?? base.work }
+}
+
+/// JavaScript makes objects of the answer, which take several times as much memory as its text.
+fn most_answer(l: Limits) -> u64 { l.answer_bytes ?? if l.base == .Worker { 8388608 } else { 268435456 } }
+
+/// An answer that is longer than the limit.
+struct TooLong { message: str }
+
+fn too_long(what: str, most: u64, way: str) -> TooLong { TooLong { message: "$what more than ${opc.grouped(most)} bytes, the limit for one answer. Allow more with \"answerBytes\"$way." } }
+
+/// Stops an answer that a file makes long as soon as it reaches the limit, which `within_limit` holds for every answer. `what` and `way` are for the sentence of its refusal.
+struct Page { out: Vec<u8> = [], most: u64, what: str, way: str = "" }
+
+fn Page.put(mut p: Page, text: str) fails { TooLong } {
+    if p.out.len() + text.len() > p.most { fail too_long(p.what, p.most, p.way) }
+    p.out.push_bytes(text)
+}
+
+fn Page.put_list<T: std.Json>(mut p: Page, list: [T]) fails { TooLong } {
+    p.put("[")?
+    for i in 0..list.len { if i > 0 { p.put(",")? }; p.put(std.json.encode<T>(list[i]))? }
+    p.put("]")?
+}
+
+fn Page.text(move p: Page) -> str { let Page { out, .. } = move p; std.text.from_utf8_lossy(out) }

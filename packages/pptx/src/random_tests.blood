@@ -1,0 +1,229 @@
+/// Short texts and small changes in any order, and what has to hold for all of them.
+namespace pptx_blood
+
+/// Some of these pieces one after the other.
+fn jumble(mut dice: Dice, pieces: Vec<str>, most: u64) -> str {
+    let out = ""
+    for _ in 0..dice.roll(most + 1) { out.push(pieces[dice.roll(pieces.len())]) }
+    out
+}
+
+test "any text is read back from a shape, a cell and the notes, or refused" {
+    let pieces: Vec<str> = ["a", "é", "😀", " ", "&", "<", ">", "\"", "'", "]]>", "&amp;", "<a:t>", "{{", "\n", "\r\n", "\r", "\t", "\u{1}", "\u{ffff}", "\u{fffd}"]
+    let notes = Extra { name: "ppt/notesSlides/notesSlide1.xml", content: "notesSlide", xml: "<p:notes $NAMES><p:cSld><p:spTree/></p:cSld></p:notes>" }
+    let shapes = "${sp("A", "")}${table("<a:tr h=\"1\"><a:tc/></a:tr>")}${sp("B", p("b"))}"
+    let d = open_made(Made { pages: [Page { shapes, links: [("notesSlide", notes.name.clone())] }], parts: [notes] })
+    let dice = Dice { state: 3 }
+    let taken: u64 = 0
+    for _ in 0..600 {
+        let text = jumble(mut dice, pieces, 7)
+        let is_fine = !text.contains("\u{1}") && !text.contains("\u{ffff}")
+        for step in [Do.Words(0, text.clone()), Do.Cell(1, 0, 0, text.clone()), Do.Paragraphs(2, Text.plain(text)), Do.Notes(Text.plain(text))] { assert answer(mut d, step).starts_with("BAD_TEXT") != is_fine }
+        if !is_fine { continue }
+        taken += 1
+        let lines = text.replace("\r\n", "\n").replace("\r", "\n")
+        assert words_on(d, 0) == "$lines|$lines;|$lines" && first_slide(d).notes == .Some(Text.plain(lines))
+    }
+    let last = words_on(d, 0)
+    assert taken > 200 && words_on(saved(move d).deck, 0) == last
+}
+
+test "filling in a word gives what replacing it in the whole text gives" {
+    let pieces: Vec<str> = ["a", "b", "aa", "&", "é"]
+    let dice = Dice { state: 4 }
+    let found: u64 = 0
+    for _ in 0..1500 {
+        let (whole, runs) = ("", "")
+        for _ in 0..1 + dice.roll(5) {
+            let words = jumble(mut dice, pieces, 3)
+            whole.push(words)
+            runs.push("<a:r><a:rPr b=\"${dice.roll(2)}\"/><a:t>${opc.escape_text(words)}</a:t></a:r>")
+        }
+        let word = "${pieces[dice.roll(pieces.len())]}${jumble(mut dice, pieces, 1)}"
+        let new = jumble(mut dice, ["a", "ab", "&", "\n", "é"], 3)
+        let d = open_made(one(sp("A", "<a:p>$runs</a:p>")))
+        assert d.fill(.None, word, new)? == whole.split(word).len() - 1 && words_on(d, 0) == whole.replace(word, new)
+        if whole.contains(word) { found += 1 }
+    }
+    assert found > 400
+}
+
+test "any short text is a length, a number, a colour or a picture, or none" {
+    let pieces: Vec<str> = ["1", "0", ".", "-", "+", "e", "9999999999999", "cm", "in", "é", "pt", "p", "#", "f", "G", " ", "/", "<", "svg", ">", "nan", "inf"]
+    let dice = Dice { state: 5 }
+    let lengths: u64 = 0
+    let d = open_file(two_pages())
+    for _ in 0..30000 {
+        let text = jumble(mut dice, pieces, 5)
+        if parse_length(text) is .Some(l) { assert l.to_emu() >= -FARTHEST && l.to_emu() <= FARTHEST; lengths += 1 }
+        if text.len() == 6 { let _ = hex_color(text) }
+        assert kind_of_picture(d, new_budget(d.limits), text).is_none() && !last_step(text).contains("/")
+        let _ = number(.Some(text))
+    }
+    assert lengths > 1000
+}
+
+test "a new part gets a free name beside any other" {
+    let d = open_made(one(""))
+    let seen: Set<str> = Set.new<str>()
+    for like in ["ppt/slides/slide1.xml", "ppt/slides/slide99.xml", "ppt/7.xml", "7", "a/7", "ppt/x", "ppt/v1.2/x.y.xml", "ppt/slides/slide18446744073709551615.xml"] {
+        for _ in 0..3 {
+            let part = add_part(mut d, like, "a/b", b"x")?
+            let name = name_of(d, part)
+            assert seen.insert(name.text()) && find_part(d, name) == .Some(part)
+        }
+    }
+}
+
+test "whole slides are where a list of them would be, and in the sections in the same order" {
+    let dice = Dice { state: 6 }
+    for _ in 0..40 {
+        let d = open_file(three_file())
+        let model: Vec<str> = ["A", "B", "C"]
+        for step in 0u64..10 {
+            let slides = d.slides()
+            let at = if slides.is_empty() { 0 } else { dice.roll(slides.len()) }
+            match if slides.is_empty() { 0 } else { dice.roll(5) } {
+                0 => { assert added(mut d, [(0, "$step")]) == ""; model.push("$step") },
+                1 => { let _ = d.copy_slide(slides[at])?; let _ = try model.insert(at + 1, model[at].clone()) },
+                2 => { d.delete_slide(slides[at])?; let _ = try model.remove(at) },
+                3 => {
+                    let to = dice.roll(slides.len())
+                    d.move_slide(slides[at], to.to_u32())?
+                    let title = model[at].clone()
+                    let _ = try model.remove(at)
+                    let _ = try model.insert(to, title)
+                },
+                _ => { d.set_text(d.read(slides[at])?.shapes[0].id, "$step")?; model[at] = "$step" },
+            }
+            assert titles(d) == std.text.join(model, "")
+        }
+        let a = saved(move d)
+        assert titles(a.deck) == std.text.join(model, "")
+        let numbers = " ${numbers_in(a.file)}".split(" |")
+        assert "${numbers[1]}${numbers[2]}".trim() == numbers[0].trim()
+    }
+}
+
+/// Any shape, with others in it when it is a group.
+fn any_shape(mut dice: Dice, picture: MediaId, depth: u64) -> NewShape {
+    let words = jumble(mut dice, ["a", "&", "\n", "é"], 3)
+    let color: Option<Color> = if dice.roll(2) == 0 { .None } else { .Some(.Theme(.Accent4)) }
+    let holds: New = match dice.roll(if depth > 2 { 6 } else { 7 }) {
+        0 => .Text(Text.plain(words)), 1 => .Preset { preset: .Diamond, fill: color, text: if dice.roll(2) == 0 { .None } else { .Some(Text.plain(words)) } }, 2 => .Line(Stroke { color: RED, width: pt(1.0) }), 3 => .Picture { picture },
+        4 => table_of(dice.roll(3) + 1, dice.roll(3) + 1, words),
+        5 => .Chart(any_chart(mut dice)),
+        _ => { let inside: Vec<NewShape> = []; for _ in 0..dice.roll(4) { inside.push(any_shape(mut dice, picture, depth + 1)) }; .Group(inside) },
+    }
+    let description: Description = match dice.roll(3) { 0 => .Says("say $words"), 1 => .Decorative, _ => .Itself }
+    let tags: Vec<(str, str)> = if dice.roll(3) == 0 { [("K", words)] } else { [] }
+    NewShape { name: "N${dice.roll(100)}", description, area: box_at(dice.roll(100).to_f64(), 0.0, dice.roll(3).to_f64(), 5.0), holds, tags }
+}
+
+/// A chart of any kind with random numbers, some of them missing.
+fn any_chart(mut dice: Dice) -> NewChart {
+    let rows = dice.roll(4) + 1
+    let kind: ChartKind = match dice.roll(8) { 0 => .Pie, 1 => .Lines, 2 => .Bars(.Stacked), 3 => .Bars(.Beside), 4 => .Columns(.Shares), 5 => .Bars(.Shares), 6 => .Columns(.Stacked), _ => .Columns(.Beside) }
+    let series: Vec<Series> = []
+    for i in 0..if kind == .Pie { 1 } else { dice.roll(3) + 1 } {
+        let values: Vec<Option<xlsx_blood.Finite>> = []
+        for _ in 0..rows { values.push(if dice.roll(5) == 0 { .None } else { xlsx_blood.Finite.of((dice.roll(2000).to_f64() - 1000.0) / 8.0) }) }
+        series.push(Series { name: "$i${jumble(mut dice, ["a", "&", "\n", "é", "\"", "<"], 3)}", values, fill: if dice.roll(2) == 0 { .None } else { .Some(.Theme(.Accent3)) } })
+    }
+    NewChart { kind, data: ChartData { categories: [jumble(mut dice, ["1", "&", "-", "é"], 3) for _ in 0..rows], series }, has_labels: dice.roll(2) == 0, legend: if dice.roll(2) == 0 { .None } else { .Some(.Right) } }
+}
+
+fn table_of(rows: u64, columns: u64, words: str) -> New {
+    let row = Row { cells: [Cell { text: Text.plain(words) } for _ in 0..columns], height: pt(1.0) }
+    let made: Option<Table> = try Table.of([Column { width: pt(1.0) } for _ in 0..columns], [row.clone() for _ in 0..rows], false)
+    if made is .Some(table) { .Table(table) } else { .Group([]) }
+}
+
+/// How a new shape reads once it is on a slide.
+fn as_read(shapes: Vec<NewShape>) -> str {
+    let out = ""
+    for s in shapes {
+        out.push("${s.name}${if s.description is .Says(words) { words } else { "-" }}${s.area}(")
+        match s.holds {
+            .Text(text) => out.push(text.words()), .Preset { text, .. } => if text is .Some(text) { out.push(text.words()) }, .Line(_) => out.push("line"), .Picture { .. } => out.push("picture"),
+            .Table(table) => for row in table.rows { for cell in row.cells { out.push("${cell.text.words()};") } }, .Chart(chart) => out.push("${data_text(chart.data)}"), .Group(inside) => out.push(as_read(inside)),
+        }
+        out.push(")")
+    }
+    out
+}
+
+fn as_shown(shapes: Vec<Shape>) -> str {
+    let out = ""
+    for s in shapes {
+        out.push("${s.name}${s.description ?? "-"}${s.area}(")
+        match s.holds {
+            .Text(text) => out.push(text.words()), .Other(_) => out.push("line"), .Picture(_) => out.push("picture"), .Table(rows) => for row in rows { for cell in row { out.push("${cell.words()};") } },
+            .Group(inside) => out.push(as_shown(inside)), .Chart(data) => if data is .Some(data) { out.push(data_text(data)) },
+        }
+        out.push(")")
+    }
+    out
+}
+
+test "any shapes come onto a slide as they were given, and go from it by the IDs that they got" {
+    let dice = Dice { state: 7 }
+    let removed: u64 = 0
+    for _ in 0..60 {
+        let d = blank(plain_look())
+        let picture = d.add_picture(PIXEL)?
+        let model: Vec<NewShape> = [any_shape(mut dice, picture, 0) for _ in 0..dice.roll(4)]
+        let slide = d.add_slide(NewSlide { layout: d.layouts()[1].id, shapes: model.clone() })?
+        // The two places of the layout come first.
+        let ids: Vec<ShapeId> = [s.id for s in d.read(slide)?.shapes]
+        for place in [ids[0], ids[1]] { d.remove_shape(place)?; let _ = try ids.remove(0) }
+        for _ in 0..8 {
+            if dice.roll(2) == 0 || ids.is_empty() {
+                let new = any_shape(mut dice, picture, 0)
+                ids.push(d.add_shape(slide, new)?)
+                model.push(new)
+            } else {
+                let at = dice.roll(ids.len())
+                d.remove_shape(ids[at])?
+                let _ = try ids.remove(at)
+                let _ = try model.remove(at)
+                removed += 1
+            }
+            let shapes = d.read(slide)?.shapes
+            assert [s.id for s in shapes] == ids && as_shown(shapes) == as_read(model)
+        }
+        let a = saved(move d)
+        assert as_shown(slide_of(a.deck, 0).shapes) == as_read(model)
+        // No two shapes of a slide have one number.
+        let numbers = part_text(a.file, SLIDE).split("<p:cNvPr id=\"")
+        let seen: Set<str> = Set.new<str>()
+        for i in 1..numbers.len() { assert seen.insert(numbers[i].split("\"")[0].clone()) }
+    }
+    assert removed > 100
+}
+
+test "sections start where a list of them would, with every slide in one" {
+    let dice = Dice { state: 8 }
+    for _ in 0..60 {
+        let d = blank(plain_look())
+        let layout = d.layouts()[1].id
+        let starts: Vec<(u64, str)> = []
+        for i in 0..1 + dice.roll(6) { let _ = d.add_slide(NewSlide { layout })? }
+        for step in 0..1 + dice.roll(6) {
+            let at = dice.roll(d.slides().len())
+            if starts.is_empty() && at > 0 { starts.push((0, "Default Section")) }
+            let name = "S$step"
+            starts.retain { s => s.0 != at }
+            starts.push((at, name.clone()))
+            starts.sort()
+            d.start_section(d.slides()[at], name)?
+        }
+        let expected = ""
+        for i in 0..starts.len() {
+            expected.push("${starts[i].1}:")
+            for k in starts[i].0..(if i + 1 < starts.len() { starts[i + 1].0 } else { d.slides().len() }) { expected.push(" ${k + 256}") }
+            expected.push("; ")
+        }
+        assert sections_in(saved(move d).file) == expected
+    }
+}

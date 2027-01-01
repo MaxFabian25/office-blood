@@ -1,0 +1,201 @@
+/// New decks, without a file to start from.
+namespace pptx_blood
+
+/// How a new deck looks, and what it says about itself.
+@derive(Eq, Show)
+pub struct DeckLook {
+    /// The name of its theme, as PowerPoint lists it.
+    pub name: str = "Plain"
+    /// The size of a slide, from 1 to 56 inches on each side.
+    pub width: Length
+    pub height: Length
+    pub colors: ThemeColors
+    /// `+mj-lt` stands for this font in a `Look`, and `+mn-lt` for the other one.
+    pub title_font: str
+    pub body_font: str
+    /// In the order in which PowerPoint offers them. A slide needs one.
+    pub layouts: Vec<NewLayout>
+    pub about: About
+    /// Whether the deck has the master for notes from the start. Without it, the first notes bring it.
+    pub has_notes: bool = false
+    /// `Stored` gives a larger file, for a program that packs it again.
+    pub packing: opc.Packing = .Deflated
+}
+
+/// The twelve colours of a theme.
+@derive(Eq, Show)
+pub struct ThemeColors { pub text1: Rgb, pub background1: Rgb, pub text2: Rgb, pub background2: Rgb, pub accents: Accents, pub link: Rgb, pub followed_link: Rgb }
+
+/// The six colours that charts and forms take first.
+@derive(Copy, Eq, Show)
+pub struct Accents { pub one: Rgb, pub two: Rgb, pub three: Rgb, pub four: Rgb, pub five: Rgb, pub six: Rgb }
+
+/// A colour that is the same in every theme.
+@derive(Copy, Eq, Show)
+pub struct Rgb { pub red: u8, pub green: u8, pub blue: u8 }
+
+/// A layout to make.
+@derive(Eq, Show)
+pub struct NewLayout { pub name: str, pub places: Vec<NewPlace> }
+
+/// A place that a layout keeps free.
+@derive(Eq, Show)
+pub struct NewPlace {
+    pub kind: PlaceKind
+    pub area: Area
+    /// As PowerPoint lists it. Its kind says it when this is empty.
+    pub name: str = ""
+    /// What an empty place shows while somebody edits the slide, such as "Add a title". Each paragraph also says how those of its level
+    /// look on the slides, by its own look and that of its first words.
+    pub pattern: Text = Text { paragraphs: [] }
+}
+
+/// Who made a deck, and when.
+@derive(Eq, Show)
+pub struct About {
+    pub title: str = ""
+    pub creator: str
+    /// It comes from the caller, so the same calls give the same file.
+    pub time: std.time.Timestamp
+    pub program: str = "pptx-blood"
+}
+
+/// Starts a deck without slides. What follows is the same as for a deck from a file.
+///
+/// ```blood
+/// /// A deck of 13.33 by 7.5 inches with one layout, which has a large title.
+/// fn start(colors: pptx_blood.ThemeColors, title: pptx_blood.Area, time: std.time.Timestamp) -> Option<pptx_blood.Deck> {
+///     let large = pptx_blood.Look { size: pptx_blood.FontSize.points(32.0), font: .Some("+mj-lt") }
+///     let pattern = pptx_blood.Text { paragraphs: [pptx_blood.Paragraph { pieces: [.Run { text: "Add a title", look: large }] }] }
+///     let layout = pptx_blood.NewLayout { name: "Title", places: [pptx_blood.NewPlace { kind: .Title, area: title, pattern }] }
+///     let look = pptx_blood.DeckLook {
+///         width: pptx_blood.Length.points(960.0)?, height: pptx_blood.Length.points(540.0)?, colors: colors.clone(), title_font: "Georgia", body_font: "Arial", layouts: [layout],
+///         about: pptx_blood.About { creator: "Reports", time },
+///     }
+///     try pptx_blood.Deck.blank(look)
+/// }
+/// ```
+pub fn Deck.blank(look: DeckLook) -> Deck fails { FileRefusal, ChangeRefusal } {
+    let main = part_name("ppt/presentation.xml")?
+    let d = new_deck(opc.Change.fresh_within(opc_limits(Limits {})), main, [], Limits {}, 0, false, false)
+    check_look_of(d, look)?
+    d.packing = look.packing
+    d.program = .Some(look.about.program.clone())
+    let (core, app, root) = (part_name("docProps/core.xml")?, part_name("docProps/app.xml")?, opc.PartName.root())
+    let main = add_named(mut d, main, "${TYPES}presentationml.presentation.main+xml", b"", d.packing)?
+    let _ = checked(try d.change.relate(root, "officeDocument", d.main))?
+    let _ = checked(try d.change.relate(root, "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties", core))?
+    // `finish` writes this one, and it has its place and room from the start, because a full archive has none at the end.
+    checked(try d.change.add(app, "${TYPES}extended-properties+xml", b"", d.packing))?
+    let app_size = program_xml(look.about.program, 65534).len()
+    checked(try d.change.reserve([(app.clone(), app_size, if d.packing is .Stored { app_size } else { opc.most_packed(app_size) })]))?
+    let _ = note_part(mut d, app)
+    let _ = checked(try d.change.relate(root, "extended-properties", app))?
+    let _ = add_named(mut d, core, "application/vnd.openxmlformats-package.core-properties+xml", about_xml(look.about), d.packing)?
+    let master = add_part(mut d, "ppt/slideMasters/slideMaster1.xml", "${TYPES}presentationml.slideMaster+xml", b"")?
+    let theme = add_part(mut d, "ppt/theme/theme1.xml", "${TYPES}theme+xml", theme_xml(look))?
+    let id = relate(mut d, main, "slideMaster", master)?
+    let _ = relate(mut d, master, "theme", theme)?
+    let b = new_budget(d.limits)
+    let layouts = ""
+    for i in 0..look.layouts.len() {
+        let part = add_part(mut d, "ppt/slideLayouts/slideLayout1.xml", "${TYPES}presentationml.slideLayout+xml", b"")?
+        layouts.push("<p:sldLayoutId id=\"${2147483649 + i}\" r:id=\"${relate(mut d, master, "slideLayout", part)?}\"/>")
+        let _ = relate(mut d, part, "slideMaster", master)?
+        let xml = layout_xml(mut d, b, part, look.layouts[i])?
+        put_xml(mut d, part, xml)?
+    }
+    let names = names_of(d)
+    put_xml(mut d, master, "$DECLARATION<p:sldMaster $names><p:cSld><p:bg><p:bgPr><a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree>$ROOT</p:spTree></p:cSld><p:clrMap $COLOR_MAP/><p:sldLayoutIdLst>$layouts</p:sldLayoutIdLst><p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles></p:sldMaster>")?
+    put_xml(mut d, main, "$DECLARATION<p:presentation $names xmlns:p14=\"$P14\"><p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"$id\"/></p:sldMasterIdLst><p:sldSz cx=\"${look.width.emu}\" cy=\"${look.height.emu}\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/></p:presentation>")?
+    if look.has_notes && notes_master(mut d)?.1 is .Some(id) {
+        let w = work_on_main(d, b, 0)?
+        list_notes_master(d, b, mut w, id)
+        keep_main(mut d, b, w, [])?
+    }
+    let t = xml_of(d, b, d.main)?
+    list_layouts(mut d, b, t)?
+    settle(d, b)?
+    d
+}
+
+priv fn put_xml(mut d: Deck, part: u32, xml: str) fails { FileRefusal } { let bytes: [u8] = xml; hold(mut d, part, bytes.to_vec())? }
+
+priv fn check_look_of(d: Deck, look: DeckLook) fails { ChangeRefusal } {
+    for side in [look.width, look.height] { check_length(.Some(side), 914400, MARGIN, "A side of the slides", .None, "")? }
+    let a = look.about
+    for text in [look.name.clone(), look.title_font.clone(), look.body_font.clone(), a.title.clone(), a.creator.clone(), a.program.clone()] { check_text(text, .None, "")? }
+    if look.layouts.is_empty() { fail refuse_change(.WrongPlace, .None, "", "A new deck needs a layout, because every slide has one.") }
+    for layout in look.layouts {
+        check_text(layout.name, .None, "")?
+        for place in layout.places {
+            check_text(place.name, .None, place.name)?
+            if place.kind is .Other { fail refuse_change(.OnlyRead, .None, place.name, "A new layout can't get a place of the kind \"Other\", which stands for one that this version can't write.") }
+            check_text_of(d, place.pattern, .None, place.name)?
+        }
+    }
+}
+
+priv fn about_xml(about: About) -> str {
+    // PowerPoint's W3CDTF dates have whole seconds only.
+    let rem = about.time.ns % 1000000000
+    let whole = std.time.Timestamp { ns: about.time.ns - if rem < 0 { rem + 1000000000 } else { rem } }
+    let time = std.time.format_rfc3339(whole)
+    let title = if about.title.len() > 0 { "<dc:title>${opc.escape_text(about.title)}</dc:title>" } else { "" }
+    "$DECLARATION<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">$title<dc:creator>${opc.escape_text(about.creator)}</dc:creator><dcterms:created xsi:type=\"dcterms:W3CDTF\">$time</dcterms:created><dcterms:modified xsi:type=\"dcterms:W3CDTF\">$time</dcterms:modified></cp:coreProperties>"
+}
+
+/// What a new deck says about the program that made it. PowerPoint counts again when it saves the deck.
+priv fn program_xml(program: str, slides: u64) -> str {
+    "$DECLARATION<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"><Application>${opc.escape_text(program)}</Application><Slides>$slides</Slides></Properties>"
+}
+
+priv fn theme_xml(look: DeckLook) -> str {
+    let c = look.colors
+    let palette = ""
+    for (name, x) in [
+        ("dk1", c.text1), ("lt1", c.background1), ("dk2", c.text2), ("lt2", c.background2), ("accent1", c.accents.one), ("accent2", c.accents.two), ("accent3", c.accents.three),
+        ("accent4", c.accents.four), ("accent5", c.accents.five), ("accent6", c.accents.six), ("hlink", c.link), ("folHlink", c.followed_link),
+    ] { palette.push("<a:$name>${rgb_xml("a:", x.red, x.green, x.blue)}</a:$name>") }
+    let same = "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>"
+    let effect = "<a:effectStyle><a:effectLst/></a:effectStyle>"
+    let lines = ""
+    for width in ["6350", "12700", "19050"] { lines.push("<a:ln w=\"$width\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\">$same<a:prstDash val=\"solid\"/><a:miter lim=\"800000\"/></a:ln>") }
+    let name = opc.escape_attribute(look.name)
+    "$DECLARATION<a:theme xmlns:a=\"$A\" name=\"$name\"><a:themeElements><a:clrScheme name=\"$name\">$palette</a:clrScheme><a:fontScheme name=\"$name\"><a:majorFont>${font_xml(look.title_font)}</a:majorFont><a:minorFont>${font_xml(look.body_font)}</a:minorFont></a:fontScheme><a:fmtScheme name=\"$name\"><a:fillStyleLst>$same$same$same</a:fillStyleLst><a:lnStyleLst>$lines</a:lnStyleLst><a:effectStyleLst>$effect$effect$effect</a:effectStyleLst><a:bgFillStyleLst>$same$same$same</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"
+}
+
+priv fn font_xml(family: str) -> str { "<a:latin typeface=\"${opc.escape_attribute(family)}\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/>" }
+
+priv fn layout_xml(mut d: Deck, b: Budget, part: u32, layout: NewLayout) -> str fails { FileRefusal } {
+    let pen = own_pen(d)
+    let places = ""
+    for i in 0..layout.places.len() {
+        let place = layout.places[i]
+        // A slide finds its place by the type and the number. Those at the foot of a slide have the same ones in every layout.
+        let (kind, name, number): (str, str, u64) = match place.kind {
+            .Title => ("title", "Title", 0), .Subtitle => ("subTitle", "Subtitle", 13), .Body => ("body", "Text", 13), .Any => ("", "Content", 13), .Picture => ("pic", "Picture", 13), .Table => ("tbl", "Table", 13),
+            .Chart => ("chart", "Chart", 13), .Media => ("media", "Media", 13), .Date => ("dt", "Date", 10), .SlideNumber => ("sldNum", "Slide Number", 11), .Footer => ("ftr", "Footer", 12), .Other => ("", "", 0),
+        }
+        let marks = if kind.len() > 0 { " type=\"$kind\"" } else { "" }
+        if number > 0 { marks.push(" idx=\"${if number == 13 { number + i } else { number }}\"") }
+        let looks = ""
+        for l in 0..LEVELS.len {
+            for p in place.pattern.paragraphs {
+                if p.level != LEVELS[l] { continue }
+                let first = Look {}
+                for piece in p.pieces { if piece is .Run { look, .. } { first = look.clone(); break } }
+                let own = Paragraph { level: .One, ..p.clone() }
+                looks.push(paragraph_look(pen, "lvl${l + 1}pPr", own, look_xml("a:", "defRPr", first, "")))
+                break
+            }
+        }
+        let words = new_draft()
+        words.put(b, frame_xml(pen, place.pattern.frame))
+        words.put(b, if looks.len() > 0 { "<a:lstStyle>$looks</a:lstStyle>" } else { "<a:lstStyle/>" })
+        push_paragraphs(mut d, b, mut words, part, pen, place.pattern, 0)?
+        let a = place.area
+        places.push(place_xml(i + 2, if place.name.len() > 0 { place.name } else { name }, marks, place_area(a.x.emu, a.y.emu, a.width.emu, a.height.emu), words.into_text()))
+    }
+    "$DECLARATION<p:sldLayout ${names_of(d)} type=\"cust\" preserve=\"1\"><p:cSld name=\"${opc.escape_attribute(layout.name)}\"><p:spTree>$ROOT$places</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>"
+}

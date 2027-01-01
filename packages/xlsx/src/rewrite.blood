@@ -1,0 +1,545 @@
+/// Writes changed cells into the XML of a sheet and leaves everything else in it as it is.
+namespace xlsx_blood
+
+/// What is going to stand in a cell, checked and in the form of the file.
+priv enum Ready {
+    Number(Finite)
+    Text(str)
+    Bool(bool)
+    Error(ErrorCode)
+    Moment { number: Finite, has_time: bool }
+    Formula { stored: str, result: Option<Value>, fills: bool }
+}
+
+/// What happens to a cell besides its style.
+priv enum Wish { Keep, Clear, Write(Ready) }
+
+/// A change of one cell. `like` is the cell whose style a new row of a table takes, and `grows` says that this is one.
+priv struct Want { place: Place, wish: Wish, style: Option<Style>, like: Option<Place>, grows: bool }
+
+/// Cells that a formula fills. `is_gone` when the formula itself was replaced.
+@derive(Copy)
+priv struct Filled { area: Area, is_gone: bool, is_what_if: bool }
+
+/// Where the pass over a sheet is.
+priv struct Pass {
+    wants: Vec<Want>
+    /// The area of the cells that the changes write.
+    used: Option<Area>
+    /// The tables that grow and that the sheet hasn't named yet, by the IDs with which it should.
+    grown: std.SecureMap<str, str>
+    /// The first want that isn't done, and the style that each cell had, or would have as an empty one.
+    next: u64
+    before: Vec<u32>
+    /// The number in `cm` for a formula that fills several cells.
+    spill: u32
+    out: Rewritten
+    prefix: str
+    /// The style of each column, once the sheet gives one, and of the row that is open.
+    columns: Vec<u32>
+    row_style: Option<u32>
+    likes: Map<u64, u32>
+    /// For each column, the formula that filled cells in it last. No two fill the same cell, so one is enough.
+    filled: Vec<Option<Filled>>
+    any_gone: bool
+    /// Shared formulas whose first cell was replaced, by their numbers. The next cell that shares one takes it over.
+    orphans: std.SecureMap<u32, Leader>
+    /// The numbers of shared formulas that a cell named before any had them.
+    early: std.SecureMap<u32, bool>
+    /// The row that was changed last, counted from 1.
+    changed_row: u32
+    lost_formula: bool
+    protection: Option<Protection>
+}
+
+/// What the owner of a protected sheet allows. A locked cell can't be changed, and most sheets don't allow new styles.
+@derive(Copy)
+priv struct Protection { allows_styles: bool }
+
+@inline
+priv fn index_of(p: Place) -> u64 { p.row.to_u64() * 16384 + p.column.to_u64() }
+
+/// What came out of it: the sheet, unless it stayed as it is, and whether a formula went.
+priv struct NewSheet { packed: Option<opc.Packed>, lost_formula: bool }
+
+/// Makes the changes in one sheet, all of them or none. `wants` are in the order of the cells.
+priv fn rewrite_sheet(b: Book, sheet: SheetId, move wants: Vec<Want>, move grown: Vec<(str, str)>, spill: u32, mut styles: Stylesheet, even_if_protected: bool) -> NewSheet fails { opc.Refused, FileRefusal, ChangeRefusal } {
+    let part = sheet_part(b, sheet)?
+    let r = open_reader(b, sheet)?
+    let known = known_spaces()
+    let xml = b.package.xml(part)?
+    let p = new_pass(b, move wants, spill)
+    for (id, name) in move grown { p.grown.insert(id, name) }
+    check_tables(b, sheet, p.wants, mut styles.left)?
+    check_pivots(b, part, sheet, p.wants, mut styles.left)?
+    loop {
+        match r.cursor.next()? {
+            .Open { space, from, to, empty } => {
+                if space != r.main { r.cursor.skip()?; continue }
+                if r.in_rows {
+                    if r.has_row && r.cursor.name_is("c") { read_cell(mut r, b, from)?; pass_cell(mut p, b, sheet, r, xml, mut styles, from, to)? }
+                    else if !r.has_row && r.cursor.name_is("row") { open_row(mut r, b, from)?; pass_row(mut p, b, sheet, r, xml, mut styles, from, to, empty)? }
+                    else { r.cursor.skip()? }
+                    continue
+                }
+                if r.cursor.name_is("sheetData") {
+                    start_rows(mut r, b, from)?
+                    p.prefix = prefix_of(xml.view_range(from, to))
+                    if empty {
+                        let rows = std.bytes.Bytes.new()
+                        rows.push_bytes(opened(xml.view_range(from, to)))
+                        push_rows(mut p, b, sheet, mut styles, ROWS, mut rows)?
+                        rows.push_str("</${p.prefix}sheetData>")
+                        replace_piece(mut p.out, xml, from, to, rows.view_of())
+                    }
+                    continue
+                }
+                if r.cursor.name_is("dimension") { widen_dimension(mut p, xml, from, to) }
+                if r.cursor.name_is("cols") {
+                    while next_child(mut r.cursor, known, r.main, "col")? {
+                        if small(r.cursor.attribute("style") ?? "") is .Some(style) { note_columns(mut p, small(r.cursor.attribute("min") ?? "") ?? 0, small(r.cursor.attribute("max") ?? "") ?? 0, known_style(styles, style), mut styles.left)? }
+                        r.cursor.skip()?
+                    }
+                    continue
+                }
+                if r.cursor.name_is("mergeCells") {
+                    while next_child(mut r.cursor, known, r.main, "mergeCell")? { if Area.parse(r.cursor.attribute("ref") ?? "") is .Some(area) { check_merge(p.wants, b, sheet, area, mut styles.left)? }; r.cursor.skip()? }
+                    continue
+                }
+                if r.cursor.name_is("tableParts") {
+                    while next_child(mut r.cursor, known, r.main, "tablePart")? { if r.cursor.attribute_in(known.relations, "id") is .Some(id) { let _ = p.grown.remove(id) }; r.cursor.skip()? }
+                    continue
+                }
+                if r.cursor.name_is("sheetProtection") && says_yes(r.cursor.attribute("sheet")) { p.protection = .Some(Protection { allows_styles: r.cursor.attribute("formatCells") is .Some(word) && !says_yes(.Some(word)) }) }
+                r.cursor.skip()?
+            },
+            .Close { from, .. } => {
+                if r.has_row { r.has_row = false; close_row(mut p, b, sheet, r, xml, mut styles, from)? }
+                else if r.in_rows {
+                    r.in_rows = false
+                    let rows = std.bytes.Bytes.new()
+                    push_rows(mut p, b, sheet, mut styles, ROWS, mut rows)?
+                    if rows.len() > 0 { replace_piece(mut p.out, xml, from, from, rows.view_of()) }
+                }
+            },
+            .Text { .. } => {},
+            .End => break,
+        }
+    }
+    if !r.has_rows { fail bad_part(part.text(), 0, "it has no <sheetData>, the place for cells") }
+    if p.grown.len() > 0 { fail refuse_change(.NoRoom, name_of_sheet(b, sheet), .None, "The table \"${opc.short(p.grown.values_view()[0])}\" can't grow, because Excel doesn't show it: its sheet doesn't list it among its tables.") }
+    if p.protection is .Some(protection) && !even_if_protected { check_protection(b, sheet, p, protection, mut styles)? }
+    let Pass { out, lost_formula, .. } = move p
+    NewSheet { packed: finish_rewritten(move out, xml), lost_formula }
+}
+
+priv fn new_pass(b: Book, move wants: Vec<Want>, spill: u32) -> Pass {
+    let likes = Map.new<u64, u32>()
+    let used: Option<Area> = .None
+    for w in wants {
+        if w.like is .Some(like) { likes.insert(index_of(like), UNSEEN) }
+        if writes(w) { used = .Some(if used is .Some(area) { with_place(area, w.place) } else { Area { first: w.place, last: w.place } }) }
+    }
+    Pass {
+        wants, used, grown: std.SecureMap.with_key<str, str>(map_key(b.digest)), next: 0, before: [], spill, out: new_rewritten(), prefix: "", columns: [], row_style: .None, likes, filled: [], any_gone: false,
+        orphans: std.SecureMap.with_key<u32, Leader>(map_key(b.digest)), early: std.SecureMap.with_key<u32, bool>(map_key(b.digest)),
+        changed_row: 0, lost_formula: false, protection: .None,
+    }
+}
+
+/// The style of a cell that a new row is to look like, as long as the pass hasn't come by it.
+priv const UNSEEN: u32 = 0xffffffff
+
+priv fn liked(p: Pass, w: Want, otherwise: u32) -> u32 {
+    let .Some(like) = w.like else { return otherwise }
+    let style = p.likes.lookup(index_of(like)) ?? UNSEEN
+    if style == UNSEEN { otherwise } else { style }
+}
+
+/// A sheet that wasn't there before.
+priv fn new_sheet(b: Book, sheet: SheetId, main: str, move wants: Vec<Want>, spill: u32, mut styles: Stylesheet) -> opc.Packed fails { FileRefusal, ChangeRefusal } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"$main\">")
+    let p = new_pass(b, move wants, spill)
+    if p.used is .Some(area) { out.push_str("<dimension ref=\"${area.text()}\"/>") }
+    out.push_str("<sheetData>")
+    push_rows(mut p, b, sheet, mut styles, ROWS, mut out)?
+    out.push_str("</sheetData></worksheet>")
+    opc.pack(out.view_of(), .Deflated)
+}
+
+/// The smallest area with a place in it too.
+priv fn with_place(a: Area, p: Place) -> Area {
+    Area {
+        first: Place { row: std.num.min(a.first.row, p.row), column: std.num.min(a.first.column, p.column) },
+        last: Place { row: std.num.max(a.last.row, p.row), column: std.num.max(a.last.column, p.column) },
+    }
+}
+
+// ---- Rows
+
+/// Goes into a row. Rows that are missing before it come first, and an empty one gets its cells at once.
+priv fn pass_row(mut p: Pass, b: Book, sheet: SheetId, r: Reader, xml: [u8], mut styles: Stylesheet, from: u64, to: u64, empty: bool) fails { FileRefusal, ChangeRefusal } {
+    p.row_style = .None
+    if p.changed_row == r.row + 1 { fail refuse_file(.CellOrder, part_of(b, r), from, "Row ${r.row + 1} of \"${opc.short(sheet_name_of(b, r))}\" comes in two pieces, so it can't be changed. Open the file in Excel and save it, which makes one of them.") }
+    let rows = std.bytes.Bytes.new()
+    push_rows(mut p, b, sheet, mut styles, r.row, mut rows)?
+    if rows.len() > 0 { replace_piece(mut p.out, xml, from, from, rows.view_of()) }
+    if p.next >= p.wants.len() || p.wants[p.next].place.row != r.row { return }
+    p.changed_row = r.row + 1
+    if says_yes(r.cursor.attribute("customFormat")) { p.row_style = .Some(known_style(styles, small(r.cursor.attribute("s") ?? "") ?? 0)) }
+    let tag: Vec<u8> = xml[from..to].to_vec()
+    if r.cursor.attribute("spans") is .Some(spans) {
+        // `1:3 5:7` becomes one span over all of it.
+        let (low, high): (u32, u32) = (COLUMNS, 0)
+        for word in spans.replace(":", " ").split(" ") { if small(word) is .Some(n) { low = std.num.min(low, n); high = std.num.max(high, n) } }
+        let (old_low, old_high) = (low, high)
+        let i = p.next
+        while i < p.wants.len() && p.wants[i].place.row == r.row { if writes(p.wants[i]) { low = std.num.min(low, p.wants[i].place.column + 1); high = std.num.max(high, p.wants[i].place.column + 1) }; i += 1 }
+        if old_high > 0 && (low, high) != (old_low, old_high) { tag = with_attribute(tag, "spans", .Some("$low:$high")) }
+    }
+    if empty {
+        let cells = std.bytes.Bytes.new()
+        push_missing(mut p, b, sheet, mut styles, (r.row.to_u64() + 1) * 16384, mut cells)?
+        if cells.len() == 0 { return }
+        replace_piece(mut p.out, xml, from, to, "${as_text(opened(tag))}${cells.into_str_lossy()}</${p.prefix}row>")
+    } else if !std.bytes.eq(tag, xml[from..to]) { replace_piece(mut p.out, xml, from, to, tag) }
+}
+
+priv fn close_row(mut p: Pass, b: Book, sheet: SheetId, r: Reader, xml: [u8], mut styles: Stylesheet, from: u64) fails { FileRefusal, ChangeRefusal } {
+    if p.next >= p.wants.len() || p.wants[p.next].place.row != r.row { return }
+    let cells = std.bytes.Bytes.new()
+    push_missing(mut p, b, sheet, mut styles, (r.row.to_u64() + 1) * 16384, mut cells)?
+    if cells.len() > 0 { replace_piece(mut p.out, xml, from, from, cells.view_of()) }
+}
+
+/// Writes the rows that the sheet doesn't have, up to the one before `row`.
+priv fn push_rows(mut p: Pass, b: Book, sheet: SheetId, mut styles: Stylesheet, row: u32, mut out: std.bytes.Bytes) fails { FileRefusal, ChangeRefusal } {
+    while p.next < p.wants.len() && p.wants[p.next].place.row < row {
+        let at = p.wants[p.next].place.row
+        p.row_style = .None
+        let cells = std.bytes.Bytes.new()
+        push_missing(mut p, b, sheet, mut styles, (at.to_u64() + 1) * 16384, mut cells)?
+        if cells.len() == 0 { continue }
+        out.push_str("<${p.prefix}row r=\"${at + 1}\">")
+        out.push_bytes(cells.view_of())
+        out.push_str("</${p.prefix}row>")
+    }
+}
+
+/// Whether a change puts a cell into the sheet that may not be there yet.
+priv fn writes(w: Want) -> bool { w.style.is_some() || !(w.wish is .Clear) }
+
+// ---- Cells
+
+/// Writes the wanted cells before `index` that the sheet doesn't have.
+priv fn push_missing(mut p: Pass, b: Book, sheet: SheetId, mut styles: Stylesheet, index: u64, mut out: std.bytes.Bytes) fails { FileRefusal, ChangeRefusal } {
+    while p.next < p.wants.len() && index_of(p.wants[p.next].place) < index {
+        let place = p.wants[p.next].place
+        let inherited = p.row_style ?? column_style(p.columns, place.column)
+        inherited = liked(p, p.wants[p.next], inherited)
+        check_filled(p, b, sheet, place)?
+        let style = new_style(p, b, sheet, mut styles, inherited)?
+        p.before.push(inherited)
+        match p.wants[p.next].wish {
+            .Write(ready) => push_cell(mut out, p.prefix, place, style, ready, p.spill),
+            // A cell that isn't there is empty already. It is written only for its style.
+            .Keep | .Clear => if style != inherited || p.wants[p.next].like.is_some() { push_blank(mut out, p.prefix, place, style) },
+        }
+        p.next += 1
+    }
+}
+
+/// The style of the columns from `from` to `to`, counted from 1. Excel goes by the last of two that overlap.
+priv fn note_columns(mut p: Pass, from: u32, to: u32, style: u32, mut left: Budget) fails { FileRefusal } {
+    if p.columns.len() == 0 { p.columns = [0u32 for _ in 0..COLUMNS] }
+    let end = std.num.min(to, COLUMNS)
+    if from == 0 || from > end { return }
+    spend(mut left, (end - from + 1).to_u64(), "the styles of its columns")?
+    for i in from - 1..end { p.columns[i.to_u64()] = style }
+}
+
+priv fn column_style(columns: Vec<u32>, column: u32) -> u32 { if columns.len() == 0 { 0 } else { columns[column.to_u64()] } }
+
+/// The number of a style, or 0 when the workbook doesn't have it. Excel reads a row with such a number that way.
+priv fn known_style(styles: Stylesheet, number: u32) -> u32 { if number.to_u64() < styles.lists[STYLES].entries.len() { number } else { 0 } }
+
+/// The style of the cell that is changed next, which had or inherits `old`.
+priv fn new_style(p: Pass, b: Book, sheet: SheetId, mut styles: Stylesheet, old: u32) -> u32 fails { FileRefusal, ChangeRefusal } {
+    let w = p.wants[p.next]
+    let change = w.style.clone()
+    if w.wish is .Write(.Moment { has_time, .. }) {
+        let shown = if change is .Some(Style { format: .Some(code), .. }) { shows(code) } else { shows_of(b.styles, old) }
+        if shown == .Number { change = .Some(Style { format: .Some(if has_time { "yyyy-mm-dd hh:mm:ss" } else { "yyyy-mm-dd" }), ..change ?? Style {} }) }
+    }
+    let .Some(change) = change else { return old }
+    match derive(mut styles, old, change)? {
+        .Ok(style) => style,
+        .Err(what) => fail refuse_change(.TooManyStyles, name_of_sheet(b, sheet), .Some(w.place), "${place_in(name_of_sheet(b, sheet), w.place)} would need $what."),
+    }
+}
+
+/// Goes over a cell of the sheet, which `r` has just read.
+priv fn pass_cell(mut p: Pass, b: Book, sheet: SheetId, r: Reader, xml: [u8], mut styles: Stylesheet, from: u64, tag_to: u64) fails { FileRefusal, ChangeRefusal } {
+    let index = index_of(r.place)
+    if p.likes.len() > 0 && p.likes.contains(index) { p.likes.insert(index, r.style) }
+    if p.next < p.wants.len() && index_of(p.wants[p.next].place) < index {
+        let cells = std.bytes.Bytes.new()
+        push_missing(mut p, b, sheet, mut styles, index, mut cells)?
+        if cells.len() > 0 { replace_piece(mut p.out, xml, from, from, cells.view_of()) }
+    }
+    let is_wanted = p.next < p.wants.len() && p.wants[p.next].place == r.place
+    // A new row of a table takes the whole cell, also where it leaves it blank.
+    let is_replaced = is_wanted && (p.wants[p.next].grows || !(p.wants[p.next].wish is .Keep))
+    match r.form {
+        .Array { area, .. } => if area.first != area.last || area.first != r.place { remember(mut p, b, r, Filled { area, is_gone: is_replaced, is_what_if: false }, mut styles.left)? },
+        .WhatIf(area) => remember(mut p, b, r, Filled { area, is_gone: false, is_what_if: true }, mut styles.left)?,
+        .Leads { number, area } => if is_replaced {
+            // The cells that share it take it over, but only where it is clear which ones they are.
+            if number == NO_NUMBER || p.early.contains(number) { fail bad_value(b, r, from, r.place, "starts a shared formula, and Excel can't tell which cells share it. Open the file in Excel and save it, which repairs that") }
+            p.orphans.insert(number, Leader { place: r.place, area, text: formula_text(r) })
+        },
+        .Shared(number) => if !r.shared.contains(number) { p.early.insert(number, true) }
+        else if !is_replaced && p.orphans.len() > 0 && p.orphans.remove(number) is .Some(leader) {
+            // This cell takes the formula over, and the others go on sharing it.
+            let Leader { place: first, area, text } = leader
+            let area = area ?? Area { first, last: first }
+            if !area.contains(r.place) { fail bad_value(b, r, from, r.place, "shares the formula of ${first.text()}, which isn't for this cell. Open the file in Excel and save it, which repairs that") }
+            let tag_from = r.formula_from
+            let tag = with_attribute(opened(xml[tag_from..tag_end(xml, tag_from)]), "ref", .Some(area.text()))
+            let moved = std.bytes.Bytes.new()
+            push_moved(mut moved, text, move_between(first, r.place))
+            pass_style(mut p, b, sheet, r, xml, mut styles, from, tag_to, is_wanted)?
+            replace_piece(mut p.out, xml, tag_from, element_end(xml, tag_from), "${as_text(tag)}${opc.escape_attribute(with_escapes(moved.into_str_lossy()))}</${p.prefix}f>")
+            return
+        },
+        .None | .Own => {},
+    }
+    if !is_replaced {
+        // A value that a formula gave goes with the formula.
+        if p.any_gone && r.kind != .Blank && in_filled(p, r.place) is .Some(f) && f.is_gone {
+            let style = if is_wanted { let style = new_style(p, b, sheet, mut styles, r.style)?; p.before.push(r.style); p.next += 1; style } else { r.style }
+            let blank = std.bytes.Bytes.new()
+            push_blank(mut blank, p.prefix, r.place, style)
+            replace_piece(mut p.out, xml, from, r.to, blank.view_of())
+            return
+        }
+        pass_style(mut p, b, sheet, r, xml, mut styles, from, tag_to, is_wanted)?
+        return
+    }
+    let w = p.wants[p.next]
+    if w.grows && (r.kind != .Blank || r.form != .None) { fail no_room(b, sheet, w.place, "${place_in(name_of_sheet(b, sheet), w.place)} stands in the way") }
+    check_filled(p, b, sheet, r.place)?
+    let old = liked(p, w, r.style)
+    let style = new_style(p, b, sheet, mut styles, old)?
+    p.before.push(r.style)
+    if r.form != .None { p.lost_formula = true }
+    let cell = std.bytes.Bytes.new()
+    match w.wish {
+        .Write(ready) => push_cell(mut cell, p.prefix, r.place, style, ready, p.spill),
+        .Keep | .Clear => push_blank(mut cell, p.prefix, r.place, style),
+    }
+    p.next += 1
+    if (w.wish is .Clear) && r.kind == .Blank && r.form == .None && style == r.style { return }
+    replace_piece(mut p.out, xml, from, r.to, cell.view_of())
+}
+
+/// Gives a cell that keeps its content a new style, if that is wanted.
+priv fn pass_style(mut p: Pass, b: Book, sheet: SheetId, r: Reader, xml: [u8], mut styles: Stylesheet, from: u64, tag_to: u64, is_wanted: bool) fails { FileRefusal, ChangeRefusal } {
+    if !is_wanted { return }
+    let style = new_style(p, b, sheet, mut styles, r.style)?
+    p.before.push(r.style)
+    p.next += 1
+    if style != r.style { replace_piece(mut p.out, xml, from, tag_to, with_attribute(xml[from..tag_to], "s", .Some("$style"))) }
+}
+
+priv fn push_start(mut out: std.bytes.Bytes, prefix: str, place: Place, style: u32) {
+    out.push_str("<${prefix}c r=\"${place.text()}\"")
+    if style > 0 { out.push_str(" s=\"$style\"") }
+}
+
+priv fn push_blank(mut out: std.bytes.Bytes, prefix: str, place: Place, style: u32) { push_start(mut out, prefix, place, style); out.push_str("/>") }
+
+priv fn push_cell(mut out: std.bytes.Bytes, prefix: str, place: Place, style: u32, ready: Ready, spill: u32) {
+    push_start(mut out, prefix, place, style)
+    push_ready(mut out, prefix, place, ready, spill)
+}
+
+/// Writes what follows the place and the style of a cell.
+priv fn push_ready(mut out: std.bytes.Bytes, prefix: str, place: Place, ready: Ready, spill: u32) {
+    match ready {
+        .Text(text) => { out.push_str(" t=\"inlineStr\"><${prefix}is><${prefix}t xml:space=\"preserve\">"); push_text(mut out, text); out.push_str("</${prefix}t></${prefix}is>") },
+        .Number(n) | .Moment { number: n, .. } => push_value(mut out, prefix, .Some(.Number(n)), ""),
+        .Bool(yes) => push_value(mut out, prefix, .Some(.Bool(yes)), ""),
+        .Error(e) => push_value(mut out, prefix, .Some(.Error(e)), ""),
+        .Formula { stored, result, fills } => {
+            if fills { out.push_str(" cm=\"$spill\"") }
+            let spread = if fills { " t=\"array\" ref=\"${place.text()}\"" } else { "" }
+            push_value(mut out, prefix, result, "<${prefix}f$spread>${opc.escape_attribute(stored)}</${prefix}f>")
+        },
+    }
+    out.push_str("</${prefix}c>")
+}
+
+/// Writes the rest of a cell's tag, its formula and its value.
+priv fn push_value(mut out: std.bytes.Bytes, prefix: str, value: Option<Value>, formula: str) {
+    let (kind, text) = match value {
+        .None => { out.push_byte('>'); out.push_str(formula); return },
+        .Some(.Number(n)) => { let digits = std.bytes.Bytes.new(); push_number(mut digits, n); ("", digits.into_str_lossy()) },
+        .Some(.Bool(yes)) => (" t=\"b\"", if yes { "1" } else { "0" }),
+        .Some(.Error(e)) => (" t=\"e\"", e.text()),
+        // What Excel itself writes there for older programs.
+        .Some(.NewError(_)) => (" t=\"e\"", "#VALUE!"),
+        .Some(.Text(text)) => { let escaped = std.bytes.Bytes.new(); push_text(mut escaped, text); (" t=\"str\"", escaped.into_str_lossy()) },
+    }
+    let keeps = if kind == " t=\"str\"" { " xml:space=\"preserve\"" } else { "" }
+    out.push_str("$kind>$formula<${prefix}v$keeps>$text</${prefix}v>")
+}
+
+/// Writes the formula of a file with its references moved. Everything else in it stays.
+priv fn push_moved(mut out: std.bytes.Bytes, s: [u8], by: Move) {
+    let all = pieces(s)
+    let i: u64 = 0
+    while i < all.len() {
+        if area_at(s, all, i) is .Some((a, b)) { push_reference(mut out, a, by); out.push_byte(':'); push_reference(mut out, b, by); i += 3; continue }
+        if cell_at(s, all, i) is .Some(n) { push_reference(mut out, n, by) } else { out.push_bytes(s[all[i].from..all[i].to]) }
+        i += 1
+    }
+}
+
+// ---- What can't be changed
+
+/// Keeps in mind which cells the formula in this one fills.
+priv fn remember(mut p: Pass, b: Book, r: Reader, f: Filled, mut left: Budget) fails { FileRefusal } {
+    if f.area.first != r.place { fail bad_value(b, r, r.formula_from, r.place, "has a formula for ${f.area.text()}, which starts elsewhere. Excel would repair this file") }
+    if p.filled.len() == 0 { p.filled = [.None for _ in 0..COLUMNS] }
+    spend(mut left, (f.area.last.column - f.area.first.column + 1).to_u64(), "the formulas that fill several cells")?
+    for i in f.area.first.column..f.area.last.column + 1 {
+        if p.filled[i.to_u64()] is .Some(other) && other.area.last.row >= r.row { fail bad_value(b, r, r.formula_from, r.place, "has a formula for ${f.area.text()}, and the one in ${other.area.first.text()} fills some of the same cells. Excel would repair this file") }
+        p.filled[i.to_u64()] = .Some(f)
+    }
+    if f.is_gone { p.any_gone = true }
+}
+
+/// The formula that fills a cell from elsewhere, or from the cell itself.
+priv fn in_filled(p: Pass, place: Place) -> Option<Filled> {
+    if p.filled.len() > 0 && p.filled[place.column.to_u64()] is .Some(f) && f.area.contains(place) { .Some(f) } else { .None }
+}
+
+/// The first and the last row of a table can stand for more than themselves.
+priv fn check_tables(b: Book, sheet: SheetId, wants: Vec<Want>, mut left: Budget) fails { FileRefusal, ChangeRefusal } {
+    let name = name_of_sheet(b, sheet)
+    let i = first_table(b.tables.list, sheet)
+    while i < b.tables.list.len() && b.tables.list[i].sheet == sheet {
+        let t = b.tables.list[i]
+        i += 1
+        if t.has_header && first_in_row(wants, t.area, t.area.first.row, mut left)? is .Some(place) { fail refuse_change(.TableHeader, name, .Some(place), "${place_in(name, place)} names a column of the table \"${opc.short(t.name)}\". Formulas may use that name, so rename it with `Book.rename_columns`.") }
+        if t.has_totals && first_in_row(wants, t.area, t.area.last.row, mut left)? is .Some(place) { fail refuse_change(.TableTotals, name, .Some(place), "${place_in(name, place)} is in the row of totals of the table \"${opc.short(t.name)}\", which Excel writes itself. Change it in Excel.") }
+    }
+}
+
+/// The place of the first table of this sheet, or of a later one, in the list, which has them in the order of the sheets.
+priv fn first_table(tables: Vec<Table>, sheet: SheetId) -> u64 {
+    let (from, to): (u64, u64) = (0, tables.len())
+    while from < to { let middle = (from + to) / 2; if tables[middle].sheet.id < sheet.id { from = middle + 1 } else { to = middle } }
+    from
+}
+
+/// The first cell in this row of an area that gets another content.
+priv fn first_in_row(wants: Vec<Want>, area: Area, row: u32, mut left: Budget) -> Option<Place> fails { FileRefusal } {
+    let i = first_from(wants, index_of(Place { row, column: area.first.column }))
+    while i < wants.len() && wants[i].place.row == row && wants[i].place.column <= area.last.column {
+        spend(mut left, 1, "its tables")?
+        if !(wants[i].wish is .Keep) && !wants[i].grows { return .Some(wants[i].place) }
+        i += 1
+    }
+    .None
+}
+
+priv fn check_filled(p: Pass, b: Book, sheet: SheetId, place: Place) fails { ChangeRefusal } {
+    let w = p.wants[p.next]
+    if w.wish is .Keep { return }
+    let .Some(f) = in_filled(p, place) else { return }
+    if f.is_gone { return }
+    let name = name_of_sheet(b, sheet)
+    if w.grows { fail no_room(b, sheet, place, "The formula in ${place_in(name, f.area.first)} fills ${place.text()}") }
+    let what = if f.is_what_if { "belongs to the what-if table ${f.area.text()}, which Excel changes only as a whole" } else { "shows a result of the formula in ${f.area.first.text()}, which would overwrite any other value. Change that formula" }
+    fail refuse_change(.FilledByFormula, name, .Some(place), "${place_in(name, place)} $what.")
+}
+
+priv fn no_room(b: Book, sheet: SheetId, place: Place, what: str) -> ChangeRefusal {
+    let name = name_of_sheet(b, sheet)
+    refuse_change(.NoRoom, name, .Some(place), "The table can't grow. $what. Move what stands below the table first.")
+}
+
+/// The first want at `index` or behind it.
+priv fn first_from(wants: Vec<Want>, index: u64) -> u64 {
+    let (low, high): (u64, u64) = (0, wants.len())
+    while low < high { let middle = (low + high) / 2; if index_of(wants[middle].place) < index { low = middle + 1 } else { high = middle } }
+    low
+}
+
+priv fn check_merge(wants: Vec<Want>, b: Book, sheet: SheetId, area: Area, mut left: Budget) fails { FileRefusal, ChangeRefusal } {
+    let i = first_from(wants, index_of(area.first))
+    while i < wants.len() && wants[i].place.row <= area.last.row {
+        let w = wants[i]
+        i += 1
+        spend(mut left, 1, "its merged areas")?
+        if !area.contains(w.place) { continue }
+        if w.grows { fail no_room(b, sheet, w.place, "The merged area ${place_in(name_of_sheet(b, sheet), area.first)}:${area.last.text()} stands in the way") }
+        if w.place != area.first && w.wish is .Write(_) {
+            let name = name_of_sheet(b, sheet)
+            fail refuse_change(.InsideMerge, name, .Some(w.place), "${place_in(name, w.place)} is hidden in the merged area ${area.text()}, which shows only ${area.first.text()}. Put the value there.")
+        }
+    }
+}
+
+priv fn check_pivots(b: Book, part: opc.PartName, sheet: SheetId, wants: Vec<Want>, mut left: Budget) fails { opc.Refused, FileRefusal, ChangeRefusal } {
+    let known = known_spaces()
+    let relations = b.package.relations(part)?
+    let is_read = std.SecureMap.with_key<str, bool>(map_key(b.digest))
+    for relation in relations.all() {
+        if !relation.is("pivotTable") { continue }
+        let pivot = relations.part(relation)?
+        if is_read.contains_str(pivot.text()) { continue }
+        is_read.insert(pivot.text(), true)
+        spend(mut left, wants.len(), "its pivot tables")?
+        let c = open_list(b.package, b.limits, pivot, known, "pivotTableDefinition")?
+        let title = unescaped(c.attribute("name") ?? "")
+        if !next_child(mut c, known, known.main, "location")? { continue }
+        let .Some(area) = Area.parse(c.attribute("ref") ?? "") else { continue }
+        // The filters of the whole table stand above it, with a blank row between them. Each takes two columns and a gap.
+        let (rows, columns) = (small(c.attribute("rowPageCount") ?? "") ?? 0, small(c.attribute("colPageCount") ?? "") ?? 0)
+        let filters: Option<Area> = if rows == 0 || columns == 0 || area.first.row < rows + 1 { .None } else {
+            let first = Place { row: area.first.row - rows - 1, column: area.first.column }
+            .Some(Area { first, last: Place { row: area.first.row - 2, column: std.num.min(first.column + std.num.min(columns, COLUMNS) * 3 - 2, COLUMNS - 1) } })
+        }
+        for w in wants {
+            if !(area.contains(w.place) || (filters is .Some(above) && above.contains(w.place))) { continue }
+            let name = name_of_sheet(b, sheet)
+            if w.grows { fail no_room(b, sheet, w.place, "The pivot table \"${opc.short(title)}\" stands in the way") }
+            fail refuse_change(.InPivotTable, name, .Some(w.place), "${place_in(name, w.place)} belongs to the pivot table \"${opc.short(title)}\", which writes its cells again when Excel refreshes it. Change the data that it reads.")
+        }
+    }
+}
+
+priv fn check_protection(b: Book, sheet: SheetId, p: Pass, protection: Protection, mut styles: Stylesheet) fails { ChangeRefusal } {
+    let name = name_of_sheet(b, sheet)
+    for i in 0..p.wants.len() {
+        let w = p.wants[i]
+        let what = if w.grows { "\"${opc.short(name)}\" is protected, and a table can't grow in a protected sheet" }
+            else if w.style.is_some() && !protection.allows_styles { "\"${opc.short(name)}\" is protected against new styles, so ${w.place.text()} can't get one" }
+            else if !(w.wish is .Keep) && is_locked(mut styles, p.before[i]) { "${place_in(name, w.place)} is locked in a protected sheet" }
+            else { continue }
+        fail refuse_change(.Protected, name, .Some(w.place), "$what. Its owner did that on purpose. To change it all the same, allow it in the options.")
+    }
+}
+
+/// Widens the area that the sheet says it uses, because some programs read nothing outside of it.
+priv fn widen_dimension(mut p: Pass, xml: [u8], from: u64, to: u64) {
+    let .Some(f) = find_attribute(xml[from..to], "ref") else { return }
+    let .Some(area) = Area.parse(xml[from + f.from..from + f.to]) else { return }
+    let .Some(used) = p.used else { return }
+    let wide = with_place(with_place(area, used.first), used.last)
+    if wide != area { replace_piece(mut p.out, xml, from + f.from, from + f.to, wide.text()) }
+}

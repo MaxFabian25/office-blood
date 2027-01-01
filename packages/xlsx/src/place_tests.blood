@@ -1,0 +1,70 @@
+namespace xlsx_blood
+
+fn at(name: str) -> Place {
+    if Place.parse(name) is .Some(place) { return place }
+    assert false
+    at("A1")
+}
+
+fn area(name: str) -> Area {
+    if Area.parse(name) is .Some(found) { return found }
+    assert false
+    area("A1")
+}
+
+test "a place and its name are the same thing" {
+    for x in [
+        ("A1", 0u32, 0u32), ("Z9", 8, 25), ("AA10", 9, 26), ("AZ1", 0, 51), ("BA1", 0, 52), ("ZZ1", 0, 701), ("AAA1", 0, 702), ("AZZ1", 0, 1377),
+        ("BAA1", 0, 1378), ("XFD1048576", 1048575, 16383),
+    ] {
+        let place = at(x.0)
+        assert place.row() == x.1 && place.column() == x.2 && place.text() == x.0
+        assert Place.at(x.1, x.2) == .Some(place)
+    }
+    // Every column, there and back.
+    for column in 0u32..16384 {
+        if Place.at(0, column) is .Some(place) { assert Place.parse(place.text()) == .Some(place) } else { assert false }
+    }
+}
+
+test "a place can be written as Excel writes it anywhere" {
+    for name in ["b7", "$$B$$7", "B$$7", "$$b7", "B07", "B0000007"] { assert at(name) == at("B7") }
+}
+
+test "what no cell is called gives no place" {
+    for name in ["", "B", "7", "B0", "7B", "B7 ", " B7", "B-7", "B7:", "XFE1", "AAAA1", "A1048577", "A10000000", "A00000001", "$$$$B7", "B$$$$7", "$$", "B$$", "É1", "@1", "`1"] {
+        assert Place.parse(name).is_none()
+    }
+    assert Place.at(1048576, 0).is_none() && Place.at(0, 16384).is_none()
+}
+
+test "a place comes before another as in a file" {
+    assert at("B1") > at("A1") && at("A2") > at("XFD1") && !(at("A1") < at("A1"))
+}
+
+test "an area has its corners in order, whatever way it was written" {
+    for name in ["B2:D9", "D9:B2", "B9:D2", "$$D$$2:b9"] {
+        assert area(name) == area("B2:D9") && area(name).text() == "B2:D9"
+        assert area(name).first() == at("B2") && area(name).last() == at("D9") && area(name).count() == 24
+    }
+    assert area("C3").text() == "C3" && area("C3").count() == 1
+    assert area("A1:XFD1048576").count() == 17179869184
+    for name in ["", ":", "A1:", ":A1", "A:A", "1:1", "A1:B2:C3", "A1 B2"] { assert Area.parse(name).is_none() }
+}
+
+test "an area knows its cells and its neighbours" {
+    let middle = area("C3:E5")
+    for name in ["C3", "E5", "C5", "E3", "D4"] { assert middle.contains(at(name)) }
+    for name in ["B3", "F3", "C2", "C6", "B2", "F6"] { assert !middle.contains(at(name)) }
+    for name in ["E5:F6", "A1:C3", "D4", "A4:Z4", "D1:D99", "A1:Z99"] { assert middle.meets(area(name)) && area(name).meets(middle) }
+    for name in ["F3:G5", "A3:B5", "C1:E2", "C6:E9", "F6", "A1:B2"] { assert !middle.meets(area(name)) && !area(name).meets(middle) }
+}
+
+/// Numbers that look random and are the same in every run.
+@derive(Copy) struct Dice { state: u64 }
+
+fn Dice.roll(mut d: Dice, below: u64) -> u64 {
+    let r = std.rand.seeded(d.state)
+    defer d.state = r.state
+    r.below(below)
+}

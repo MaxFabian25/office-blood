@@ -1,0 +1,348 @@
+/// Changing pictures, notes, transitions, and texts with a look of their own.
+namespace pptx_blood
+
+const JPEG: [u8; 4] = b"\xff\xd8\xff\xe0"
+const DRAWN: str = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+const RELATIONS: str = "ppt/slides/_rels/slide1.xml.rels"
+
+fn image(name: str, xml: str) -> Extra { Extra { name: name.clone(), content: "image/png", xml: xml.clone() } }
+
+/// A slide with one picture for each blip. `rId2` and `rId3` lead to `image1.png` and `image2.png`.
+fn with_pictures(blips: Vec<str>) -> Made {
+    let shapes = ""
+    for i in 0..blips.len() { shapes.push(pic("P$i", blips[i])) }
+    Made { pages: [Page { shapes, links: [("image", "ppt/media/image1.png"), ("image", "ppt/media/image2.png")] }], parts: [image("ppt/media/image1.png", "1"), image("ppt/media/image2.png", "2")] }
+}
+
+const FIRST: str = "<a:blip r:embed=\"rId2\"/>"
+const SECOND: str = "<a:blip r:embed=\"rId3\"/>"
+
+/// The name of a new picture, which is made from its bytes.
+fn media(bytes: [u8], extension: str) -> str { "ppt/media/${digest(bytes)}.$extension" }
+
+fn in_order(names: Vec<str>) -> Vec<str> { let out = names.clone(); out.sort(); out }
+
+/// The bytes of the picture in a shape of the first slide.
+fn shown(d: Deck, i: u64) -> str {
+    match first_slide(d).shapes[i].holds { .Picture(id) => as_text(d.picture_bytes(id) ?? []), _ => "no picture" }
+}
+
+test "another picture comes in, and the old one goes with its last use" {
+    let a = after(with_pictures([FIRST, SECOND]), [.Picture(0, JPEG.to_vec())])
+    assert shown(a.deck, 0) == as_text(JPEG) && shown(a.deck, 1) == "2"
+    assert a.changed == ["[Content_Types].xml", media(JPEG, "jpeg"), "ppt/media/image1.png", RELATIONS, SLIDE]
+    assert between(a, "<p:blipFill>", "</p:blipFill>") == "<a:blip r:embed=\"rId4\"/>"
+    // The second frame still shows it.
+    let both = after(with_pictures([FIRST, FIRST]), [.Picture(0, JPEG.to_vec())])
+    assert shown(both.deck, 0) == as_text(JPEG) && shown(both.deck, 1) == "1"
+    assert both.changed == ["[Content_Types].xml", media(JPEG, "jpeg"), RELATIONS, SLIDE]
+}
+
+test "a picture on another slide stays, and one that nobody shows doesn't come in" {
+    let m = with_pictures([FIRST])
+    m.pages.push(Page { shapes: pic("Q", FIRST), links: [("image", "ppt/media/image1.png")] })
+    assert after(m, [.Picture(0, JPEG.to_vec())]).changed == ["[Content_Types].xml", media(JPEG, "jpeg"), RELATIONS, SLIDE]
+    let d = open_made(with_pictures([FIRST]))
+    let _ = d.add_picture(JPEG)?
+    assert saved(move d).changed == []
+    // The first of two never shows in the file.
+    let twice = after(with_pictures([FIRST]), [.Picture(0, PIXEL.to_vec()), .Picture(0, JPEG.to_vec())])
+    assert twice.changed == ["[Content_Types].xml", media(JPEG, "jpeg"), "ppt/media/image1.png", RELATIONS, SLIDE]
+    // Nothing led to the second picture before, and this package didn't put it there.
+    let lost = Made { parts: [image("ppt/media/lost.png", "3")], ..one(pic("P", "<a:blip/>")) }
+    assert after(lost, [.Picture(0, JPEG.to_vec())]).changed == ["[Content_Types].xml", media(JPEG, "jpeg"), RELATIONS, SLIDE]
+}
+
+test "a picture whose name another one has already comes in beside it, and once" {
+    // The name comes from the bytes: this is what SHA-256 gives for `abc`.
+    assert digest(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let d = open_made(Made { pages: [Page {}], parts: [Extra { from: SLIDE, kind: "image", ..image(media(PIXEL, "png"), "another") }] })
+    let picture = d.add_picture(PIXEL)?
+    assert d.picture_bytes(picture)? == PIXEL.to_vec() && d.add_picture(PIXEL)? == picture
+}
+
+test "the same bytes are in the file once, and one relation is enough" {
+    let d = open_made(with_pictures([FIRST, SECOND]))
+    let one = d.add_picture(JPEG)?
+    assert d.add_picture(JPEG)? == one && d.add_picture(PIXEL)? != one
+    for shape in first_slide(d).shapes { d.set_picture(shape.id, one)? }
+    let a = saved(move d)
+    assert a.changed == ["[Content_Types].xml", media(JPEG, "jpeg"), "ppt/media/image1.png", "ppt/media/image2.png", RELATIONS, SLIDE]
+    assert part_text(a.file, SLIDE).contains("P0") && part_text(a.file, RELATIONS).contains(media(JPEG, "jpeg")[4..70]) && !part_text(a.file, RELATIONS).contains("rId5")
+    // A relation of another kind to the same part shows no picture.
+    let m = with_pictures([FIRST])
+    m.pages[0].links = [("image", "ppt/media/image1.png"), ("video", "ppt/media/image2.png")]
+    m.pages.push(Page { shapes: pic("Q", FIRST), links: [("image", "ppt/media/image2.png")] })
+    let d = open_made(m)
+    if slide_of(d, 1).shapes[0].holds is .Picture(second) { d.set_picture(shape_id(d, 0), second)? }
+    let b = saved(move d)
+    assert shown(b.deck, 0) == "2" && part_text(b.file, SLIDE).contains("r:embed=\"rId4\"")
+}
+
+test "an SVG has a pixel beside it for older programs, and goes when another picture comes" {
+    let a = after(with_pictures([FIRST]), [.Picture(0, std.bytes.of_str(DRAWN))])
+    assert shown(a.deck, 0) == DRAWN
+    assert between(a, "<p:blipFill>", "</p:blipFill>") == "<a:blip r:embed=\"rId4\"><a:extLst><a:ext uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"><asvg:svgBlip xmlns:asvg=\"$SVG\" r:embed=\"rId5\"/></a:ext></a:extLst></a:blip>"
+    assert a.changed == in_order(["[Content_Types].xml", "ppt/media/image1.png", media(DRAWN, "svg"), media(PIXEL, "png"), RELATIONS, SLIDE])
+    // An SVG that was in the deck brings its own picture for older programs along.
+    let d = Deck.open(a.file.clone(), Limits {})?
+    if first_slide(d).shapes[0].holds is .Picture(drawn) { d.set_picture(first_slide(d).shapes[0].id, drawn)? }
+    make(mut d, .Picture(0, JPEG.to_vec()))?
+    let b = saved(move d)
+    assert between(b, "<p:blipFill>", "</p:blipFill>") == "<a:blip r:embed=\"rId6\"><a:extLst></a:extLst></a:blip>"
+    assert b.changed == in_order(["[Content_Types].xml", media(JPEG, "jpeg"), media(DRAWN, "svg"), media(PIXEL, "png"), RELATIONS, SLIDE])
+}
+
+test "the crop, the effects and the size in a frame stay" {
+    let old = "<a:blip r:embed=\"rId2\" cstate=\"print\"><a:grayscl/><a:extLst><a:ext uri=\"{28A0092B-C50C-407E-A947-70E740481C1C}\"/><a:ext uri=\"{B}\"><x:layer xmlns:x=\"x\" r:embed=\"rId3\"/></a:ext></a:extLst></a:blip><a:srcRect l=\"1000\"/>"
+    let a = after(with_pictures([old]), [.Picture(0, JPEG.to_vec())])
+    assert between(a, "<p:blipFill>", "</p:blipFill>") == "<a:blip r:embed=\"rId4\" cstate=\"print\"><a:grayscl/><a:extLst><a:ext uri=\"{28A0092B-C50C-407E-A947-70E740481C1C}\"/></a:extLst></a:blip><a:srcRect l=\"1000\"/>"
+    // What the effect started from goes with the old picture.
+    assert a.changed.contains("ppt/media/image1.png") && a.changed.contains("ppt/media/image2.png")
+}
+
+test "a linked picture is in the file afterwards, and so are both forms of one" {
+    let linked = after(Made { pages: [Page { shapes: pic("P", "<a:blip r:link=\"rId2\"/>"), links: [("image", "file:///x.png")] }] }, [.Picture(0, JPEG.to_vec())])
+    assert between(linked, "<p:blipFill>", "</p:blipFill>") == "<a:blip r:embed=\"rId3\"/>" && !part_text(linked.file, RELATIONS).contains("x.png")
+    let mac = pic("P", "").replace("<p:blipFill></p:blipFill>", "<mc:AlternateContent xmlns:mc=\"$MC\"><mc:Choice xmlns:ma=\"m\" Requires=\"ma\"><p:blipFill>$FIRST</p:blipFill></mc:Choice><mc:Fallback><p:blipFill>$SECOND</p:blipFill></mc:Fallback></mc:AlternateContent>")
+    let m = with_pictures([])
+    m.pages[0].shapes = mac
+    let a = after(m, [.Picture(0, JPEG.to_vec())])
+    assert shown(a.deck, 0) == as_text(JPEG) && a.changed.contains("ppt/media/image1.png") && a.changed.contains("ppt/media/image2.png")
+}
+
+test "what isn't a picture is refused" {
+    let d = open_made(Made { pages: [Page { shapes: "${sp("A", p("a"))}${pic("V", FIRST).replace("<p:nvPr/>", "<p:nvPr><a:videoFile r:link=\"rId2\"/></p:nvPr>")}" }] })
+    for i in 0u64..2 { assert answer(mut d, .Picture(i, JPEG.to_vec())) == "NOT_A_PICTURE: \"${["A", "V"][i]}\" on slide 1 isn't a picture." }
+    for bytes in ["", "PNG", "BM", "<svg/>", "<!DOCTYPE svg><svg xmlns=\"http://www.w3.org/2000/svg\"/>", "<svg xmlns=\"http://www.w3.org/2000/svg\">"] {
+        assert answer(mut d, .Picture(0, std.bytes.of_str(bytes))).starts_with("UNKNOWN_PICTURE: These bytes aren't a PNG")
+    }
+    let other = open_made(one(""))
+    let foreign = other.add_picture(JPEG)?
+    let _ = d.add_picture(PIXEL)?
+    let answer = try { d.set_picture(shape_id(d, 1), foreign)?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+    assert answer == "This picture belongs to another deck." && saved(move d).changed == []
+}
+
+// ---- Notes
+
+const NOTES: str = "ppt/notesSlides/notesSlide1.xml"
+
+test "a deck without notes gets a page, a master and a theme for them" {
+    let m = Made { parts: [Extra { name: "ppt/theme/theme1.xml", content: "application/vnd.openxmlformats-officedocument.theme+xml", xml: "<a:theme $NAMES/>", from: "ppt/slideMasters/slideMaster1.xml", kind: "theme" }], pages: [Page {}, Page {}] }
+    let a = after(m, [.Notes(Text.plain("Say hello.\nWait."))])
+    assert first_slide(a.deck).notes == .Some(Text.plain("Say hello.\nWait."))
+    assert a.changed == [
+        "[Content_Types].xml", "ppt/_rels/presentation.xml.rels", "ppt/notesMasters/_rels/notesMaster1.xml.rels", "ppt/notesMasters/notesMaster1.xml", "ppt/notesSlides/_rels/notesSlide1.xml.rels", NOTES,
+        "ppt/presentation.xml", RELATIONS, "ppt/theme/theme2.xml",
+    ]
+    assert part_between(a.file, "ppt/presentation.xml", "</p:sldMasterIdLst>", "<p:sldIdLst>") == "<p:notesMasterIdLst><p:notesMasterId r:id=\"rId4\"/></p:notesMasterIdLst>"
+    for (from, to) in [("notesSlides/_rels/notesSlide1", "slides/slide1"), ("notesSlides/_rels/notesSlide1", "notesMasters/notesMaster1"), ("notesMasters/_rels/notesMaster1", "theme/theme2")] { assert part_text(a.file, "ppt/$from.xml.rels").contains("$to.xml\"") }
+    // The second page needs neither again.
+    let d = a.deck.clone()
+    d.set_notes(d.slides()[1], Text.plain("Two"))?
+    assert saved(move d).changed == ["[Content_Types].xml", "ppt/notesSlides/_rels/notesSlide2.xml.rels", "ppt/notesSlides/notesSlide2.xml", "ppt/slides/_rels/slide2.xml.rels"]
+}
+
+fn notes_page(shapes: str) -> Extra { Extra { name: NOTES, content: "notesSlide", xml: "<p:notes $NAMES><p:cSld><p:spTree>$HEAD$shapes</p:spTree></p:cSld></p:notes>" } }
+
+test "notes that are there change alone, and shared ones are refused" {
+    let body = sp("N", p("old")).replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"body\"/></p:nvPr>")
+    let m = Made { pages: [Page { links: [("notesSlide", NOTES)] }, Page {}], parts: [notes_page("${sp("Head", p("1"))}$body")] }
+    let a = after(m, [.Notes(Text.plain("new"))])
+    assert first_slide(a.deck).notes == .Some(Text.plain("new")) && a.changed == [NOTES] && part_text(a.file, NOTES).contains(p("1"))
+    // A page without a place for the text gets one, with a number that no shape has.
+    let middle = Text { frame: Frame { anchor: .Some(.Middle) }, ..Text.plain("new") }
+    assert first_slide(after(m, [.Notes(middle.clone())]).deck).notes == .Some(middle)
+    m.parts = [notes_page(sp("Head", p("1")))]
+    let b = after(m, [.Notes(Text.plain("new"))])
+    assert first_slide(b.deck).notes == .Some(Text.plain("new")) && part_text(b.file, NOTES).contains("<p:cNvPr id=\"8\" name=\"Notes\"/>")
+    m.pages[1].links = [("notesSlide", NOTES)]
+    let d = open_made(m)
+    assert answer(mut d, .Notes(Text.plain("new"))) == "USED_ELSEWHERE: Slide 1 shares its notes with another slide, which would change too."
+}
+
+// ---- Transitions
+
+fn timed(inside: str) -> Made { Made { pages: [Page { after: "<p:clrMapOvr/>$inside<p:timing/>" }] } }
+
+fn next_after(old: str, new: Option<Transition>) -> str { between(after(timed(old), [.Next(new)]), "<p:clrMapOvr/>", "<p:timing/>") }
+
+test "a transition comes in its place, and changes without its timing" {
+    assert next_after("", .Some(.Push)) == "<p:transition><p:push/></p:transition>"
+    let old = "<p:transition spd=\"slow\" advClick=\"0\" advTm=\"3000\"><p:wheel/><p:sndAc><p:endSnd/></p:sndAc></p:transition>"
+    assert next_after(old, .Some(.Wipe)) == "<p:transition spd=\"slow\" advClick=\"0\" advTm=\"3000\"><p:wipe/><p:sndAc><p:endSnd/></p:sndAc></p:transition>"
+    assert next_after(old, .None) == "<p:transition spd=\"slow\" advClick=\"0\" advTm=\"3000\"><p:sndAc><p:endSnd/></p:sndAc></p:transition>"
+    assert next_after("<p:transition spd=\"slow\"><p:cut/></p:transition>", .None) == ""
+    // Without the element for colours it stands behind the slide.
+    assert between(after(one(""), [.Next(.Some(.Cut))]), "</p:cSld>", "</p:sld>") == "<p:transition><p:cut/></p:transition>"
+}
+
+test "the same transition as before changes nothing" {
+    let d = open_made(timed("<p:transition><p:fade thruBlk=\"1\"/></p:transition>"))
+    make(mut d, .Next(.Some(.Fade)))?
+    let plain = open_made(timed(""))
+    make(mut plain, .Next(.None))?
+    assert saved(move d).changed == [] && saved(move plain).changed == []
+}
+
+test "morph comes with a fade for older programs, and both forms go together" {
+    let a = after(timed("<p:transition advTm=\"9\"><p:cut/></p:transition>"), [.Next(.Some(.Morph))])
+    assert first_slide(a.deck).transition == .Some(.Morph)
+    assert between(a, "<p:clrMapOvr/>", "<p:timing/>") == "<mc:AlternateContent xmlns:mc=\"$MC\"><mc:Choice xmlns:p159=\"$P159\" Requires=\"p159\"><p:transition advTm=\"9\"><p159:morph option=\"byObject\"/></p:transition></mc:Choice><mc:Fallback><p:transition advTm=\"9\"><p:fade/></p:transition></mc:Fallback></mc:AlternateContent>"
+    let d = a.deck.clone()
+    make(mut d, .Next(.Some(.Fade)))?
+    assert between(saved(move d), "<p:clrMapOvr/>", "<p:timing/>") == "<p:transition advTm=\"9\"><p:fade/></p:transition>"
+    let other = open_made(timed(""))
+    assert answer(mut other, .Next(.Some(.Other))) == "ONLY_READ: Slide 1 can't get the transition \"Other\". It stands for one that this version can't write."
+}
+
+// ---- Texts with a look
+
+fn pt(n: f64) -> Length { Length.points(n) ?? Length { emu: 0 } }
+fn pct(n: f64) -> Percent { Percent.of(n) ?? Percent { thousandths: 0 } }
+
+test "a text with looks, bullets, spacing and links is read back as it was written" {
+    let d = open_made(Made { pages: [Page { shapes: sp("A", p("old")) }, Page {}] })
+    let look = Look {
+        size: FontSize.points(10.5), bold: .Some(true), italic: .Some(false), color: .Some(.Rgb { red: 1, green: 171, blue: 255 }), font: .Some("A & \"B\""), language: .Some("da-DK"),
+        link: .Some(.Web("https://example.com/?a=1&b=2")), kerning: .Some(.Off),
+    }
+    let id: Option<std.Uuid> = try std.Uuid.parse("28a47ca3-24ee-5dfa-a632-b27bcefbc15f")
+    let frame = Frame { left: .Some(pt(1.0)), top: .Some(pt(0.0)), right: .Some(pt(-2.0)), bottom: .Some(pt(3.5)), anchor: .Some(.Middle), wraps: .Some(false), fit: .Some(.Shrink { letters: pct(62.5), closer: pct(20.0) }) }
+    let text = Text { frame, paragraphs: [
+        Paragraph { pieces: [.Run { text: "one ", look: look.clone() }, .Break { look: Look { size: FontSize.points(8.0) } }, .Run { text: " two", look: Look { color: .Some(.Theme(.Accent3)), link: .Some(.Slide(d.slides()[1])) } }, .SlideNumber { look: Look { bold: .Some(false) }, id }], align: .Some(.Justified), level: .Three, bullet: .Some(.Sign("–")) },
+        Paragraph { pieces: [], bullet: .Some(.None), left: .Some(pt(18.0)), right: .Some(pt(0.0)), first_line: .Some(pt(-18.0)), line_spacing: .Some(.Lines(pct(90.0))), before: .Some(.Exact(pt(6.5))), after: .Some(.Exact(pt(0.0))), end: .Some(Look { kerning: .Some(.From(FontSize { hundredths: 1200 })) }) },
+        Paragraph { pieces: [], line_spacing: .Some(.Exact(pt(14.0))), end: .Some(Look {}) }, Paragraph { pieces: [.Run { text: "same", look }], bullet: .Some(.Numbers), align: .Some(.Right) },
+    ] }
+    d.set_paragraphs(shape_id(d, 0), text)?
+    assert read_words(d) == text
+    let a = saved(move d)
+    assert read_words(a.deck).words() == text.words() && a.changed == [RELATIONS, SLIDE]
+    // One relation serves both runs with the same address.
+    assert part_text(a.file, RELATIONS).split("example.com").len() == 2
+}
+
+fn shape_id(d: Deck, i: u64) -> ShapeId { first_slide(d).shapes[i].id }
+fn read_words(d: Deck) -> Text { match first_slide(d).shapes[0].holds { .Text(text) => text.clone(), _ => Text { paragraphs: [] } } }
+
+test "a line break in a run becomes one in the paragraph, and a text has a paragraph at least" {
+    let text = Text { paragraphs: [Paragraph { pieces: [.Run { text: "a\r\nb\n", look: Look { bold: .Some(true) } }] }] }
+    assert paragraphs(after(one(sp("A", "")), [.Paragraphs(0, text)])) == "<a:p><a:r><a:rPr b=\"1\"/><a:t>a</a:t></a:r><a:br><a:rPr b=\"1\"/></a:br><a:r><a:rPr b=\"1\"/><a:t>b</a:t></a:r><a:br><a:rPr b=\"1\"/></a:br></a:p>"
+    assert paragraphs(after(one(sp("A", p("a"))), [.Paragraphs(0, Text { paragraphs: [] })])) == "<a:p/>"
+    // A line ends as Windows writes it, or as an old Mac did.
+    assert Text.plain("a\r\nb\rc") == Text.plain("a\nb\nc") && Text.plain("a\r\nb").paragraphs.len() == 2
+}
+
+test "each way to align a paragraph is read as what it is, and the rare ones stay as they are" {
+    for (word, align) in [("l", Align.Left), ("ctr", .Center), ("r", .Right), ("just", .Justified), ("dist", .Distributed)] {
+        let xml = "<a:p><a:pPr algn=\"$word\"/><a:r><a:t>a</a:t></a:r></a:p>"
+        let text = Text { paragraphs: [Paragraph { align: .Some(align), ..Text.plain("a").paragraphs[0].clone() }] }
+        assert read_words(open_made(one(sp("A", xml)))) == text && paragraphs(after(one(sp("A", p("b"))), [.Paragraphs(0, text)])) == xml
+    }
+    for word in ["thaiDist", "justLow"] {
+        let made = one(sp("A", "<a:p><a:pPr algn=\"$word\"/><a:r><a:t>a</a:t></a:r></a:p>"))
+        let d = open_made(made)
+        let text = read_words(d)
+        assert text.paragraphs[0].align == .Some(.Other) && answer(mut d, .Paragraphs(0, text)).starts_with("ONLY_READ")
+        assert paragraphs(after(made, [.Words(0, "b")])) == "<a:p><a:pPr algn=\"$word\"/><a:r><a:t>b</a:t></a:r></a:p>"
+    }
+}
+
+test "a picture that is larger than a part may be isn't taken, because nobody could read it again" {
+    for (most, expected) in [(PIXEL.len, ""), (PIXEL.len - 1, "TOO_LARGE: This picture has 68 bytes. `Limits.package.whole_bytes` allows 67 for one part.")] {
+        let d = open_made(one(""))
+        d.limits.package.whole_bytes = most
+        let said = try { let picture = d.add_picture(PIXEL)?; let again = d.add_picture(PIXEL)?; assert again == picture && d.picture_bytes(picture)?.len() == PIXEL.len; "" } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { message, .. } => message }
+        assert said == expected
+    }
+}
+
+test "what this version only reads is refused by name" {
+    let d = open_made(one(sp("A", p("a"))))
+    for (text, what) in [
+        (Text { paragraphs: [Paragraph { pieces: [.Other { name: "datetime1", text: "" }] }] }, "piece \"datetime1\""), (Text { paragraphs: [Paragraph { pieces: [], bullet: .Some(.Other) }] }, "bullet"),
+        (run_with(Look { color: .Some(.Other) }), "colour of the kind \"Other\""), (run_with(Look { link: .Some(.Other("ppaction://hlinkshowjump")) }), "link \"ppaction://hlinkshowjump\""),
+    ] { assert answer(mut d, .Paragraphs(0, text.clone())) == "ONLY_READ: The new text has a $what, which this version reads and can't write. `Deck.set_text` and `Deck.fill` change words and keep the rest." }
+    for text in [Text.plain("\u{1}"), run_with(Look { font: .Some("\u{1}") }), run_with(Look { link: .Some(.Web("")) }), run_with(Look { link: .Some(.Web("\u{1}")) }), Text { paragraphs: [Paragraph { pieces: [], bullet: .Some(.Sign("")) }] }] {
+        assert answer(mut d, .Paragraphs(0, text.clone())).starts_with("BAD_TEXT") && answer(mut d, .Notes(text.clone())).starts_with("BAD_TEXT")
+    }
+    let foreign = open_made(one(sp("B", p("b")))).slides()[0]
+    assert answer(mut d, .Paragraphs(0, run_with(Look { link: .Some(.Slide(foreign)) }))) == "OTHER_DECK: This slide belongs to another deck."
+    assert saved(move d).changed == []
+}
+
+fn run_with(look: Look) -> Text { Text { paragraphs: [Paragraph { pieces: [.Run { text: "a", look: look.clone() }] }] } }
+
+test "a frame changes only where the new text says so" {
+    let small = Frame { anchor: .Some(.Bottom), fit: .Some(.Grow) }
+    for (old, new) in [
+        ("<a:bodyPr/>", "<a:bodyPr anchor=\"b\"><a:spAutoFit/></a:bodyPr>"), ("<a:bodyPr anchor=\"t\" lIns=\"5\"/>", "<a:bodyPr anchor=\"b\" lIns=\"5\"><a:spAutoFit/></a:bodyPr>"),
+        ("<a:bodyPr vert=\"vert\"><a:prstTxWarp prst=\"x\"/><a:normAutofit fontScale=\"1\"/><a:flatTx/></a:bodyPr>", "<a:bodyPr anchor=\"b\" vert=\"vert\"><a:prstTxWarp prst=\"x\"/><a:spAutoFit/><a:flatTx/></a:bodyPr>"),
+        ("<a:bodyPr><a:prstTxWarp prst=\"x\"/><a:scene3d/></a:bodyPr>", "<a:bodyPr anchor=\"b\"><a:prstTxWarp prst=\"x\"/><a:spAutoFit/><a:scene3d/></a:bodyPr>"),
+    ] {
+        let a = after(one(sp("A", p("a")).replace("<a:bodyPr/>", old)), [.Paragraphs(0, Text { frame: small.clone(), ..Text.plain("b") })])
+        assert part_between(a.file, SLIDE, "<p:txBody>", "<a:p>") == new
+        assert part_between(after(one(sp("A", p("a")).replace("<a:bodyPr/>", old)), [.Paragraphs(0, Text.plain("b"))]).file, SLIDE, "<p:txBody>", "<a:p>") == old
+    }
+}
+
+test "a length that PowerPoint doesn't take is refused where it stands" {
+    let d = open_made(one(sp("A", p("a"))))
+    let far = Option.Some(pt(5000.0))
+    for (text, message) in [
+        (Text { paragraphs: [], frame: Frame { bottom: far } }, "The border around a text is 5000.0 points, and PowerPoint takes -4032.0 to 4032.0."),
+        (Text { paragraphs: [Paragraph { pieces: [], left: .Some(pt(-1.0)) }] }, "What the lines of a paragraph keep from the side is -1.0 points, and PowerPoint takes 0.0 to 4032.0."),
+        (Text { paragraphs: [Paragraph { pieces: [], first_line: far }] }, "What the first line keeps from the others is 5000.0 points, and PowerPoint takes -4032.0 to 4032.0."),
+        (Text { paragraphs: [Paragraph { pieces: [], after: .Some(.Exact(pt(1585.0))) }] }, "The room for a line or a paragraph is 1585.0 points, and PowerPoint takes 0.0 to 1584.0."),
+        (Text { paragraphs: [Paragraph { pieces: [], line_spacing: .Some(.Exact(pt(1585.0))) }] }, "The room for a line or a paragraph is 1585.0 points, and PowerPoint takes 0.0 to 1584.0."),
+    ] { assert answer(mut d, .Paragraphs(0, text.clone())) == "OUT_OF_RANGE: $message" }
+    assert answer(mut d, .Paragraphs(0, Text { paragraphs: [Paragraph { pieces: [.Break { look: Look { font: .Some("\u{1}") } }] }] })).starts_with("BAD_TEXT")
+    assert answer(mut d, .Paragraphs(0, Text { paragraphs: [Paragraph { pieces: [], end: .Some(Look { color: .Some(.Other) }) }] })).starts_with("ONLY_READ")
+    assert saved(move d).changed == []
+}
+
+test "the widest margin and the highest line are written, and a room to the nearest hundredth of a point" {
+    let widest = Paragraph { pieces: [], left: .Some(pt(4032.0)), line_spacing: .Some(.Exact(pt(1584.0))), before: .Some(.Exact(Length { emu: 12764 })) }
+    let a = after(one(sp("A", p("a"))), [.Paragraphs(0, Text { paragraphs: [widest] })])
+    assert paragraphs(a) == "<a:p><a:pPr marL=\"51206400\"><a:lnSpc><a:spcPts val=\"158400\"/></a:lnSpc><a:spcBef><a:spcPts val=\"101\"/></a:spcBef></a:pPr></a:p>"
+}
+
+test "how long a transition takes stays when another one comes" {
+    let old = "<mc:AlternateContent><mc:Choice xmlns:p14=\"$P14\" Requires=\"p14\"><p:transition spd=\"slow\" p14:dur=\"2000\" advTm=\"3000\"><p14:vortex/></p:transition></mc:Choice><mc:Fallback><p:transition spd=\"slow\" advTm=\"3000\"><p:fade/></p:transition></mc:Fallback></mc:AlternateContent>"
+    let made = Made { pages: [Page { after: old }] }
+    for (next, word) in [(Transition.Push, "<p:push/>"), (Transition.Morph, "morph")] {
+        let a = after(made, [.Next(.Some(next))])
+        let xml = part_text(a.file, SLIDE)
+        assert first_slide(a.deck).transition == .Some(next) && xml.contains("p14:dur=\"2000\"") && xml.contains(word) && xml.split("spd=\"slow\" advTm=\"3000\"").len() - 1 == 2 && !xml.contains("vortex")
+        // The next one takes it over too.
+        assert part_text(after_file(a.file, [.Next(.Some(.Wipe))]).file, SLIDE).contains("p14:dur=\"2000\"")
+    }
+    let a = after(made, [.Next(.None)])
+    assert first_slide(a.deck).transition.is_none() && between(a, "</p:cSld>", "</p:sld>") == "<p:transition spd=\"slow\" advTm=\"3000\"></p:transition>"
+}
+
+fn after_file(file: Vec<u8>, steps: Vec<Do>) -> After {
+    let d = open_file(file)
+    for step in steps { assert answer(mut d, step) == "" }
+    saved(move d)
+}
+
+test "the theme of the first notes has the pictures of the theme that it is a copy of" {
+    let theme = Extra { name: "ppt/theme/theme1.xml", content: "application/vnd.openxmlformats-officedocument.theme+xml", xml: "<a:theme $NAMES><a:blip r:embed=\"rId1\"/></a:theme>", from: "ppt/slideMasters/slideMaster1.xml", kind: "theme" }
+    let picture = Extra { name: "ppt/media/image1.png", content: "image/png", xml: "1", from: "ppt/theme/theme1.xml", kind: "image" }
+    let a = after(Made { pages: [Page {}], parts: [theme, picture] }, [.Notes(Text.plain("n"))])
+    assert part_text(a.file, "ppt/theme/_rels/theme2.xml.rels").contains("Target=\"../media/image1.png\"") && part_text(a.file, "ppt/theme/theme2.xml").contains("r:embed=\"rId1\"")
+}
+
+test "a picture in two forms shows the new one in every program" {
+    let choice = "<mc:AlternateContent><mc:Choice Requires=\"p14\" xmlns:p14=\"$P14\">${pic("New", FIRST)}</mc:Choice><mc:Fallback>${pic("Old", SECOND)}</mc:Fallback></mc:AlternateContent>"
+    let made = with_pictures([])
+    made.pages[0].shapes = choice
+    let a = after(made, [.Picture(0, PIXEL.to_vec())])
+    assert shown(a.deck, 0) == as_text(PIXEL) && a.changed.contains("ppt/media/image1.png") && a.changed.contains("ppt/media/image2.png") && !part_text(a.file, SLIDE).contains("rId3")
+}
+
+test "pictures, notes and transitions don't change in a deck whose parts can't all be followed" {
+    assert takes_nothing([.Picture(0, PIXEL.to_vec()), .Notes(Text.plain("new")), .Next(.Some(.Fade))])
+}

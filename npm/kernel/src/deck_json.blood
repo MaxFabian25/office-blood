@@ -1,0 +1,351 @@
+/// The JSON of a deck: what a program gets when it reads one, and what it says when it changes one. Lengths are in points, and the `number`
+/// of a slide counts from 1, as PowerPoint shows it.
+namespace office_kernel
+
+/// `{"named":"summary"}`: what an earlier change of the same call made under this name.
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Named { named: str }
+
+/// A slide that isn't named by its ID.
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct SlideRef { named: Option<str> = .None, number: Option<u32> = .None }
+
+/// A shape that isn't named by its ID: one that an earlier change made, or the one with this name on a slide.
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct ShapeRef { named: Option<str> = .None, slide: Option<OrText<SlideRef>> = .None, name: Option<str> = .None }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct LayoutRef { name: str }
+
+/// A place of the layout in question, by its name or by what it is for.
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct PlaceRef { name: Option<str> = .None, kind: Option<PlaceKind> = .None }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum PlaceKind { Title, Subtitle, Body, Any, Picture, Table, Chart, Media, Date, Footer, SlideNumber, Other }
+
+// ---- Text
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Text { paragraphs: Vec<Paragraph>, @std.Json(omit_empty) frame: Option<Frame> = .None }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Frame {
+    @std.Json(omit_empty) left: Option<f64> = .None
+    @std.Json(omit_empty) top: Option<f64> = .None
+    @std.Json(omit_empty) right: Option<f64> = .None
+    @std.Json(omit_empty) bottom: Option<f64> = .None
+    @std.Json(omit_empty) anchor: Option<Anchor> = .None
+    @std.Json(omit_empty) wraps: Option<bool> = .None
+    @std.Json(omit_empty) fit: Option<Fit> = .None
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Anchor { Top, Middle, Bottom }
+
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase", deny_unknown_fields)
+@derive(std.Json, Copy, Eq, Show)
+pub enum Fit { Overflow, Shrink { letters: f64, closer: f64 }, Grow }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Paragraph {
+    pieces: Vec<OrText<Piece>>
+    @std.Json(omit_empty) align: Option<Align> = .None
+    /// From 1 to 9.
+    @std.Json(omit_empty) level: Option<u32> = .None
+    @std.Json(omit_empty) bullet: Option<OrText<Sign>> = .None
+    @std.Json(omit_empty) left: Option<f64> = .None
+    @std.Json(omit_empty) right: Option<f64> = .None
+    @std.Json(omit_empty) first_line: Option<f64> = .None
+    @std.Json(omit_empty) line_spacing: Option<Spacing> = .None
+    @std.Json(omit_empty) before: Option<Spacing> = .None
+    @std.Json(omit_empty) after: Option<Spacing> = .None
+    @std.Json(omit_empty) end: Option<Look> = .None
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Align { Left, Center, Right, Justified, Distributed, Other }
+
+/// The sign in front of a paragraph. Without one, a bullet is `"none"`, `"numbers"` or `"other"`.
+@std.Json(deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Sign { sign: str }
+
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase", deny_unknown_fields)
+@derive(std.Json, Copy, Eq, Show)
+pub enum Spacing { Lines { percent: f64 }, Exact { points: f64 } }
+
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub enum Piece {
+    Run { text: str, @std.Json(omit_empty) look: Option<Look> = .None }
+    Break { @std.Json(omit_empty) look: Option<Look> = .None }
+    SlideNumber { @std.Json(omit_empty) look: Option<Look> = .None, @std.Json(omit_empty) id: Option<str> = .None }
+    Other { name: str, text: str }
+}
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Look {
+    @std.Json(omit_empty) size: Option<f64> = .None
+    @std.Json(omit_empty) bold: Option<bool> = .None
+    @std.Json(omit_empty) italic: Option<bool> = .None
+    /// `#0f716d`, a colour of the theme such as `accent1`, or `other`.
+    @std.Json(omit_empty) color: Option<str> = .None
+    @std.Json(omit_empty) font: Option<str> = .None
+    @std.Json(omit_empty) language: Option<str> = .None
+    @std.Json(omit_empty) link: Option<Link> = .None
+    /// The size from which pairs of letters stand closer, or 0 for never.
+    @std.Json(omit_empty) kerning: Option<f64> = .None
+}
+
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub enum Link { Web { address: str }, Slide { slide: OrText<SlideRef> }, Other { name: str } }
+
+// ---- What a slide holds
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Copy, Eq, Show)
+pub struct Area { x: f64, y: f64, width: f64, height: f64 }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct ChartData { categories: Vec<str>, series: Vec<Series> }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Series { name: str, values: Vec<Option<f64>>, @std.Json(omit_empty) fill: Option<str> = .None }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Transition { Fade, Push, Wipe, Cut, Morph, Other }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+pub struct Slide {
+    id: str
+    number: u32
+    @std.Json(omit_empty) layout: Option<str>
+    is_hidden: bool
+    shapes: Vec<Shape>
+    @std.Json(omit_empty) notes: Option<Text>
+    @std.Json(omit_empty) transition: Option<Transition>
+    has_animation: bool
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+pub struct Shape {
+    id: str
+    name: str
+    @std.Json(omit_empty) description: Option<str>
+    @std.Json(omit_empty) area: Option<Area>
+    @std.Json(omit_empty) kind: Option<PlaceKind>
+    @std.Json(omit_empty) place: Option<str>
+    holds: Holds
+}
+
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase")
+@derive(std.Json)
+pub enum Holds {
+    Text { text: Text }
+    Picture { picture: str }
+    Table { rows: Vec<Vec<Text>> }
+    Chart { @std.Json(omit_empty) data: Option<ChartData> }
+    Group { shapes: Vec<Shape> }
+    Other { name: str }
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+pub struct Layout { id: str, name: str, places: Vec<Place> }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json)
+pub struct Place { id: str, name: str, kind: PlaceKind, @std.Json(omit_empty) area: Option<Area> }
+
+// ---- What a program adds
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct NewShape {
+    name: str
+    description: OrText<Description>
+    area: Option<Area> = .None
+    holds: NewHolds
+    place: Option<OrText<PlaceRef>> = .None
+    /// In degrees, clockwise.
+    angle: Option<f64> = .None
+    is_mirrored: bool = false
+    is_upside_down: bool = false
+    tags: Vec<Tag> = []
+    id: Option<str> = .None
+}
+
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase", deny_unknown_fields)
+@derive(std.Json, Copy, Eq, Show)
+pub enum Description { Decorative, Itself }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Tag { name: str, value: str }
+
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub enum NewHolds {
+    Text { text: OrText<Text> }
+    Preset { preset: Preset, fill: Option<str> = .None, line: Option<Stroke> = .None, text: Option<OrText<Text>> = .None }
+    Line { line: Stroke }
+    Picture { picture: OrText<Named>, crop: Option<Crop> = .None }
+    Table { columns: Vec<Column>, rows: Vec<Row>, has_header: bool }
+    Chart { chart: NewChart }
+    Group { shapes: Vec<NewShape> }
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Preset { Rectangle, RoundedRectangle, Ellipse, Triangle, Diamond, RightArrow, Chevron }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Stroke { color: str, width: f64, dash: Option<Dash> = .None }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Dash { Solid, Dash, Dot, DashDot }
+
+/// In percent of the picture.
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Copy, Eq, Show)
+pub struct Crop { left: f64 = 0.0, top: f64 = 0.0, right: f64 = 0.0, bottom: f64 = 0.0 }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Copy, Eq, Show)
+pub struct Column { width: f64, id: Option<u32> = .None }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Row { cells: Vec<OrText<Cell>>, height: f64, id: Option<u32> = .None }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Cell { text: OrText<Text>, fill: Option<str> = .None }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct NewChart {
+    kind: ChartKind
+    /// Only for columns and bars.
+    stacking: Option<Stacking> = .None
+    data: ChartData
+    format: str = "General"
+    has_labels: bool = false
+    legend: Option<LegendSide> = .None
+    size: Option<f64> = .None
+    scale: Scale = Scale {}
+    color: Option<str> = .None
+    font: Option<str> = .None
+    gridlines: Option<str> = .None
+}
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum ChartKind { Columns, Bars, Lines, Pie }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Stacking { Beside, Stacked, Shares }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum LegendSide { Above, Below, Left, Right }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Copy, Eq, Show)
+pub struct Scale { min: Option<f64> = .None, max: Option<f64> = .None, step: Option<f64> = .None }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct NewSlide {
+    layout: OrText<LayoutRef>
+    fills: Vec<Fill> = []
+    shapes: Vec<NewShape> = []
+    notes: Option<OrText<Text>> = .None
+    transition: Option<Transition> = .None
+    tags: Vec<Tag> = []
+}
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Fill { place: OrText<PlaceRef>, text: OrText<Text> }
+
+/// One change of a deck. `as_name` is what later changes call the new slide or shape by.
+@std.Json(tag: "type", rename_all: "camelCase", rename_all_fields: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub enum DeckChange {
+    SetText { shape: OrText<ShapeRef>, text: str }
+    /// The row and the column count from 0.
+    SetCell { table: OrText<ShapeRef>, row: u32, column: u32, text: str }
+    Fill { slide: Option<OrText<SlideRef>> = .None, word: str, text: str }
+    SetParagraphs { shape: OrText<ShapeRef>, text: Text }
+    SetPicture { shape: OrText<ShapeRef>, picture: OrText<Named> }
+    SetChart { shape: OrText<ShapeRef>, data: ChartData }
+    AddShape { slide: OrText<SlideRef>, shape: NewShape, @std.Json(rename: "as") as_name: Option<str> = .None }
+    RemoveShape { shape: OrText<ShapeRef> }
+    SetNotes { slide: OrText<SlideRef>, text: OrText<Text> }
+    SetTransition { slide: OrText<SlideRef>, transition: Option<Transition> }
+    DeleteSlide { slide: OrText<SlideRef> }
+    CopySlide { slide: OrText<SlideRef>, @std.Json(rename: "as") as_name: Option<str> = .None }
+    /// `to` is the number that the slide gets, so 1 for the first.
+    MoveSlide { slide: OrText<SlideRef>, to: u32 }
+    AddSlide { slide: NewSlide, @std.Json(rename: "as") as_name: Option<str> = .None }
+    StartSection { slide: OrText<SlideRef>, name: str, id: Option<str> = .None }
+}
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct DeckLook {
+    name: str = "Plain"
+    width: f64
+    height: f64
+    colors: Colors
+    title_font: str
+    body_font: str
+    layouts: Vec<NewLayout>
+    about: About
+    has_notes: bool = false
+    packing: Packing = .Deflated
+}
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct Colors { text1: str, background1: str, text2: str, background2: str, accents: Vec<str>, link: str, followed_link: str }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct NewLayout { name: str, places: Vec<NewPlace> }
+
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct NewPlace { kind: PlaceKind, area: Area, name: str = "", pattern: Option<OrText<Text>> = .None }
+
+/// `time` is written as `2026-12-24T12:00:00Z`.
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+@derive(std.Json, Eq, Show)
+pub struct About { title: str = "", creator: str, time: str, program: str = "pptx-blood" }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Packing { Deflated, Stored }

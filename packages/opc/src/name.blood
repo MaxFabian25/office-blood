@@ -1,0 +1,160 @@
+/// The names of parts, and when two of them are the same.
+namespace opc
+
+/// The name of a part, such as `xl/workbook.xml`, without a slash in front. Only `PartName.parse` makes one.
+///
+/// Two names are equal when they differ only in the case of ASCII letters, or when one writes a character as `%20` and
+/// the other as it is. That is how Office finds a part.
+///
+/// ```blood
+/// let a = opc.PartName.parse("/xl/workbook.xml")
+/// let b = opc.PartName.parse("XL\\Workbook.xml")
+/// if a is .Some(x) && b is .Some(y) { assert x == y } else { assert false }
+/// ```
+@derive(Show)
+pub struct PartName { priv text: str }
+
+/// An archive has two bytes for the length of a name.
+priv const MAX_NAME: u64 = 65535
+
+/// Reads a name. `\` counts as `/`, because some programs write it, and one slash in front is dropped. `.None` for a name
+/// that no part can have: an empty one, one with an empty step, `.`, `..` or a control character, and one that ends with
+/// a slash.
+///
+/// ```blood
+/// if opc.PartName.parse("ppt\\slides\\slide1.xml") is .Some(name) {
+///     assert name.text() == "ppt/slides/slide1.xml"
+/// } else { assert false }
+/// assert opc.PartName.parse("../outside.xml").is_none()
+/// ```
+pub fn PartName.parse(text: str) -> Option<PartName> {
+    let out = if text.contains("\\") { text.replace("\\", "/") } else { text.clone() }
+    if out.starts_with("/") { out = out[1..out.len()].clone() }
+    let all: [u8] = out
+    if all.len == 0 || all.len > MAX_NAME { return .None }
+    let step: u64 = 0
+    for i in 0..all.len + 1 {
+        if i < all.len && all[i] != '/' {
+            if all[i] < 32 || all[i] == 127 { return .None }
+            continue
+        }
+        // The standard wants a character other than a dot in each step.
+        let dots = true
+        for j in step..i { if all[j] != '.' { dots = false } }
+        if dots { return .None }
+        step = i + 1
+    }
+    .Some(PartName { text: out })
+}
+
+/// The name as the file writes it, with `/` between its steps.
+///
+/// ```blood
+/// if opc.PartName.parse("/docProps/core.xml") is .Some(name) { assert name.text() == "docProps/core.xml" } else { assert false }
+/// ```
+pub fn PartName.text(n: PartName) -> str { n.text.clone() }
+
+/// What follows the last dot of the last step, or `""`.
+///
+/// ```blood
+/// if opc.PartName.parse("ppt/media/image1.PNG") is .Some(name) { assert name.extension() == "PNG" } else { assert false }
+/// ```
+pub fn PartName.extension(n: PartName) -> str {
+    let all: [u8] = n.text
+    let at = all.len
+    while at > 0 && all[at - 1] != '/' {
+        if all[at - 1] == '.' { return n.text[at..all.len].clone() }
+        at -= 1
+    }
+    ""
+}
+
+impl std.Eq for PartName {
+    fn eq(a: Self, b: Self) -> bool { same_name(a.text, b.text) }
+}
+
+/// Spellings of the same name have the same place in an order, and stand for the same key of a `Map` or a `Set`.
+impl std.Ord for PartName {
+    fn cmp(a: Self, b: Self) -> std.Ordering { name_order(a.text, b.text) }
+    fn unordered(_v: Self) -> bool { false }
+}
+
+impl std.Hash for PartName {
+    fn hash(v: Self) -> u64 { std.Hash.hash(folded_name(v.text)) }
+}
+
+priv const LIST: str = "[Content_Types].xml"
+
+/// The list of types and the lists of relations, which `Change` writes itself.
+priv fn is_kept(name: str) -> bool { same_name(name, LIST) || relations_source(name).is_some() }
+
+priv fn same_name(a: [u8], b: [u8]) -> bool { name_order(a, b) is .Equal }
+
+/// Compares two names as Office does. It is written out by hand, because a sort of 65,534 names calls it a million times.
+@overflow(wrap)
+priv fn name_order(a: [u8], b: [u8]) -> std.Ordering {
+    let i = common_start(a, b)
+    let j = i
+    while i < a.len && j < b.len {
+        let x = folded(a, mut i)
+        let y = folded(b, mut j)
+        if x != y { return x.cmp(y) }
+    }
+    (a.len - i).cmp(b.len - j)
+}
+
+/// How far two names are the same byte for byte, less the two bytes that can be the start of a `%41`. Names of 65,535 bytes
+/// would otherwise take minutes to sort.
+@inline @overflow(wrap)
+priv fn common_start(a: [u8], b: [u8]) -> u64 {
+    let n: u64 = 0
+    while n + 8 <= a.len && n + 8 <= b.len && std.bytes.load_u64_le(a, n) == std.bytes.load_u64_le(b, n) { n += 8 }
+    if n > 2 { n - 2 } else { 0 }
+}
+
+/// The next byte of a name, with `%41` read as `A`, `A` as `a` and `\` as `/`.
+@inline @overflow(wrap)
+priv fn folded(name: [u8], mut at: u64) -> u8 {
+    let c = name[at]
+    at += 1
+    if c == '%' && at + 1 < name.len && std.enc.hex_nibble(name[at]) is .Some(high) && std.enc.hex_nibble(name[at + 1]) is .Some(low) {
+        let byte = high * 16 + low
+        // `%2F` isn't a slash between two steps, and a control character can't be in a name.
+        if byte >= 32 && byte != 127 && byte != '/' && byte != '\\' {
+            c = byte
+            at += 2
+        }
+    }
+    if c >= 'A' && c <= 'Z' { c + 32 } else if c == '\\' { '/' } else { c }
+}
+
+/// Where the relations of `source` are, `""` being the package itself.
+priv fn relations_name(source: str) -> str {
+    let all: [u8] = source
+    let slash = all.len
+    while slash > 0 && all[slash - 1] != '/' { slash -= 1 }
+    "${source[0..slash]}_rels/${source[slash..all.len]}.rels"
+}
+
+/// The part whose relations a name holds, or `.None` when it isn't a list of relations.
+priv fn relations_source(name: str) -> Option<str> {
+    let all: [u8] = name
+    let slash = all.len
+    while slash > 0 && all[slash - 1] != '/' { slash -= 1 }
+    if slash == 0 { return .None }
+    let folder = slash - 1
+    while folder > 0 && all[folder - 1] != '/' { folder -= 1 }
+    if !same_name(all[folder..slash - 1], "_rels") { return .None }
+    let end = start_of_ending(all[slash..all.len], ".rels")?
+    .Some("${name[0..folder]}${name[slash..slash + end]}")
+}
+
+/// Where a step of a name ends in `ending`, which can be written with `%2E` and the like.
+priv fn start_of_ending(step: [u8], ending: str) -> Option<u64> {
+    let length = ending.len()
+    while length <= step.len && length <= 3 * ending.len() {
+        if same_name(step[step.len - length..step.len], ending) { return .Some(step.len - length) }
+        length += 2
+    }
+    .None
+}

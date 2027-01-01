@@ -1,0 +1,234 @@
+/// Writes paragraphs anew, with the look that the caller gives them.
+namespace pptx_blood
+
+/// Writes the text of a shape anew, with looks, bullets and links. What it doesn't say comes from the layout, so the look of the old
+/// words goes. `Deck.set_text` keeps it. Only what the frame of the text doesn't say stays as it is in the shape.
+///
+/// ```blood
+/// /// One line in bold, and a slide number behind it.
+/// fn mark(mut deck: pptx_blood.Deck, shape: pptx_blood.ShapeId) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     let bold = pptx_blood.Look { bold: .Some(true) }
+///     let line = pptx_blood.Paragraph { pieces: [.Run { text: "Draft, page ", look: bold }, .SlideNumber {}] }
+///     deck.set_paragraphs(shape, pptx_blood.Text { paragraphs: [line] })?
+/// }
+/// ```
+pub fn Deck.set_paragraphs(mut d: Deck, shape: ShapeId, text: Text) fails { FileRefusal, ChangeRefusal } {
+    let before = begin(mut d)
+    try { write_paragraphs(mut d, shape, text)? } catch {
+        FileRefusal { code, part, at, message } => { take_back(mut d, before); fail FileRefusal { code, part, at, message } },
+        ChangeRefusal { code, slide, shape, message } => { take_back(mut d, before); fail ChangeRefusal { code, slide, shape, message } },
+    }
+}
+
+priv fn write_paragraphs(mut d: Deck, shape: ShapeId, text: Text) fails { FileRefusal, ChangeRefusal } {
+    let b = new_budget(d.limits)
+    let w = start_work(mut d, b, shape.slide)?
+    let (e, body) = text_body(d, b, mut w, shape)?
+    check_text_of(d, text, .Some(w.number), w.shape)?
+    let x = begin_text(b, mut w, e, body, text.frame)
+    push_paragraphs(mut d, b, mut x, w.slide.part, w.t.pen(body ?? e), text, w.number)?
+    end_text(b, mut w, e, body, x, text.frame)
+    keep(mut d, finish_work(d, b, w)?)?
+}
+
+/// Refuses what can't be written, before anything is.
+priv fn check_text_of(d: Deck, text: Text, number: Option<u32>, shape: str) fails { ChangeRefusal } {
+    let f = text.frame
+    for side in [f.left, f.top, f.right, f.bottom] { check_length(side, -MARGIN, MARGIN, "The border around a text", number, shape)? }
+    for p in text.paragraphs {
+        for side in [p.left, p.right] { check_length(side, 0, MARGIN, "What the lines of a paragraph keep from the side", number, shape)? }
+        check_length(p.first_line, -MARGIN, MARGIN, "What the first line keeps from the others", number, shape)?
+        for room in [p.line_spacing, p.before, p.after] { if room is .Some(.Exact(length)) { check_length(.Some(length), 0, LINE, "The room for a line or a paragraph", number, shape)? } }
+        if p.bullet == .Some(.Other) { fail only_read(number, shape, "bullet") }
+        if p.align == .Some(.Other) { fail only_read(number, shape, "side of the kind \"Other\" for its lines") }
+        if p.bullet is .Some(.Sign(sign)) {
+            if sign.len() == 0 { fail refuse_change(.BadText, number, shape, "A bullet needs a sign. `Bullet.None` stands for no bullet.") }
+            check_text(sign, number, shape)?
+        }
+        if p.end is .Some(look) { check_look(d, look, number, shape)? }
+        for piece in p.pieces {
+            match piece {
+                .Run { text, look } => { check_text(text, number, shape)?; check_look(d, look, number, shape)? },
+                .SlideNumber { look, .. } | .Break { look } => check_look(d, look, number, shape)?,
+                .Other { name, .. } => fail only_read(number, shape, "piece \"${opc.short(name)}\""),
+            }
+        }
+    }
+}
+
+/// The widest margin and the highest line that PowerPoint takes, 4,032 and 1,584 points.
+priv const MARGIN: i64 = 51206400
+priv const LINE: i64 = 20116800
+
+priv fn check_length(length: Option<Length>, low: i64, high: i64, what: str, number: Option<u32>, shape: str) fails { ChangeRefusal } {
+    let .Some(l) = length else { return }
+    if l.emu < low || l.emu > high { fail refuse_change(.OutOfRange, number, shape, "$what is ${l.to_points()} points, and PowerPoint takes ${low.to_f64() / 12700.0} to ${high.to_f64() / 12700.0}.") }
+}
+
+priv fn only_read(number: Option<u32>, shape: str, what: str) -> ChangeRefusal {
+    refuse_change(.OnlyRead, number, shape, "The new text has a $what, which this version reads and can't write. `Deck.set_text` and `Deck.fill` change words and keep the rest.")
+}
+
+priv fn check_look(d: Deck, look: Look, number: Option<u32>, shape: str) fails { ChangeRefusal } {
+    if look.color == .Some(.Other) { fail only_read(number, shape, "colour of the kind \"Other\"") }
+    check_text(look.font ?? "", number, shape)?
+    check_text(look.language ?? "", number, shape)?
+    match look.link {
+        .Some(.Web(address)) => {
+            if address.len() == 0 { fail refuse_change(.BadText, number, shape, "A link in the new text has no address.") }
+            check_text(address, number, shape)?
+        },
+        .Some(.Slide(slide)) => { let _ = position_of(d, slide)? },
+        .Some(.Other(name)) => fail only_read(number, shape, "link \"${opc.short(name)}\""),
+        .None => {},
+    }
+}
+
+/// `<a:p>` for each paragraph. `part` gets the relations of the links. `number` is that of the slide, or 0 for one that isn't on a slide.
+priv fn push_paragraphs(mut d: Deck, b: Budget, mut out: Draft, part: u32, pen: Pen, text: Text, number: u32) fails { FileRefusal } {
+    let a = pen.a
+    // The address of a link, and the ID of its relation, so that many words can share one.
+    let links = std.BTreeMap.new<str, str>()
+    for p in text.paragraphs {
+        out.put(b, "<${a}p${pen.names}>")
+        out.put(b, paragraph_look(pen, "pPr", p, ""))
+        for piece in p.pieces {
+            match piece {
+                .Run { text, look } => {
+                    let look = look_xml(a, "rPr", look, link_xml(mut d, part, pen, look.link, mut links)?)
+                    let lines = lines_of(text)
+                    for i in 0..lines.len() {
+                        if i > 0 { out.put(b, "<${a}br>$look</${a}br>") }
+                        if lines[i].len() == 0 && lines.len() > 1 { continue }
+                        out.put(b, "<${a}r>$look<${a}t>")
+                        out.words(b, lines[i])
+                        out.put(b, "</${a}t></${a}r>")
+                    }
+                },
+                .Break { look } => {
+                    let look = look_xml(a, "rPr", look, link_xml(mut d, part, pen, look.link, mut links)?)
+                    out.put(b, if look.len() == 0 { "<${a}br/>" } else { "<${a}br>$look</${a}br>" })
+                },
+                .SlideNumber { look, id } => {
+                    let look = look_xml(a, "rPr", look, link_xml(mut d, part, pen, look.link, mut links)?)
+                    let id = if id is .Some(id) { uuid_xml(id) } else { "{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" }
+                    out.put(b, "<${a}fld id=\"$id\" type=\"slidenum\">$look<${a}t>${if number > 0 { "$number" } else { "‹#›" }}</${a}t></${a}fld>")
+                },
+                .Other { .. } => {},
+            }
+        }
+        if p.end is .Some(look) {
+            let end = look_xml(a, "endParaRPr", look, link_xml(mut d, part, pen, look.link, mut links)?)
+            out.put(b, if end.len() == 0 { "<${a}endParaRPr/>" } else { end })
+        }
+        out.put(b, "</${a}p>")
+    }
+    // A text has at least one paragraph.
+    if text.paragraphs.is_empty() { out.put(b, "<${a}p${pen.names}/>") }
+}
+
+/// How a paragraph looks, as `<a:pPr>` or with another name, or nothing when it says nothing. `behind` goes to the end of it.
+priv fn paragraph_look(pen: Pen, name: str, p: Paragraph, behind: str) -> str {
+    let a = pen.a
+    let values = "${value_of("marL", p.left)}${value_of("marR", p.right)}"
+    for i in 1..LEVELS.len { if LEVELS[i] == p.level { values.push(" lvl=\"$i\"") } }
+    values.push(value_of("indent", p.first_line))
+    if p.align is .Some(align) { values.push(match align { .Left => " algn=\"l\"", .Center => " algn=\"ctr\"", .Right => " algn=\"r\"", .Justified => " algn=\"just\"", .Distributed => " algn=\"dist\"", .Other => "" }) }
+    let inside = "${spacing_xml(pen, "lnSpc", p.line_spacing)}${spacing_xml(pen, "spcBef", p.before)}${spacing_xml(pen, "spcAft", p.after)}"
+    inside.push(match p.bullet {
+        .Some(.None) => "<${a}buNone/>", .Some(.Sign(sign)) => "<${a}buChar char=\"${opc.escape_attribute(sign)}\"/>", .Some(.Numbers) => "<${a}buAutoNum type=\"arabicPeriod\"/>", _ => "",
+    })
+    inside.push(behind)
+    look_element("$a$name", values, inside)
+}
+
+priv fn look_element(name: str, values: str, inside: str) -> str { if values.len() + inside.len() == 0 { "" } else if inside.len() == 0 { "<$name$values/>" } else { "<$name$values>$inside</$name>" } }
+
+priv fn value_of(name: str, length: Option<Length>) -> str { if length is .Some(l) { " $name=\"${l.emu}\"" } else { "" } }
+
+priv fn spacing_xml(pen: Pen, name: str, room: Option<Spacing>) -> str {
+    let a = pen.a
+    match room {
+        .Some(.Lines(part)) => "<$a$name><${a}spcPct val=\"${percent_xml(pen, part)}\"/></$a$name>",
+        // In hundredths of a point.
+        .Some(.Exact(length)) => "<$a$name><${a}spcPts val=\"${(length.emu + 63) / 127}\"/></$a$name>",
+        .None => "",
+    }
+}
+
+/// `<a:bodyPr>` for a new text.
+priv fn frame_xml(pen: Pen, f: Frame) -> str {
+    let values = "${value_of("lIns", f.left)}${value_of("tIns", f.top)}${value_of("rIns", f.right)}${value_of("bIns", f.bottom)}"
+    if f.wraps is .Some(yes) { values.push(if yes { " wrap=\"square\"" } else { " wrap=\"none\"" }) }
+    if f.anchor is .Some(anchor) { values.push(" anchor=\"${anchor_word(anchor)}\"") }
+    let out = look_element("${pen.a}bodyPr", values, fit_xml(pen, f.fit))
+    if out.len() == 0 { "<${pen.a}bodyPr/>" } else { out }
+}
+
+priv fn anchor_word(anchor: Anchor) -> str { match anchor { .Top => "t", .Middle => "ctr", .Bottom => "b" } }
+
+priv fn fit_xml(pen: Pen, fit: Option<Fit>) -> str {
+    let a = pen.a
+    match fit {
+        .Some(.Overflow) => "<${a}noAutofit/>",
+        .Some(.Shrink { letters, closer }) => "<${a}normAutofit fontScale=\"${percent_xml(pen, letters)}\" lnSpcReduction=\"${percent_xml(pen, closer)}\"/>",
+        .Some(.Grow) => "<${a}spAutoFit/>",
+        .None => "",
+    }
+}
+
+/// Changes what a frame says in a shape that is there, and keeps the rest.
+priv fn put_frame(b: Budget, mut w: Work, body: opc.Element, f: Frame) {
+    let k = w.t.known
+    let .Some(e) = w.t.child(body, k.a, "bodyPr") else { return }
+    for x in [("lIns", f.left), ("tIns", f.top), ("rIns", f.right), ("bIns", f.bottom)] { if x.1 is .Some(l) { w.cuts.set_attribute(w.t, e, x.0, "${l.emu}") } }
+    if f.wraps is .Some(yes) { w.cuts.set_attribute(w.t, e, "wrap", if yes { "square" } else { "none" }) }
+    if f.anchor is .Some(anchor) { w.cuts.set_attribute(w.t, e, "anchor", anchor_word(anchor)) }
+    if f.fit.is_none() { return }
+    let pen = w.t.pen(e)
+    let new = new_draft()
+    new.put(b, fit_xml(pen, f.fit).replace("/>", "${pen.names}/>"))
+    let first: Option<opc.Element> = .None
+    for x in w.t.children(e).listed() {
+        if w.t.space(x) != k.a { continue }
+        if is_among(["noAutofit", "normAutofit", "spAutoFit"], as_text(w.t.name(x))) { let (from, to) = w.t.place(x); w.cuts.replace(w.t, from, to, new); return }
+        // The standard puts it behind the form of the letters and before the rest.
+        if !w.t.is(x, k.a, "prstTxWarp") && first.is_none() { first = .Some(x) }
+    }
+    if first is .Some(x) { w.cuts.put_before(w.t, x, new) } else { w.cuts.append(w.t, e, new) }
+}
+
+priv fn look_xml(a: str, name: str, look: Look, link: str) -> str {
+    let values = ""
+    if look.language is .Some(language) { values.push(" lang=\"${opc.escape_attribute(language)}\"") }
+    if look.size is .Some(size) { values.push(" sz=\"${size.hundredths}\"") }
+    if look.bold is .Some(yes) { values.push(if yes { " b=\"1\"" } else { " b=\"0\"" }) }
+    if look.italic is .Some(yes) { values.push(if yes { " i=\"1\"" } else { " i=\"0\"" }) }
+    if look.kerning is .Some(kerning) { values.push(match kerning { .Off => " kern=\"0\"", .From(size) => " kern=\"${size.hundredths}\"" }) }
+    let inside = if look.color is .Some(color) { "<${a}solidFill>${color_xml(a, color)}</${a}solidFill>" } else { "" }
+    if look.font is .Some(font) { inside.push("<${a}latin typeface=\"${opc.escape_attribute(font)}\"/>") }
+    inside.push(link)
+    look_element("$a$name", values, inside)
+}
+
+priv fn color_xml(a: str, color: Color) -> str {
+    match color {
+        .Rgb { red, green, blue } => rgb_xml(a, red, green, blue),
+        .Theme(which) => { for x in THEME { if x.1 == which { return "<${a}schemeClr val=\"${x.0}\"/>" } }; "" },
+        .Other => "",
+    }
+}
+
+priv fn rgb_xml(a: str, red: u8, green: u8, blue: u8) -> str { "<${a}srgbClr val=\"${std.enc.hex_str_in([red, green, blue], .Upper)}\"/>" }
+
+priv fn link_xml(mut d: Deck, part: u32, pen: Pen, link: Option<Link>, mut links: std.BTreeMap<str, str>) -> str fails { FileRefusal } {
+    let (id, action) = match link {
+        .Some(.Web(address)) => {
+            if !links.contains(address) { let id = relate_outside(mut d, part, address)?; links.insert(address.clone(), id) }
+            (links.get_cloned(address) ?? "", "")
+        },
+        .Some(.Slide(slide)) => (relate(mut d, part, "slide", slide.part)?, " action=\"ppaction://hlinksldjump\""),
+        _ => return "",
+    }
+    "<${pen.a}hlinkClick ${pen.r}id=\"$id\"$action/>"
+}

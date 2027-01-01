@@ -1,0 +1,145 @@
+/// Unpacks one part from the file and checks its length and checksum. Blood's own decoders do the unpacking.
+namespace opc
+
+/// How much comes at once. What is wrong in a shorter part is found before any of it comes out.
+priv const PIECE: u64 = 262144
+/// How many packed bytes the decoder gets at once, because it copies what it can't use yet.
+priv const STEP: u64 = 65536
+/// What a gzip file starts with. A part has only the stream that comes behind it.
+priv const GZIP_HEAD: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]
+
+/// What is wrong with a stream.
+@derive(Copy, Eq, Show)
+priv enum Fault { CutOff, Broken, TooLong, Behind }
+
+/// Goes through one part. The packed bytes stay with the caller, who lends the same ones each time.
+priv struct Unpacker {
+    part: str
+    size: u64
+    crc: u32
+    packing: Packing
+    /// Only gzip's decoder works in pieces, so a deflated part gets the head and the tail of a gzip file.
+    stream: std.compress.gzip.Decoder
+    /// How many packed bytes the decoder has.
+    taken: u64
+    /// The stream has ended, at the last byte of the input.
+    ended: bool
+    /// The latest piece of a deflated part.
+    out: Vec<u8>
+    /// What came out so far, with its checksum.
+    total: u64
+    sum: u32
+    /// For a stored part: where the latest piece starts in the input.
+    fresh: u64
+}
+
+priv fn new_unpacker(part: str, r: Record) -> Unpacker {
+    // `next_piece` compares the size itself, and a limit here would only make the decoder's end slower.
+    let stream = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: std.u64.MAX })
+    Unpacker { part: part.clone(), size: r.size, crc: r.crc, packing: r.packing, stream, taken: 0, ended: false, out: [], total: 0, sum: 0, fresh: 0 }
+}
+
+/// Unpacks the next piece. False when there is none, and then the length and the checksum were right.
+priv fn next_piece(mut u: Unpacker, input: [u8]) -> bool fails { Refused } {
+    let more = match u.packing {
+        .Stored => { u.fresh = u.total; u.total < input.len },
+        .Deflated => try { inflate_piece(mut u, input)? } catch { fault => fail bad_stream(u.part, fault) },
+    }
+    if !more {
+        if u.total != u.size { fail bad_part(u.part, "the archive gives @ a wrong size") }
+        if u.sum != u.crc { fail bad_part(u.part, "the checksum of @ is wrong") }
+        return false
+    }
+    let sum = std.hash.crc32_from(u.sum, piece_of(u, input))
+    let length = piece_of(u, input).len
+    u.sum = sum
+    u.total += length
+    // A stored part has the right size already, because the archive gives it twice.
+    true
+}
+
+/// What the last call of `next_piece` unpacked.
+priv fn piece_of(u: Unpacker, input: [u8]) -> [u8] from { u, input } {
+    match u.packing {
+        .Stored => input[u.fresh..std.num.min(input.len, u.fresh + PIECE)],
+        .Deflated => u.out.view_of(),
+    }
+}
+
+/// Unpacks the next piece into `out`. False when there is none.
+priv fn inflate_piece(mut u: Unpacker, input: [u8]) -> bool fails { Fault } {
+    u.out.clear()
+    if u.ended { return false }
+    if u.taken == 0 { push(mut u, GZIP_HEAD)? }
+    while u.out.len() < PIECE && u.total + u.out.len() <= u.size {
+        // First what the decoder still has. It gives nothing more when it needs the next bytes.
+        let before = u.out.len()
+        push(mut u, b"")?
+        if u.out.len() > before { continue }
+        if u.taken == input.len {
+            check_end(mut u)?
+            u.ended = true
+            return u.out.len() > 0
+        }
+        let to = std.num.min(input.len, u.taken + STEP)
+        push(mut u, input[u.taken..to])?
+        u.taken = to
+    }
+    if u.total + u.out.len() > u.size { fail if u.stream.members() > 0 { Fault.Behind } else { Fault.TooLong } }
+    true
+}
+
+/// Gives the decoder more bytes, and takes what it has unpacked.
+priv fn push(mut u: Unpacker, chunk: [u8]) fails { Fault } {
+    let room = PIECE - std.num.min(u.out.len(), PIECE - 1)
+    let _ = try { u.stream.push_bounded(chunk, room, mut u.out)? } catch {
+        // The decoder takes what is behind the stream for the checksum of a gzip file, or for another gzip file.
+        error => fail if error == .ChecksumMismatch || u.stream.members() > 0 { Fault.Behind } else { Fault.Broken },
+    }
+}
+
+/// Refuses a stream that didn't end at the last byte of its input. The decoder doesn't tell, but it takes the tail of a gzip file, which
+/// is the checksum and the length of what came out, only right behind the end. The tail goes in three steps, because each step can fail
+/// for one reason only.
+priv fn check_end(mut u: Unpacker) fails { Fault } {
+    // The input already had a whole tail.
+    if u.stream.members() > 0 { fail Fault.Behind }
+    let length = u.total + u.out.len()
+    let tail = std.bytes.Bytes.new()
+    tail.push_u32_le(std.hash.crc32_from(u.sum, u.out))
+    tail.push_u32_le((length & 0xffffffff).to_u32())
+    // A stream without its end takes one of these bytes at least, so four are too few for a wrong checksum.
+    try { push(mut u, tail.view_of()[0..4])? } catch { fault => fail if fault == .Behind { fault } else { Fault.CutOff } }
+    // After seven bytes a tail is complete only if some of it was in the input: a zero behind an empty part.
+    try { push(mut u, tail.view_of()[4..7])? } catch { _ => fail Fault.CutOff }
+    if u.stream.members() > 0 { fail Fault.Behind }
+    try { push(mut u, tail.view_of()[7..8])? } catch { _ => fail Fault.CutOff }
+    if u.stream.members() != 1 { fail Fault.CutOff }
+}
+
+priv fn bad_stream(part: str, fault: Fault) -> Refused {
+    bad_part(part, match fault {
+        .CutOff => "@ is cut off",
+        .Broken => "@ can't be unpacked",
+        .TooLong => "the archive gives @ a wrong size",
+        .Behind => "there is something behind the end of @",
+    })
+}
+
+/// The whole part at once, without a copy of the packed bytes in `input`.
+priv fn unpack_all(input: [u8], packing: Packing, size: u64, crc: u32, part: str) -> Vec<u8> fails { Refused } {
+    let out: Vec<u8> = match packing {
+        .Stored => input.to_vec(),
+        .Deflated => {
+            let options = std.compress.deflate.Options { max_out: size, max_blocks: std.u64.MAX, size_hint: size }
+            let all = try { std.compress.deflate.inflate_consumed(input, options, std.compress.deflate.WINDOW)? } catch {
+                error => fail bad_stream(part, match error { .Truncated => .CutOff, .OutputTooLarge => .TooLong, _ => .Broken }),
+            }
+            if all.bytes.len() != size { fail bad_stream(part, .TooLong) }
+            if all.consumed != input.len { fail bad_stream(part, .Behind) }
+            all.bytes
+        },
+    }
+    if std.hash.crc32(out) != crc { fail bad_part(part, "the checksum of @ is wrong") }
+    out
+}

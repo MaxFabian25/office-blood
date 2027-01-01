@@ -1,0 +1,350 @@
+/// Deletes, copies and moves whole slides.
+namespace pptx_blood
+
+/// Takes a slide away with everything that only it uses: its notes, charts, SmartArt, comments and pictures. Sections, custom shows and
+/// links on other slides stop naming it. It is refused when a zoom shows the slide, or a section with nothing else in it, or when something
+/// that this version doesn't know names it.
+///
+/// ```blood
+/// /// The deck without its hidden slides.
+/// fn drop_hidden(mut deck: pptx_blood.Deck) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     for slide in deck.slides() { if deck.read(slide)?.is_hidden { deck.delete_slide(slide)? } }
+/// }
+/// ```
+pub fn Deck.delete_slide(mut d: Deck, slide: SlideId) fails { FileRefusal, ChangeRefusal } {
+    let k = d.known
+    let at = position_to_change(d, slide)?
+    let number = d.slides[at].number
+    check_unsigned(d)?
+    let b = new_budget(d.limits)
+    read_ways(mut d)?
+    read_zooms(mut d, b)?
+    let on = Option.Some(at.to_u32() + 1)
+    if zoom_on(d, .Slide(number), slide.part) is .Some(other) { fail refuse_change(.UsedElsewhere, on, "", "Slide ${other + 1} shows slide ${at + 1} in a zoom. Remove the zoom in PowerPoint first.") }
+    check_leaves_section(d, xml_of(d, b, d.main)?, at, slide.part)?
+    let stays = reached(d.ways, targets_of(d, relations_of(d, opc.PartName.root())?), [slide.part])
+    let done = Waiting { all: [], plain: 0 }
+    for i in 0..d.parts.len() {
+        if !stays[i] || !leads_to(d, i, slide.part) { continue }
+        let name = name_of(d, i.to_u32())
+        let relations = relations_of(d, name)?
+        // Which of them lead to the slide, until its use is gone.
+        let leads = [r.target is .Part(to) && find_part(d, to) == .Some(slide.part) for r in relations.all()]
+        let w = work_on(d, b, SlideId { key: 0, part: i.to_u32() }, 0)?
+        w.loose = [r.id.clone() for r in relations.all() if r.target is .Part(to) && find_part(d, to) == .Some(slide.part)]
+        // What stands inside something that goes needs no look of its own.
+        let end: u64 = 0
+        for e in w.t.inside(w.t.root()).listed() {
+            let (from, to) = w.t.place(e)
+            if from < end { continue }
+            let is_member = w.t.is(e, k.p14, "sldId") && name == d.main && plain(w.t, e, "id") == .Some("$number")
+            if !is_member && !(is_mention(w.t, k, e) && w.t.attribute(e, k.r, "id") is .Some(id) && relations.place(id) is .Some(r) && leads[r]) { continue }
+            for id in w.t.values_in(e, k.r) { w.loose.push(id.clone()) }
+            w.cuts.remove(w.t, e)
+            end = to
+        }
+        let changed = finish_work(d, b, w)?
+        for id in changed.unused { if relations.place(id) is .Some(r) { leads[r] = false } }
+        if leads.contains(true) { fail refuse_change(.UsedElsewhere, on, "", "${opc.short(name.text())} uses slide ${at + 1} in a way that this version doesn't know, so it can't be deleted.") }
+        wait(mut d, mut done, move changed)?
+    }
+    keep_all(mut d, done)?
+    d.parts[slide.part.to_u64()].role = .Other
+    let _ = try d.slides.remove(at)
+    note_sharing(mut d)?
+}
+
+/// Notes and charts that only one slide shows now belong to it alone.
+priv fn note_sharing(mut d: Deck) fails { FileRefusal } {
+    read_ways(mut d)?
+    // For each part, how many slides lead to it, and the last one that did, because one can do so twice.
+    let count = Vec.filled<u32>(d.parts.len(), 0)
+    let last = Vec.filled<u32>(d.parts.len(), 0xffffffff)
+    for s in slide_parts(d) {
+        let .Some(targets) = d.ways[s.to_u64()] else { continue }
+        for to in targets { if last[to.to_u64()] != s { last[to.to_u64()] = s; count[to.to_u64()] += 1 } }
+    }
+    for i in 0..count.len() { if d.parts[i].role is .Shared && count[i] < 2 { d.parts[i].role = .Used } }
+}
+
+/// The parts of all slides, each once. The presentation can list one slide hundreds of thousands of times, so whatever looks into each slide
+/// goes through these.
+priv fn slide_parts(d: Deck) -> Vec<u32> {
+    let is_seen = Vec.filled<bool>(d.parts.len(), false)
+    let out: Vec<u32> = []
+    for s in d.slides { if !is_seen[s.part.to_u64()] { is_seen[s.part.to_u64()] = true; out.push(s.part) } }
+    out
+}
+
+/// What names a slide by its relation and can go with it: the lists of slides, of a custom show and of the outline, and links.
+priv fn is_mention(t: PartXml, k: Known, e: opc.Element) -> bool {
+    if t.space(e) == k.p { t.is(e, k.p, "sldId") || t.is(e, k.p, "sld") } else { t.is(e, k.a, "hlinkClick") || t.is(e, k.a, "hlinkHover") || t.is(e, k.a, "hlinkMouseOver") }
+}
+
+priv fn leads_to(d: Deck, from: u64, to: u32) -> bool { if d.ways[from] is .Some(targets) { targets.contains(to) } else { false } }
+
+/// The position of a slide that shows this in a zoom, other than the one in `but`.
+priv fn zoom_on(d: Deck, shown: Shown, but: u32) -> Option<u64> {
+    let shows = Vec.filled<bool>(d.parts.len(), false)
+    for zoom in d.zooms { if zoom.1 == shown { shows[zoom.0.to_u64()] = true } }
+    // The slide with the zoom can be gone, and its copies still there.
+    for i in 0..d.slides.len() { let part = d.slides[i].part; if part != but && shows[(d.shows_as.get_cloned(part) ?? part).to_u64()] { return .Some(i) } }
+    .None
+}
+
+/// A section by its ID. PowerPoint writes a GUID, in capitals or not, and any other text counts by its checksum. Two that are the same by
+/// chance only mean that one more change is refused.
+priv fn section_shown(id: str) -> Shown {
+    let uuid: Option<std.Uuid> = if id.len() == 38 && id.starts_with("{") && id.ends_with("}") { try std.Uuid.parse(id[1..37]) } else { .None }
+    if uuid is .Some(uuid) { return .Section(uuid.hi, uuid.lo) }
+    let text = std.text.ascii_upper_str(id)
+    .Section(std.hash.xxh64(text, 0), std.hash.xxh64(text, 1))
+}
+
+/// Refuses to take a slide out of a section that a zoom shows when nothing else is in it. The zoom would show nothing. A zoom on the slide
+/// `but` doesn't count, because it goes with its slide.
+priv fn check_leaves_section(d: Deck, main: PartXml, at: u64, but: u32) fails { ChangeRefusal } {
+    let k = d.known
+    let .Some(me) = member_of(members_in(main, k), d.slides[at].number) else { return }
+    let .Some(list) = main.parent(me) else { return }
+    let .Some(section) = main.parent(list) else { return }
+    let numbers = [s.number.to_u64() for s in d.slides]
+    numbers.sort()
+    let others = main.children(list)
+    while others.next() is .Some(e) {
+        if e == me { continue }
+        // A section can still name a slide that another program deleted.
+        let there: Option<u64> = try numbers.binary_search(number(plain(main, e, "id")) ?? 0)
+        if there.is_some() { return }
+    }
+    let shown = section_shown(plain(main, section, "id") ?? "")
+    if zoom_on(d, shown, but) is .Some(other) {
+        fail refuse_change(.UsedElsewhere, .Some(at.to_u32() + 1), "", "Slide ${other + 1} shows the section \"${opc.short(plain(main, section, "name") ?? "")}\" in a zoom, and slide ${at + 1} is the last one in it. Remove the zoom in PowerPoint first.")
+    }
+}
+
+/// Which slide shows which other one, or which section, in a zoom. Only a zoom names a slide by its number, so this looks into each slide
+/// once.
+priv fn read_zooms(mut d: Deck, b: Budget) fails { FileRefusal } {
+    if d.knows_zooms { return }
+    let out: Vec<(u32, Shown)> = []
+    for part in slide_parts(d) {
+        if !part_says(d, b, part, b"ZmObj")? { continue }
+        let t = xml_of(d, b, name_of(d, part))?
+        let all = t.inside(t.root())
+        while all.next() is .Some(e) {
+            match as_text(t.name(e)) {
+                "sldZmObj" => if number(plain(t, e, "sldId")) is .Some(n) && n <= 0xffffffff { out.push((part, .Slide(n.to_u32()))) },
+                // A zoom on all sections has one of the second kind for each.
+                "sectionZmObj" | "summaryZmObj" => if plain(t, e, "sectionId") is .Some(id) { out.push((part, section_shown(id))) },
+                _ => {},
+            }
+        }
+    }
+    settle(d, b)?
+    d.zooms = out
+    d.knows_zooms = true
+}
+
+/// Copies a slide and puts the copy behind it, in the same section. The copy gets notes, charts, SmartArt and embedded files of its own.
+/// Pictures, sounds and videos are shared, and comments stay with the first slide.
+///
+/// ```blood
+/// /// One slide for each name, from the first slide of a template with the word `{{name}}`.
+/// fn one_for_each(mut deck: pptx_blood.Deck, names: Vec<str>) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     let pattern = deck.slides()[0]
+///     for name in names { let slide = deck.copy_slide(pattern)?; let _ = deck.fill(.Some(slide), "{{name}}", name)? }
+///     deck.delete_slide(pattern)?
+/// }
+/// ```
+pub fn Deck.copy_slide(mut d: Deck, slide: SlideId) -> SlideId fails { FileRefusal, ChangeRefusal } {
+    let before = begin(mut d)
+    try { copy_whole(mut d, slide)? } catch {
+        FileRefusal { code, part, at, message } => { take_back(mut d, before); fail FileRefusal { code, part, at, message } },
+        ChangeRefusal { code, slide, shape, message } => { take_back(mut d, before); fail ChangeRefusal { code, slide, shape, message } },
+    }
+}
+
+priv fn copy_whole(mut d: Deck, slide: SlideId) -> SlideId fails { FileRefusal, ChangeRefusal } {
+    let k = d.known
+    let at = position_of(d, slide)?
+    let b = new_budget(d.limits)
+    let w = start_work(mut d, b, slide)?
+    read_zooms(mut d, b)?
+    let name = name_of(d, slide.part)
+    let relations = relations_of(d, name)?
+    // Notes and charts get copies even when another slide shares them.
+    let apart: Vec<u32> = [slide.part]
+    let left_out: Vec<str> = []
+    let is_comment = [last_step(r.kind) == "comments" for r in relations.all()]
+    let first: Vec<u32> = []
+    for r in relations.all() {
+        let kind = last_step(r.kind)
+        if kind == "comments" { left_out.push(r.id.clone()); continue }
+        // The copy has the same layout, also where no master names it.
+        if kind == "slideLayout" { continue }
+        let .Part(to) = r.target else { continue }
+        // A list of relations goes with its part and gets no copy of its own.
+        if is_list(to) { continue }
+        let .Some(part) = find_part(d, to) else { continue }
+        if kind == "notesSlide" || kind.starts_with("chart") { apart.push(part) }
+        first.push(part)
+    }
+    let shared = reached(d.ways, targets_of(d, relations_of(d, opc.PartName.root())?), apart)
+    let used = reached(d.ways, first, [slide.part])
+    // The slide without its comments, and as one that was made anew.
+    let end: u64 = 0
+    for e in w.t.inside(w.t.root()).listed() {
+        let (from, to) = w.t.place(e)
+        if from < end || !w.t.is(e, k.p, "ext") { continue }
+        for id in w.t.values_in(e, k.r) { if relations.place(id) is .Some(r) && is_comment[r] { w.cuts.remove(w.t, e); break } }
+        end = to
+    }
+    if w.t.follow(w.t.root(), k.p, ["cSld", "extLst"]) is .Some(list) {
+        for e in w.t.inside(list).listed() { if w.t.is(e, k.p14, "creationId") { w.cuts.set_attribute(w.t, e, "val", "${std.hash.xxh64(name.text(), d.made) % 0xfffffffe + 1}") } }
+    }
+    let new = add_part(mut d, name.text(), d.change.content_type(name) ?? "", plain_form(finish_work(d, b, w)?))?
+    let pairs: Vec<(u32, u32)> = [(slide.part, new)]
+    for i in 0..used.len() {
+        if !used[i] || shared[i] || i.to_u32() == slide.part || is_media(d.change.content_type(d.parts[i].name) ?? "") { continue }
+        let copy = copy_part(mut d, i.to_u32())?
+        d.parts[copy.to_u64()].role = if d.parts[i].role is .Shared { .Used } else { d.parts[i].role }
+        pairs.push((i.to_u32(), copy))
+    }
+    let moved = std.BTreeMap.new<opc.PartName, opc.PartName>()
+    for p in pairs { moved.insert(name_of(d, p.0), name_of(d, p.1)) }
+    let nothing: Vec<str> = []
+    for p in pairs { checked(try d.change.copy_relations(name_of(d, p.0), name_of(d, p.1), moved, if p.0 == slide.part { left_out } else { nothing }))? }
+    d.shows_as.insert(new, d.shows_as.get_cloned(slide.part) ?? slide.part)
+    enter(mut d, b, new, .Some(at), .None)?
+}
+
+/// What many slides can show without a copy, because nothing here changes it. That goes for a part without a type too.
+priv fn is_media(content_type: str) -> bool {
+    content_type.len() == 0 || content_type.starts_with("image/") || content_type.starts_with("video/") || content_type.starts_with("audio/") || content_type.starts_with("model/")
+}
+
+// ---- The list of slides
+
+/// The entries in the list of slides, which are in the order of `Deck.slides`.
+priv fn entries_in(t: PartXml, k: Known) -> Vec<opc.Element> {
+    let out: Vec<opc.Element> = []
+    let .Some(list) = t.child(t.root(), k.p, "sldIdLst") else { return out }
+    let all = t.children(list)
+    while all.next() is .Some(e) { if t.is(e, k.p, "sldId") { out.push(e) } }
+    out
+}
+
+/// The slides that the presentation lists: the entry of each, its number, and the ID of its relation.
+priv fn slides_in(t: PartXml, k: Known) -> Vec<(opc.Element, u64, str)> { [(e, number(plain(t, e, "id")) ?? 0, t.attribute(e, k.r, "id") ?? "") for e in entries_in(t, k)] }
+
+/// The entries of all sections, each with the number of its slide.
+priv fn members_in(t: PartXml, k: Known) -> Vec<(opc.Element, u64)> {
+    let out: Vec<(opc.Element, u64)> = []
+    let all = t.inside(t.root())
+    while all.next() is .Some(e) { if t.is(e, k.p14, "sldId") && number(plain(t, e, "id")) is .Some(n) { out.push((e, n)) } }
+    out
+}
+
+priv fn member_of(members: Vec<(opc.Element, u64)>, number: u32) -> Option<opc.Element> {
+    for m in members { if m.1 == number.to_u64() { return .Some(m.0) } }
+    .None
+}
+
+/// Puts a new slide into the presentation, behind the slide at `after` or as the first one, and into the same section. `master` is the
+/// relation of a new master for notes, which the presentation has to name too.
+priv fn enter(mut d: Deck, b: Budget, part: u32, after: Option<u64>, master: Option<str>) -> SlideId fails { FileRefusal } {
+    let k = d.known
+    let w = work_on_main(d, b, 0)?
+    let members = members_in(w.t, k)
+    let numbers = [s.number.to_u64() for s in d.slides]
+    // A section can still name a slide that another program deleted.
+    for m in members { numbers.push(m.1) }
+    let number = free_number(numbers)
+    let entries = entries_in(w.t, k)
+    let last = last_section(w.t, k)
+    settle(d, b)?
+    let id = relate(mut d, w.slide.part, "slide", part)?
+    if master is .Some(master) { list_notes_master(d, b, mut w, master) }
+    let x = new_draft()
+    let list = w.t.child(w.t.root(), k.p, "sldIdLst")
+    let pen = w.t.pen(list ?? w.t.root())
+    let entry = "<${pen.p}sldId${pen.names} id=\"$number\" ${pen.r}id=\"$id\"/>"
+    if after is .Some(at) { x.put(b, entry); w.cuts.put_behind(w.t, entries[at], x) } else if list is .Some(list) { x.put(b, entry); w.cuts.append(w.t, list, x) } else {
+        // The standard puts the list behind those of the masters.
+        let (at, _) = w.t.place_inside(w.t.root())
+        for name in ["sldMasterIdLst", "notesMasterIdLst", "handoutMasterIdLst"] { if w.t.child(w.t.root(), k.p, name) is .Some(list) { at = w.t.place(list).1 } }
+        x.put(b, "<${pen.p}sldIdLst${pen.names}>$entry</${pen.p}sldIdLst>")
+        w.cuts.replace(w.t, at, at, x)
+    }
+    let beside: Option<opc.Element> = if after is .Some(at) { member_of(members, d.slides[at].number) } else { .None }
+    if (if beside is .Some(e) { w.t.parent(e) } else { last }) is .Some(list) {
+        let name = w.t.pen(list).p14
+        let x = new_draft()
+        x.put(b, "<${name.prefix}sldId${name.names} id=\"$number\"/>")
+        if beside is .Some(e) { w.cuts.put_behind(w.t, e, x) } else { w.cuts.append(w.t, list, x) }
+    }
+    let slides = d.slides.clone()
+    let _ = try slides.insert(if after is .Some(at) { at + 1 } else { 0 }, Entry { part, number, relation: id })
+    keep_main(mut d, b, w, slides)?
+    d.parts[part.to_u64()].role = .Slide
+    SlideId { key: d.parts[part.to_u64()].key, part }
+}
+
+/// The list of slides in the last section.
+priv fn last_section(t: PartXml, k: Known) -> Option<opc.Element> {
+    let out: Option<opc.Element> = .None
+    let all = t.inside(t.root())
+    while all.next() is .Some(e) { if t.is(e, k.p14, "section") && t.child(e, k.p14, "sldIdLst") is .Some(list) { out = .Some(list) } }
+    out
+}
+
+/// The number of a new slide: one more than the highest, or the first free one. PowerPoint takes those from 256 to 2147483647.
+priv fn free_number(numbers: Vec<u64>) -> u32 {
+    let highest: u64 = 255
+    for n in numbers { highest = std.num.max(highest, n) }
+    if highest < 0x7fffffff { return highest.to_u32() + 1 }
+    let sorted = numbers.clone()
+    sorted.sort()
+    let out: u64 = 256
+    for n in sorted { if n == out { out += 1 } }
+    out.to_u32()
+}
+
+/// Puts a slide elsewhere. `to` is the place that it has afterwards, and 0 is the first. It joins the section of the slide before it. It is
+/// refused when that would leave nothing in a section that a zoom shows.
+///
+/// ```blood
+/// fn to_the_front(mut deck: pptx_blood.Deck, slide: pptx_blood.SlideId) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } { deck.move_slide(slide, 0)? }
+/// ```
+pub fn Deck.move_slide(mut d: Deck, slide: SlideId, to: u32) fails { FileRefusal, ChangeRefusal } {
+    let k = d.known
+    let from = position_to_change(d, slide)?
+    check_unsigned(d)?
+    let to = to.to_u64()
+    if to >= d.slides.len() { fail refuse_change(.WrongPlace, .Some(from.to_u32() + 1), "", "Slide ${from + 1} can't go to place $to. The last place of this deck is ${d.slides.len() - 1}, and the first is 0.") }
+    if to == from { return }
+    let b = new_budget(d.limits)
+    read_zooms(mut d, b)?
+    let w = work_on_main(d, b, from.to_u32() + 1)?
+    let entries = entries_in(w.t, k)
+    let members = members_in(w.t, k)
+    settle(d, b)?
+    // The slide that comes to stand next to it: the one before, or for the first place the one behind.
+    let next = if to == 0 { 0 } else if to > from { to } else { to - 1 }
+    move_beside(mut w, entries[from], entries[next], to > 0)
+    if member_of(members, d.slides[from].number) is .Some(me) && member_of(members, d.slides[next].number) is .Some(other) {
+        if w.t.parent(me) != w.t.parent(other) { check_leaves_section(d, w.t, from, 0xffffffff)? }
+        move_beside(mut w, me, other, to > 0)
+    }
+    let slides = d.slides.clone()
+    if (try slides.remove(from)) is .Ok(entry) { let _ = try slides.insert(to, entry) }
+    keep_main(mut d, b, w, slides)?
+}
+
+priv fn move_beside(mut w: Work, e: opc.Element, other: opc.Element, is_behind: bool) {
+    let x = new_draft()
+    x.paste(w.t, w.t.excerpt(e, "", w.t.parent(other), []))
+    w.cuts.remove(w.t, e)
+    if is_behind { w.cuts.put_behind(w.t, other, x) } else { w.cuts.put_before(w.t, other, x) }
+}

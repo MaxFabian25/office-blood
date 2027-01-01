@@ -1,0 +1,85 @@
+/// How a slide follows the one before.
+namespace pptx_blood
+
+priv const P159: str = "http://schemas.microsoft.com/office/powerpoint/2015/09/main"
+
+/// Gives a slide another transition, or takes it away. How long the slide stays and the sound that it starts with don't change.
+///
+/// Programs that don't know `Morph` show `Fade`.
+///
+/// ```blood
+/// fn fade_all(mut deck: pptx_blood.Deck) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     for slide in deck.slides() { deck.set_transition(slide, .Some(.Fade))? }
+/// }
+/// ```
+pub fn Deck.set_transition(mut d: Deck, slide: SlideId, transition: Option<Transition>) fails { FileRefusal, ChangeRefusal } {
+    let b = new_budget(d.limits)
+    let w = start_work(mut d, b, slide)?
+    put_transition(mut d, b, move w, transition)?
+}
+
+priv fn put_transition(mut d: Deck, b: Budget, move w: Work, transition: Option<Transition>) fails { FileRefusal, ChangeRefusal } {
+    let k = d.known
+    if transition == .Some(.Other) { fail refuse(d, b, w, .OnlyRead, "can't get the transition \"Other\". It stands for one that this version can't write.")? }
+    let now = read_transition(w.t, k)
+    settle(d, b)?
+    if transition == now { return }
+    let pen = w.t.pen(w.t.root())
+    let old = find_transition(w.t, k)
+    let sound: Option<opc.Element> = if old is .Some(e) { w.t.child(e, k.p, "sndAc") } else { .None }
+    // How long the change takes stands in the form for programs after PowerPoint 2007.
+    let lasts: Option<str> = if old is .Some(e) { w.t.attribute(e, k.p14, "dur") } else { .None }
+    let timing = if old is .Some(e) { w.t.attributes_again(e, ["spd", "advClick", "advTm"]) } else { "" }
+    let stays = old is .Some(e) && (sound.is_some() || plain(w.t, e, "advTm").is_some() || plain(w.t, e, "advClick").is_some())
+    let effect = match transition { .Some(.Fade) => "fade", .Some(.Push) => "push", .Some(.Wipe) => "wipe", .Some(.Cut) => "cut", .Some(.Morph) => "morph", _ => "" }
+    let x = new_draft()
+    if effect == "morph" || effect.len() > 0 && lasts.is_some() {
+        let (short, address) = if effect == "morph" { ("p159", P159) } else { ("p14", P14) }
+        x.put(b, "<mc:AlternateContent xmlns:mc=\"$MC\"><mc:Choice xmlns:$short=\"$address\" Requires=\"$short\">")
+        push_transition(b, mut x, w.t, pen, timing, lasts, effect, sound, [("mc", MC), (short, address)])
+        x.put(b, "</mc:Choice><mc:Fallback>")
+        push_transition(b, mut x, w.t, pen, timing, .None, if effect == "morph" { "fade" } else { effect }, sound, [("mc", MC)])
+        x.put(b, "</mc:Fallback></mc:AlternateContent>")
+    } else if effect.len() > 0 || stays { push_transition(b, mut x, w.t, pen, timing, .None, effect, sound, []) }
+    let children = w.t.children(w.t.root())
+    let (_, at) = w.t.place_inside(w.t.root())
+    let from = at
+    while children.next() is .Some(e) {
+        let (start, end) = w.t.place(e)
+        if old is .Some(old) && (e == old || is_inside(w.t, old, e)) { from = start; at = end; break }
+        // The standard puts it behind these two.
+        if w.t.is(e, k.p, "cSld") || w.t.is(e, k.p, "clrMapOvr") { from = end; at = end }
+    }
+    w.cuts.replace(w.t, from, at, x)
+    keep_transition(mut d, b, w, transition)?
+}
+
+/// Keeps the change to a slide once it is clear that whoever reads the slide finds the transition that it should have.
+priv fn keep_transition(mut d: Deck, b: Budget, move w: Work, transition: Option<Transition>) fails { FileRefusal } {
+    let part = w.slide.part
+    let (now, loose) = read_back(d, b, w)?
+    if transition.is_some() && read_transition(now, d.known) != transition { settle(d, b)?; fail not_found(d, part) }
+    let done = changed_part(d, b, part, now, loose)?
+    keep(mut d, done)?
+}
+
+/// One form of a transition. `effect` is its element, or nothing for one that only says when the next slide comes. `around` has the
+/// prefixes that the new tags around it declare.
+priv fn push_transition(b: Budget, mut x: Draft, t: PartXml, pen: Pen, timing: str, lasts: Option<str>, effect: str, sound: Option<opc.Element>, around: Vec<(str, str)>) {
+    let p = pen.p
+    let new = around.clone()
+    for name in pen.new { new.push(name.clone()) }
+    x.put(b, "<${p}transition${pen.names}")
+    x.put(b, timing)
+    if lasts is .Some(time) { new.push(("p14", P14)); x.put(b, " xmlns:p14=\"$P14\" p14:dur=\"${opc.escape_attribute(time)}\"") }
+    x.put(b, ">")
+    if effect == "morph" { x.put(b, "<p159:morph option=\"byObject\"/>") } else if effect.len() > 0 { x.put(b, "<$p$effect/>") }
+    if sound is .Some(sound) { x.paste(t, t.excerpt(sound, "", pen.at, new)) }
+    x.put(b, "</${p}transition>")
+}
+
+priv fn is_inside(t: PartXml, e: opc.Element, outer: opc.Element) -> bool {
+    let at = e
+    while t.parent(at) is .Some(up) { if up == outer { return true }; at = up }
+    false
+}

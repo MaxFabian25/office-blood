@@ -1,0 +1,260 @@
+/// Every way in which a file or a change is refused, and the sentence that says so.
+namespace xlsx_blood
+
+/// Why a file can't be read, for a program. `FileRefusal.message` has the sentence for a person. A later version can have more
+/// codes, so end a `match` over them with `_`.
+@derive(Copy, Eq, Show)
+pub enum FileCode {
+    /// It isn't an Excel workbook.
+    NotAWorkbook
+    /// It has a password.
+    Encrypted
+    /// It is from before 2007, or in Excel's binary format.
+    OldFormat
+    /// The archive contradicts itself.
+    DamagedZip
+    /// The XML of a part isn't well formed, or isn't what the workbook says it is.
+    DamagedXml
+    /// The XML has a DOCTYPE. Excel refuses it too.
+    Doctype
+    /// The XML is in an encoding other than UTF-8, UTF-16 and ISO-8859-1.
+    Encoding
+    /// The workbook points at a part that isn't in the file.
+    MissingPart
+    /// A cell holds something that it can't, such as a number that isn't one.
+    BadValue
+    /// A cell comes twice or isn't in its place.
+    CellOrder
+    /// It goes past one of the `Limits`.
+    TooLarge
+    /// It is built for more than 4 GB.
+    Zip64
+    /// The workbook has no sheet of this name, or it is no worksheet.
+    NoSheet
+    /// The workbook has no table of this name.
+    NoTable
+    /// A sheet or a style of one workbook is used on another.
+    OtherWorkbook
+}
+
+/// The code as other programs see it, such as `NOT_A_WORKBOOK`. It never changes its meaning.
+///
+/// ```blood
+/// assert xlsx_blood.FileCode.NotAWorkbook.name() == "NOT_A_WORKBOOK"
+/// ```
+pub fn FileCode.name(c: FileCode) -> str {
+    match c {
+        .NotAWorkbook => "NOT_A_WORKBOOK", .Encrypted => "ENCRYPTED", .OldFormat => "OLD_FORMAT", .DamagedZip => "DAMAGED_ZIP",
+        .DamagedXml => "DAMAGED_XML", .Doctype => "DOCTYPE", .Encoding => "ENCODING", .MissingPart => "MISSING_PART", .BadValue => "BAD_VALUE",
+        .CellOrder => "CELL_ORDER", .TooLarge => "TOO_LARGE", .Zip64 => "ZIP64", .NoSheet => "NO_SHEET", .NoTable => "NO_TABLE", .OtherWorkbook => "OTHER_WORKBOOK",
+    }
+}
+
+/// The file can't be read, or doesn't have what somebody asked for. It has these four fields for good, so a program can take it
+/// apart and pass it on.
+///
+/// ```blood
+/// fn explain(refusal: xlsx_blood.FileRefusal) -> str { "${refusal.code.name()}: ${refusal.message}" }
+/// ```
+@derive(Eq, Show)
+pub struct FileRefusal {
+    pub code: FileCode
+    /// The part that it is about, such as `xl/worksheets/sheet1.xml`, or `""` for the file as a whole.
+    pub part: str
+    /// The byte in the unpacked part or, without a part, in the file.
+    pub at: u64
+    /// The sentence for a person: what is wrong, where, and what to do about it where something can be done.
+    pub message: str
+}
+
+/// Why a change can't be made to a file that is fine, for a program. `ChangeRefusal.message` has the sentence for a person. A later
+/// version can have more codes, so end a `match` over them with `_`.
+@derive(Copy, Eq, Show)
+pub enum ChangeCode {
+    /// The workbook has a sheet of this name already.
+    SheetExists
+    /// Excel doesn't allow this name for a sheet, a table or a column of one.
+    BadName
+    /// The workbook has a table of this name already.
+    TableExists
+    /// The workbook has no table of this name.
+    NoTable
+    /// A text has more than 32,767 characters.
+    TextTooLong
+    /// A date is before the first day that the workbook can hold.
+    DateOutOfRange
+    /// A formula has more than 8,192 characters.
+    FormulaTooLong
+    /// Excel would have to repair a file with this formula.
+    BadFormula
+    /// Excel would have to repair a file with this style, such as a number format that it can't read.
+    BadStyle
+    /// The workbook would have more styles or number formats than Excel has room for.
+    TooManyStyles
+    /// Excel has no such width, or not as many columns.
+    BadLayout
+    /// Excel can't follow this link.
+    BadLink
+    /// A cell is written twice.
+    Twice
+    /// A cell of a new workbook comes after one that stands behind it.
+    OutOfOrder
+    /// Tables or merged areas share a cell.
+    Overlaps
+    /// The cell shows a result of a formula in another cell.
+    FilledByFormula
+    /// The cell is hidden inside a merged area.
+    InsideMerge
+    /// The cell belongs to a pivot table.
+    InPivotTable
+    /// The cell is a header of a table.
+    TableHeader
+    /// The cell is in the row of totals of a table.
+    TableTotals
+    /// A table doesn't have this column, or has two of that name.
+    NoColumn
+    /// Excel doesn't allow this name for a column of the table.
+    BadHeader
+    /// A new row has more values than its table or its sheet has columns.
+    TooManyValues
+    /// A table can't grow, or a sheet is full.
+    NoRoom
+    /// The cell or the workbook is protected.
+    Protected
+    /// The workbook has a digital signature.
+    Signed
+    /// Two sheets show the same cells, so a change of one would change the other too.
+    SharedSheet
+    /// A sheet of one workbook is used on another.
+    OtherWorkbook
+}
+
+/// The code as other programs see it, such as `INSIDE_MERGE`. It never changes its meaning.
+///
+/// ```blood
+/// assert xlsx_blood.ChangeCode.InsideMerge.name() == "INSIDE_MERGE"
+/// ```
+pub fn ChangeCode.name(c: ChangeCode) -> str {
+    match c {
+        .SheetExists => "SHEET_EXISTS", .BadName => "BAD_NAME", .TableExists => "TABLE_EXISTS", .NoTable => "NO_TABLE", .BadLayout => "BAD_LAYOUT", .BadLink => "BAD_LINK", .TextTooLong => "TEXT_TOO_LONG",
+        .DateOutOfRange => "DATE_OUT_OF_RANGE", .FormulaTooLong => "FORMULA_TOO_LONG", .BadFormula => "BAD_FORMULA", .BadStyle => "BAD_STYLE", .TooManyStyles => "TOO_MANY_STYLES",
+        .Twice => "TWICE", .OutOfOrder => "OUT_OF_ORDER", .Overlaps => "OVERLAPS", .FilledByFormula => "FILLED_BY_FORMULA", .InsideMerge => "INSIDE_MERGE",
+        .InPivotTable => "IN_PIVOT_TABLE", .TableHeader => "TABLE_HEADER", .TableTotals => "TABLE_TOTALS", .NoColumn => "NO_COLUMN", .BadHeader => "BAD_HEADER", .TooManyValues => "TOO_MANY_VALUES", .NoRoom => "NO_ROOM", .Protected => "PROTECTED", .Signed => "SIGNED",
+        .SharedSheet => "SHARED_SHEET", .OtherWorkbook => "OTHER_WORKBOOK",
+    }
+}
+
+/// The file is fine, but this can't be done to it. A function that can also fail with a `FileRefusal` needs an arm for each. Like
+/// that one, it has its fields for good.
+///
+/// ```blood
+/// fn save(move edit: xlsx_blood.Edit) -> str {
+///     try { "${edit.finish(xlsx_blood.EditOptions {})?.file.len()} bytes" } catch {
+///         xlsx_blood.FileRefusal { message, .. } => message,
+///         xlsx_blood.ChangeRefusal { message, .. } => message,
+///     }
+/// }
+/// ```
+@derive(Eq, Show)
+pub struct ChangeRefusal {
+    pub code: ChangeCode
+    /// The name of the sheet, or `""` when it is about the workbook.
+    pub sheet: str
+    pub place: Option<Place>
+    /// The sentence for a person: what can't be done, where, and what to do instead where something can be done.
+    pub message: str
+}
+
+// ---- How the rest of the package makes them
+
+priv fn refuse_file(code: FileCode, part: str, at: u64, move message: str) -> FileRefusal {
+    FileRefusal { code, part: part.clone(), at, message }
+}
+
+/// A refusal of the base, whose sentences name the part and the byte already.
+priv fn from_base(r: opc.Refused) -> FileRefusal {
+    let code: FileCode = match r.why {
+        .NotAPackage => .NotAWorkbook, .OldFormat => .OldFormat, .Encrypted => .Encrypted, .Zip64 => .Zip64, .TooLarge => .TooLarge,
+        .DamagedZip | .Unsupported => .DamagedZip, .DamagedXml | .BadType | .PartExists | .KeptByPackage => .DamagedXml,
+        .Doctype => .Doctype, .Encoding => .Encoding, .MissingPart | .BadTarget => .MissingPart,
+    }
+    FileRefusal { code, part: r.part.clone(), at: r.at, message: r.message() }
+}
+
+priv fn bad_part(part: str, at: u64, what: str) -> FileRefusal {
+    refuse_file(.DamagedXml, part, at, "${opc.short(part)} is damaged at byte $at: $what.")
+}
+
+/// What stands at a cell that can't be read. The name of the sheet comes last, because it can be long.
+priv fn bad_cell(code: FileCode, part: str, at: u64, sheet: str, place: Place, what: str) -> FileRefusal {
+    refuse_file(code, part, at, "Cell ${place.text()} of \"${opc.short(sheet)}\" $what.")
+}
+
+priv fn refuse_change(code: ChangeCode, sheet: str, place: Option<Place>, move message: str) -> ChangeRefusal {
+    ChangeRefusal { code, sheet: sheet.clone(), place, message }
+}
+
+/// `Data!B7`, or `'My sheet'!B7` for a name that needs quotes, as Excel writes it.
+priv fn place_in(sheet: str, place: Place) -> str { "${quoted_sheet(opc.short(sheet))}!${place.text()}" }
+
+priv fn quoted_sheet(name: str) -> str {
+    let s: [u8] = name
+    let plain = s.len > 0 && s[0] != '.' && !(s[0] >= '0' && s[0] <= '9')
+    for i in 0..s.len {
+        let b = s[i]
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '.' || b >= 128) { plain = false }
+    }
+    // `A1` and `R1C1` would be read as a cell, also before a `×`, `TRUE` as a value, and a space without a break and the like end a name.
+    if Place.parse(s).is_some() || is_row_column(s) || starts_like_row(s) || is_truth(s) { plain = false }
+    for c in name.chars() { if (c >= 0x80 && c < 0xaa) || c == 0xd7 || c == 0xf7 || (c >= 0x2000 && c < 0x2c00) || (c >= 0x3000 && c < 0x3004) || (c >= 0x80 && is_unread(c, UNFOLLOWED)) { plain = false } }
+    if plain { name.clone() } else { "'${name.replace("'", "''")}'" }
+}
+
+/// `R1C1`, `RC` and the like, which another way of writing references uses.
+priv fn is_row_column(s: [u8]) -> bool {
+    let i: u64 = 0
+    for letter in [114u8, 99] {
+        if i < s.len && s[i] | 32 == letter {
+            i += 1
+            while i < s.len && s[i] >= '0' && s[i] <= '9' { i += 1 }
+        }
+    }
+    i == s.len && i > 0
+}
+
+/// `R`, `C`, `RC` and `R1C1`, which Excel reads in no formula but as variables. It takes `R0` and `R1048577` for names.
+priv fn is_row_word(s: [u8]) -> bool { is_row_column(s) && (starts_like_row(s) || !(is_digit(s[s.len - 1]) || is_digit(s[std.num.min(s.len, 2) - 1]))) }
+
+/// Whether a name starts with `R1`, `C1` or `RC1`, which Excel takes for a row or a column and then can't read the rest. `R1.Sales`
+/// starts with a cell, and Excel reads that.
+priv fn starts_like_row(s: [u8]) -> bool {
+    if is_cell(s[0..std.bytes.find_byte(s, 0, s.len, '.')]) { return false }
+    let i: u64 = 0
+    for (letter, most) in [(114u8, ROWS), (99, COLUMNS)] {
+        if i == s.len || s[i] | 32 != letter { continue }
+        let from = i + 1
+        i = from
+        while i < s.len && is_digit(s[i]) { i += 1 }
+        let number = whole(s[from..i]) ?? 0
+        if i > from { return number > 0 && number <= most }
+    }
+    false
+}
+
+/// Whoever collects names for `some_names` can stop after so many, so a refusal doesn't take longer in a workbook with thousands.
+priv const FEW: u64 = 5
+
+/// What a workbook has instead of what somebody asked for.
+priv fn it_has(names: Vec<str>, count: u64) -> str { if count == 0 { "It has none." } else { "It has ${some_names(names, count)}." } }
+
+/// Names for a sentence: `"Orders", "Prices" and 3 more`. `count` says how many there are, and `names` has the first few of them.
+priv fn some_names(names: Vec<str>, count: u64) -> str {
+    let shown = std.num.min(names.len(), FEW)
+    let out = ""
+    for i in 0..shown {
+        if i > 0 { out.push(if i + 1 == count { " and " } else { ", " }) }
+        out.push("\"${opc.short(names[i])}\"")
+    }
+    if count > shown { out.push(" and ${opc.grouped(count - shown)} more") }
+    out
+}

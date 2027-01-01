@@ -1,0 +1,30 @@
+{
+  "name": "office-blood",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.5.0",
+  "scripts": {
+    "prepare": "effect-tsgo patch --typescript --oxlint",
+    "blood": "bun scripts/blood.ts",
+    "build": "bun scripts/build.ts",
+    "files": "bun scripts/files.ts",
+    "second-reader": "bun scripts/second-reader.ts",
+    "examples": "bun scripts/examples.ts",
+    "test": "bun run test:blood && bun run test:files",
+    "test:blood": "bun run blood test --timeout 600 && bun run blood test --guard -k damaged --timeout 600 && bun run examples",
+    "test:files": "bun run build && bun run files && bun run second-reader && bun --no-env-file test --parallel=3 --timeout 30000",
+    "test:full": "FULL=1 bun run test:files tests/deck-growth.test.ts tests/deck-products.test.ts tests/growth.test.ts",
+    "check": "bun scripts/caps.ts && bun run blood pkg fetch && bun run blood check && bun run blood lint --dead --entry checks.main.main --entry pptx_blood.Length.centimetres --entry pptx_blood.Length.to_centimetres --entry pptx_blood.FontSize.to_points && effect-tsgo oxlint --type-aware --type-check",
+    "format": "bun fmt",
+    "format:check": "bun fmt --check",
+    "verify": "bun run check && bun run format:check && bun run test"
+  },
+  "dependencies": {
+    "effect": "4.2.2"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "effect-config": "github:MaxFabian25/effect-config#b9afa0d88eaaace46d40e044809b7ddf9853dc6d",
+    "workerd": "1.20261217.1"
+  }
+}

@@ -1,0 +1,62 @@
+namespace xlsx_blood
+
+test "a place is written as Excel writes it" {
+    for x in [
+        ("Data", "Data!B7"), ("My sheet", "'My sheet'!B7"), ("It's", "'It''s'!B7"), ("2026", "'2026'!B7"), ("A1", "'A1'!B7"), ("S2", "'S2'!B7"), ("R1C1", "'R1C1'!B7"),
+        ("rc", "'rc'!B7"), ("R", "'R'!B7"), ("Q4_2026", "Q4_2026!B7"), ("Ø.1", "Ø.1!B7"), ("a-b", "'a-b'!B7"), ("Sheet1", "Sheet1!B7"), ("Rc1x", "'Rc1x'!B7"), ("Rcx", "Rcx!B7"),
+        // Excel lost these from a file and kept them with quotes.
+        ("R×2", "'R×2'!B7"), ("A1÷B", "'A1÷B'!B7"), ("C²", "'C²'!B7"), ("A1§", "'A1§'!B7"),
+        (".x", "'.x'!B7"), ("true", "'true'!B7"), ("a\u{a0}b", "'a\u{a0}b'!B7"),
+    ] { assert place_in(x.0, at("B7")) == x.1 }
+}
+
+test "a name that reads like a row or a column in Excel's other notation is told from the others" {
+    for x in ["R1C1x", "Rc1x", "c1x", "R1048576x", "C16384x"] { assert "$x ${starts_like_row(x)}" == "$x true" }
+    for x in ["R1.A", "R1", "R0x", "C0x", "R1048577x", "C16385x", "Rx", "x1y"] { assert "$x ${starts_like_row(x)}" == "$x false" }
+    for x in ["R", "c", "RC", "R1C", "R1C0", "R01C", "R1C1", "R1C16385"] { assert "$x ${is_row_word(x)}" == "$x true" }
+    for x in ["R0", "C0", "RC0", "R0C", "R00", "R1048577C1", "RCx", "x"] { assert "$x ${is_row_word(x)}" == "$x false" }
+}
+
+test "names in a sentence are few and short" {
+    let names: Vec<str> = ["a", "b"]
+    assert some_names(names, 2) == "\"a\" and \"b\""
+    assert some_names(["a"], 1) == "\"a\"" && it_has(["a"], 1) == "It has \"a\"." && it_has([], 0) == "It has none."
+    for name in ["c", "d", "e"] { names.push(name.clone()) }
+    assert some_names(names, 5) == "\"a\", \"b\", \"c\", \"d\" and \"e\""
+    // Whoever has a thousand can hand over the first five.
+    assert some_names(names, 1005) == "\"a\", \"b\", \"c\", \"d\", \"e\" and 1,000 more"
+    for _ in 0..1000 { names.push("f") }
+    assert some_names(names, 1005) == "\"a\", \"b\", \"c\", \"d\", \"e\" and 1,000 more"
+    assert some_names(["x".repeat(500)], 1).len() < 90
+}
+
+test "a refusal of the base keeps its sentence, its part and its place" {
+    // The first entry of the directory starts somewhere else than the archive says.
+    let broken = opc.Change.fresh().finish()?
+    let entry = std.bytes.find(broken, 0, broken.len(), b"PK\x01\x02")
+    broken[entry] = 'X'
+    let names_a_byte = try opc.Package.open(broken.clone(), opc.Limits {})
+    if names_a_byte is .Err(refused) { assert refused.at > 0 } else { assert false }
+    for x in [
+        (broken, "DAMAGED_ZIP"), (b"hello, this isn't an archive".to_vec(), "NOT_A_WORKBOOK"), (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 and so on, long enough".to_vec(), "OLD_FORMAT"),
+    ] {
+        let answer = try opc.Package.open(x.0.clone(), opc.Limits {})
+        if answer is .Err(refused) {
+            let mine = from_base(refused)
+            assert mine.code.name() == x.1 && mine.message == refused.message() && mine.part == refused.part && mine.at == refused.at
+        } else { assert false }
+    }
+}
+
+test "a refusal has the name of the sheet as the workbook gives it" {
+    // The first has 31 characters of three bytes each, and the last has more than the workbook keeps.
+    for name in ["日".repeat(31), "S".repeat(100), "S".repeat(1000)] {
+        let e = Edit.of(open_made(Made { sheets: [(name.clone(), "<row/>")] }))?
+        let sheet = e.book().sheets()[0]
+        e.clear(sheet, at("A1"))?
+        // One looks the name up for the refusal, and the other has it already.
+        for x in [try e.clear(sheet, at("A1")), try e.put(sheet, at("A2"), .Formula(NewFormula { text: "SUM(A1" }))] {
+            match x { .Err(ChangeRefusal { sheet: said, message, .. }) => { assert said == e.book().sheet_name(sheet)? && said.len() <= 256 && message.len() < 300 }, .Ok(_) => { assert false } }
+        }
+    }
+}

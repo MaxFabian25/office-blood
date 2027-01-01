@@ -1,0 +1,328 @@
+/// `Deck`: a presentation with its slides in their order.
+namespace pptx_blood
+
+/// A deck. `Deck.open` makes one of a file, and `Deck.blank` a new one.
+///
+/// ```blood
+/// /// The title of each slide.
+/// fn titles(move file: Vec<u8>) -> Vec<str> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     let deck = pptx_blood.Deck.open(move file, pptx_blood.Limits {})?
+///     let out: Vec<str> = []
+///     for slide in deck.slides() {
+///         for shape in deck.read(slide)?.shapes { if shape.kind == .Some(.Title) && shape.holds is .Text(text) { out.push(text.words()) } }
+///     }
+///     out
+/// }
+/// ```
+pub struct Deck {
+    priv change: opc.Change
+    priv limits: Limits
+    priv spaces: opc.Spaces
+    priv known: Known
+    /// The presentation itself, which lists the slides.
+    priv main: opc.PartName
+    /// Every part of the file, and then the new ones. The IDs that this deck gives are places in this list.
+    priv parts: Vec<Part>
+    /// The places in `parts` in the order of the names.
+    priv by_name: Vec<u32>
+    /// In the order of the presentation.
+    priv slides: Vec<Entry>
+    /// In the order in which PowerPoint shows them, and then those that only a slide knows. They are read once, because many slides can
+    /// share one.
+    priv layouts: Vec<KnownLayout>
+    /// The XML of the parts that were changed, `Limits.repeated` of it at most. `finish` packs it. The rest is packed already.
+    priv open: Map<u32, Vec<u8>>
+    priv open_bytes: u64
+    /// For each part, those that it leads to. `.None` until somebody asks, and again after its relations have changed.
+    priv ways: Vec<Option<Vec<u32>>>
+    /// Whether something was taken away or added without a use, so that `finish` has to look for parts that nothing leads to.
+    priv has_loose: bool
+    /// Which slide shows what in a zoom, once somebody asked. A copy of a slide shows the same, so it only names that slide: `shows_as` has
+    /// them by their parts.
+    priv zooms: Vec<(u32, Shown)>
+    priv shows_as: Map<u32, u32>
+    priv knows_zooms: bool
+    /// The pictures that came in, each with a checksum of its bytes.
+    priv media: Vec<(u64, u32)>
+    /// The width and the height of each picture that somebody placed, or 0 where nobody knows.
+    priv sizes: Map<u32, (f64, f64)>
+    /// The places of the shapes that went from a slide, so that the IDs of the others stay right.
+    priv gone: Map<u32, Set<u32>>
+    /// How new parts are packed.
+    priv packing: opc.Packing
+    /// The program that a new deck names as its maker. `finish` writes it with the number of slides.
+    priv program: Option<str>
+    /// The last new name of each kind.
+    priv last_names: std.BTreeMap<str, opc.PartName>
+    /// The relations that the call in hand has added so far, each with its part. They go again when it is refused.
+    priv fresh: Vec<(u32, str)>
+    /// Parts as a change would leave them, while `check_readable` tries whether they can still be read. Empty at any other time.
+    priv trial: Map<u32, Vec<u8>>
+    /// What opening the deck takes of the budget beside its presentation: the masters and the layouts.
+    priv opening: Spent
+    /// A checksum of the file and of all that was made since.
+    priv made: u64
+    priv is_strict: bool
+    priv is_signed: bool
+}
+
+/// `key` says which deck an ID comes from. It is a checksum of the file, and for a new part one of all that was made before.
+priv struct Part { name: opc.PartName, key: u64, role: Role }
+
+/// What a zoom shows: the slide with a number, or the section with an ID. A file can write an ID of any length, and `section_shown` makes 16
+/// bytes of it.
+@derive(Copy, Eq)
+priv enum Shown { Slide(u32), Section(u64, u64) }
+
+/// `Layout` has its place in `Deck.layouts`. `Used` and `Shared` are notes and charts, on one slide and on more.
+@derive(Copy, Eq) priv enum Role { Slide, Layout(u32), Used, Shared, Other }
+
+/// A layout, and how a slide names each of its places.
+priv struct KnownLayout { layout: Layout, marks: Vec<Mark> }
+
+/// A slide in the list of the presentation: its number and the ID of its relation there.
+priv struct Entry { part: u32, number: u32, relation: str }
+
+/// Reads a deck and takes it over: `.pptx`, `.potx` and `.ppsx`, also with macros. The slides are read when they are asked for.
+///
+/// ```blood
+/// fn slide_count(move file: Vec<u8>) -> u64 fails { pptx_blood.FileRefusal } {
+///     pptx_blood.Deck.open(move file, pptx_blood.Limits {})?.slides().len()
+/// }
+/// ```
+pub fn Deck.open(move file: Vec<u8>, limits: Limits) -> Deck fails { FileRefusal } {
+    let key = std.hash.xxh64(file, 0)
+    let package = checked(try opc.Package.open(move file, opc_limits(limits)))?
+    let main = checked(try package.main_part())?
+    let kind = package.content_type(main) ?? ""
+    if !kind.contains("presentationml.") && !kind.contains("ms-powerpoint.") {
+        fail refuse_file(.NotADeck, main.text(), 0, "This is not a PowerPoint deck. The type of its main part is \"${opc.short(kind)}\".")
+    }
+    for name in package.parts() { check_part_name(name)? }
+    let parts: Vec<Part> = [Part { name: name.clone(), key, role: .Other } for name in package.parts()]
+    let is_strict = checked(try package.is_strict())?
+    let is_signed = checked(try package.relations(opc.PartName.root()))?.first(SIGNATURE).is_some()
+    let d = new_deck(opc.Change.of(move package), main, parts, limits, key, is_strict, is_signed)
+    let b = new_budget(d.limits)
+    let t = xml_of(d, b, d.main)?
+    if !t.is(t.root(), d.known.p, "presentation") { fail refuse_file(.NotADeck, d.main.text(), 0, "This is not a PowerPoint deck. The first element of ${opc.short(d.main.text())} isn't <presentation>.") }
+    list_slides(mut d, b, t)?
+    list_layouts(mut d, b, t)?
+    settle(d, b)?
+    d
+}
+
+/// The package limits with the deck's own bounds on all XML and lists of relations, so `opc` refuses a change that would take the file past them.
+priv fn opc_limits(l: Limits) -> opc.Limits {
+    opc.Limits { xml_bytes: std.num.min(l.xml_bytes, l.package.xml_bytes), relation_bytes: std.num.min(l.relation_bytes, l.package.relation_bytes), ..l.package }
+}
+
+/// A slide list and a slide can name one part hundreds of thousands of times, and its name is read each time. The longest one in 1,418 public
+/// files has 81 bytes. Windows takes paths of 260 letters, and a name in Chinese needs up to nine bytes for each.
+priv const MAX_PART_NAME: u64 = 1024
+
+priv fn check_part_name(name: opc.PartName) fails { FileRefusal } {
+    if name.text().len() > MAX_PART_NAME { fail refuse_file(.TooLarge, name.text(), 0, "The name of a part has ${opc.grouped(name.text().len())} bytes, ${opc.short(name.text())}. This package takes up to ${opc.grouped(MAX_PART_NAME)}.") }
+}
+
+/// Whether a part is one that this package reads as XML, by its type. An SVG is XML too, but one that is in a deck stays as it is.
+/// PowerPoint reads a slide or a layout whose type goes on with `; charset=utf-8`. Nothing behind the `;` counts here, whatever it says,
+/// because the XML itself names its encoding.
+priv fn is_xml(part: opc.PartName, content_type: Option<str>) -> bool {
+    let whole = std.text.ascii_lower_str(content_type ?? "")
+    let kind = whole[0..std.bytes.find_byte(whole, 0, whole.len(), ';')].trim()
+    is_list(part) || kind.ends_with("xml") && !kind.starts_with("image/")
+}
+
+/// Whether a part is a list of relations.
+priv fn is_list(part: opc.PartName) -> bool { std.text.ascii_lower_str(part.extension()) == "rels" }
+
+/// A deck whose slides and layouts nobody has listed yet.
+priv fn new_deck(move change: opc.Change, main: opc.PartName, parts: Vec<Part>, limits: Limits, key: u64, is_strict: bool, is_signed: bool) -> Deck {
+    let spaces = opc.Spaces.new()
+    let known = known_spaces(mut spaces)
+    let by_name: Vec<u32> = [i.to_u32() for i in 0..parts.len()]
+    by_name.sort_by { (a: u32, b: u32) -> std.Ordering => parts[a.to_u64()].name.cmp(parts[b.to_u64()].name) }
+    let ways = Vec.filled<Option<Vec<u32>>>(parts.len(), .None)
+    Deck {
+        change, limits: limits.clone(), spaces, known, main: main.clone(), parts: parts.clone(), by_name, slides: [], layouts: [], open: Map.new<u32, Vec<u8>>(), open_bytes: 0, ways, has_loose: false, zooms: [], shows_as: Map.new<u32, u32>(), knows_zooms: false, media: [],
+        sizes: Map.new<u32, (f64, f64)>(), gone: Map.new<u32, Set<u32>>(), packing: .Deflated, program: .None, last_names: std.BTreeMap.new<str, opc.PartName>(), fresh: [], trial: Map.new<u32, Vec<u8>>(), opening: Spent { steps: 0, bytes: 0 }, made: key, is_strict, is_signed,
+    }
+}
+
+/// The slides in the order of the presentation. Two entries with one number are refused, because a section or a zoom could then mean either.
+/// Two for one part aren't: the slide can be read, and `position_to_change` refuses to change it.
+priv fn list_slides(mut d: Deck, b: Budget, t: PartXml) fails { FileRefusal } {
+    let main = d.main.text()
+    let relations = relations_of(d, d.main)?
+    let numbers: Vec<(u64, u64)> = []
+    let listed = slides_in(t, d.known)
+    settle(d, b)?
+    for x in listed {
+        let (at, _) = t.place(x.0)
+        let id = x.2.clone()
+        let .Some(r) = relations.by_id(id) else { fail bad_part(main, at, "slide ${d.slides.len() + 1} has no relation ${opc.short(id)}") }
+        let name = checked(try relations.part(r))?
+        let part = find_part(d, name) ?? fail bad_part(main, at, "slide ${d.slides.len() + 1} isn't a part")
+        if is_list(name) { fail bad_part(main, at, "slide ${d.slides.len() + 1} is a list of relations") }
+        let n = x.1
+        if n > 0xffffffff { fail bad_part(main, at, "slide ${d.slides.len() + 1} has a number that is too large") }
+        d.parts[part.to_u64()].role = .Slide
+        numbers.push((n, at))
+        d.slides.push(Entry { part, number: n.to_u32(), relation: id })
+    }
+    numbers.sort()
+    for i in 1..numbers.len() { if numbers[i - 1].0 == numbers[i].0 { fail refuse_file(.SlideTwice, main, numbers[i].1, "Two slides of this deck have the number ${numbers[i].0}.") } }
+}
+
+/// The layouts of all masters, in their order. A slide can lead to one that no master names, and that comes behind them. Nothing keeps
+/// a file from giving the same notes or chart to every slide, or from listing one slide many times, so this also adds up what is read again
+/// when each slide is read once.
+priv fn list_layouts(mut d: Deck, b: Budget, t: PartXml) fails { FileRefusal } {
+    let k = d.known
+    let relations = relations_of(d, d.main)?
+    let masters = masters_in(t, k)
+    let start = b.left()
+    // Nothing keeps a file from naming one master a million times.
+    let is_read = Vec.filled<bool>(d.parts.len(), false)
+    for id in masters {
+        if relations.by_id(id) is .Some(r) && r.target is .Part(name) && find_part(d, name) is .Some(part) && !is_read[part.to_u64()] {
+            is_read[part.to_u64()] = true
+            list_layouts_of(mut d, b, name)?
+        }
+    }
+    let again: u64 = 0
+    // What reading a slide unpacks, for those that came already.
+    let unpacked = Vec.filled<u64>(d.parts.len(), 0)
+    for i in 0..d.slides.len() {
+        let own = d.slides[i].part.to_u64()
+        let slide = d.parts[own].name.clone()
+        if unpacked[own] > 0 { again += unpacked[own] } else { unpacked[own] = list_what_it_shows(mut d, b, slide, mut again)? }
+        if again > d.limits.repeated { fail refuse_file(.TooLarge, slide.text(), 0, "The slides of this deck stand in its list or share notes and charts so often that reading each slide would unpack more than ${opc.grouped(d.limits.repeated)} bytes again. `Limits.repeated` allows more.") }
+    }
+    let end = b.left()
+    d.opening = Spent { steps: start.steps - end.steps, bytes: start.bytes - end.bytes }
+}
+
+/// The relations of the masters that the presentation lists.
+priv fn masters_in(t: PartXml, k: Known) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = t.child(t.root(), k.p, "sldMasterIdLst") else { return out }
+    let entries = t.children(list)
+    while entries.next() is .Some(e) { if t.attribute(e, k.r, "id") is .Some(id) { out.push(id) } }
+    out
+}
+
+/// Lists the layout, the notes and the charts of a slide. Gives how many bytes reading the slide unpacks, and adds to `again` those of notes
+/// and charts that another slide shows too.
+priv fn list_what_it_shows(mut d: Deck, b: Budget, slide: opc.PartName, mut again: u64) -> u64 fails { FileRefusal } {
+    let all = size_of_part(d, slide)? + 1
+    let seen: Set<u32> = Set.new<u32>()
+    for r in relations_of(d, slide)?.all() {
+        if !(r.is("slideLayout") || r.is("notesSlide") || r.is("chart")) { continue }
+        let .Part(name) = r.target else { continue }
+        let .Some(part) = find_part(d, name) else { continue }
+        if !seen.insert(part) { continue }
+        if r.is("slideLayout") { add_layout(mut d, b, part)?; continue }
+        let size = size_of_part(d, name)?
+        all += size
+        if !(d.parts[part.to_u64()].role is .Other) { again += size }
+        d.parts[part.to_u64()].role = match d.parts[part.to_u64()].role { .Other => .Used, .Used => .Shared, same => same }
+    }
+    all
+}
+
+priv fn list_layouts_of(mut d: Deck, b: Budget, master: opc.PartName) fails { FileRefusal } {
+    let k = d.known
+    let t = xml_of(d, b, master)?
+    let relations = relations_of(d, master)?
+    let .Some(list) = t.child(t.root(), k.p, "sldLayoutIdLst") else { return }
+    let entries = t.children(list)
+    while entries.next() is .Some(e) {
+        if relations.by_id(t.attribute(e, k.r, "id") ?? "") is .Some(r) && r.target is .Part(name) && find_part(d, name) is .Some(part) { add_layout(mut d, b, part)? }
+    }
+}
+
+priv fn add_layout(mut d: Deck, b: Budget, part: u32) fails { FileRefusal } {
+    if !(d.parts[part.to_u64()].role is .Other) { return }
+    let new = read_layout(d, b, LayoutId { key: d.parts[part.to_u64()].key, part })?
+    // A place takes about 128 bytes, and its name comes on top.
+    let size = new.layout.name.len()
+    for place in new.layout.places { size += 128 + place.name.len() }
+    let _ = b.write(size)
+    d.parts[part.to_u64()].role = .Layout(d.layouts.len().to_u32())
+    d.layouts.push(new)
+}
+
+// ---- Parts
+
+priv fn find_part(d: Deck, name: opc.PartName) -> Option<u32> {
+    let at = place_of_name(d, name)
+    if at < d.by_name.len() && d.parts[d.by_name[at].to_u64()].name == name { .Some(d.by_name[at]) } else { .None }
+}
+
+/// Where a name is in `by_name`, or where it would be.
+priv fn place_of_name(d: Deck, name: opc.PartName) -> u64 {
+    let low: u64 = 0
+    let high = d.by_name.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if d.parts[d.by_name[middle].to_u64()].name.cmp(name) is .Less { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Keeps the new XML of a part, for the next change or for `finish`. Room in `d.change` is reserved first, so `finish` never refuses it.
+priv fn hold(mut d: Deck, part: u32, move xml: Vec<u8>) fails { FileRefusal } {
+    let name = name_of(d, part)
+    let kept = open_len(d, part)
+    if d.open_bytes - kept + xml.len() > d.limits.repeated {
+        checked(try d.change.replace(name, xml))?
+        if d.open.remove(part) is .Some(old) { d.open_bytes -= old.len() }
+        return
+    }
+    let packed = if d.packing is .Stored && !d.change.before().contains(name) { xml.len() } else { opc.most_packed(xml.len()) }
+    let has_room: Result<(), opc.Refused> = try d.change.reserve([(name.clone(), xml.len(), packed)])
+    // It can still fit when it is packed at once, because nobody knows before how short it gets.
+    if has_room.is_err() { checked(try d.change.replace(name, xml))?; if d.open.remove(part) is .Some(old) { d.open_bytes -= old.len() }; return }
+    if d.open.remove(part) is .Some(old) { d.open_bytes -= old.len() }
+    d.open_bytes += xml.len()
+    d.open.insert(part, xml)
+}
+
+priv fn relations_of(d: Deck, part: opc.PartName) -> opc.Relations fails { FileRefusal } { checked(try d.change.relations(part))? }
+
+priv fn size_of_part(d: Deck, part: opc.PartName) -> u64 fails { FileRefusal } { checked(try d.change.before().size(part))? }
+
+priv fn name_of(d: Deck, part: u32) -> opc.PartName { d.parts[part.to_u64()].name.clone() }
+
+// ---- IDs
+
+/// The slide that a part is, unless it is none.
+priv fn slide_at(d: Deck, name: opc.PartName) -> Option<SlideId> {
+    let part = find_part(d, name)?
+    if d.parts[part.to_u64()].role is .Slide { .Some(SlideId { key: d.parts[part.to_u64()].key, part }) } else { .None }
+}
+
+/// Where a slide is in the presentation, or a refusal when it isn't one of this deck.
+priv fn position_of(d: Deck, slide: SlideId) -> u64 fails { ChangeRefusal } {
+    if slide.part.to_u64() >= d.parts.len() || d.parts[slide.part.to_u64()].key != slide.key { fail refuse_change(.OtherDeck, .None, "", "This slide belongs to another deck.") }
+    for i in 0..d.slides.len() { if d.slides[i].part == slide.part { return i } }
+    fail refuse_change(.Gone, .None, "", "This slide was deleted.")
+}
+
+/// The same for a change. One to a slide that the presentation lists twice would reach both places, or nobody could say which is meant.
+priv fn position_to_change(d: Deck, slide: SlideId) -> u64 fails { ChangeRefusal } {
+    let at = position_of(d, slide)?
+    for i in at + 1..d.slides.len() {
+        if d.slides[i].part == slide.part { fail refuse_change(.UsedElsewhere, .Some(at.to_u32() + 1), "", "Slide ${at + 1} is slide ${i + 1} of this deck too, so nobody can change only one of them.") }
+    }
+    at
+}
+
+/// The slides in their order. One that the presentation lists twice is here twice, with the same ID.
+///
+/// ```blood
+/// fn last(deck: pptx_blood.Deck) -> Option<pptx_blood.SlideId> { deck.slides().get_cloned(deck.slides().len() - 1) }
+/// ```
+pub fn Deck.slides(d: Deck) -> Vec<SlideId> { [SlideId { key: d.parts[s.part.to_u64()].key, part: s.part } for s in d.slides] }

@@ -1,0 +1,796 @@
+/// A workbook: its sheets, names, tables, formats and the system of its dates.
+namespace xlsx_blood
+
+/// A workbook that was opened. Its shared texts are in memory, and its sheets are read only when they are asked for. Excel allows no name with more
+/// than 255 characters. Of a longer one in the file, the workbook has the first 256.
+///
+/// ```blood
+/// /// The sum of all numbers in a file.
+/// fn total(move file: Vec<u8>) -> f64 fails { xlsx_blood.FileRefusal } {
+///     let book = xlsx_blood.Book.open(file, xlsx_blood.Limits {})?
+///     let sum: f64 = 0.0
+///     for sheet in book.sheets() {
+///         let cells = book.cells(sheet)?
+///         while cells.next()? is .Some(cell) { if cell.value is .Some(.Number(n)) { sum += n.value() } }
+///     }
+///     sum
+/// }
+/// ```
+pub struct Book {
+    priv package: opc.Package
+    priv limits: Limits
+    /// What everything but the cells has left of the limits.
+    priv left: Budget
+    /// Made from the whole file. It tells this workbook from another one, and nobody can choose names for a file that make a map slow.
+    priv digest: [u8; 32]
+    priv main: opc.PartName
+    priv sheets: Vec<Sheet>
+    priv sheet_names: Names
+    priv leads: Vec<Lead>
+    /// How many bytes all sheets take, unpacked.
+    priv unpacked: u64
+    priv names: Vec<Name>
+    /// The formula of each name as the file has it, or empty when `Name.formula` is the same.
+    priv raw_names: Vec<str>
+    priv system: DateSystem
+    priv styles: Formats
+    priv texts: SharedTexts
+    priv metadata: Metadata
+    /// The names of the workbooks that this one points at. A formula calls the first one `[1]`.
+    priv links: Vec<str>
+    priv tables: Tables
+    /// Why the tables can't be read, which the rest of the workbook doesn't need.
+    priv table_refusal: Option<FileRefusal>
+}
+
+/// The number of a worksheet in one workbook. Only the workbook gives one, so no sheet is asked for that isn't there, and another
+/// workbook refuses it with `FileCode.OtherWorkbook`.
+@derive(Copy, Eq, Hash, Show)
+pub struct SheetId { priv id: u32, priv book: u32 }
+
+/// Whether a person sees a sheet in Excel. One that is very hidden can be shown only by a macro. The list is closed, because a file
+/// knows only these.
+@derive(Copy, Eq, Show)
+pub enum Visible { Shown, Hidden, VeryHidden }
+
+/// What the numbers `vm` and `cm` of a cell mean, counted from 1: a new error, and a formula that spills.
+priv struct Metadata { errors: Vec<Option<NewErrorCode>>, spills: Vec<bool> }
+
+@derive(Copy, Eq) priv enum SheetKind { Worksheet, Chart, Dialog, Macro }
+
+/// `lead` says where it leads, as a place in `Book.leads`, and is `NEW` for a sheet that isn't in the file yet.
+priv struct Sheet { name: str, kind: SheetKind, visible: Visible, lead: u32 }
+
+priv const NEW: u32 = 0xffffffff
+
+/// The part of a sheet, or why there is none. Excel opens a workbook in which a sheet leads nowhere, so only reading it is refused.
+/// Several sheets can lead to one part, and Excel shows all of them.
+priv struct Lead { part: Result<opc.PartName, FileRefusal>, sheets: u64 }
+
+/// A name that stands for cells or for a formula.
+@derive(Eq, Show)
+pub struct Name {
+    /// Such as `TaxRate`. Excel's own names start with `_xlnm.`, such as `_xlnm.Print_Area`.
+    pub name: str
+    /// The sheet that it counts on, or `.None` for the whole workbook.
+    pub sheet: Option<SheetId>
+    /// The formula that it stands for, such as `Data!$$C$$2:$$C$$201`, without the equals sign.
+    pub formula: str
+    pub hidden: bool
+    /// What its formula does that can end Excel, as the constants with `reaches_in_file` say. The text above doesn't tell all of it.
+    priv reaches: u32 = 0
+}
+
+/// A table, as Excel's own "Format as table" makes one.
+@derive(Eq, Show)
+pub struct Table {
+    pub name: str
+    pub sheet: SheetId
+    /// All of it, with its headers and its row of totals.
+    pub area: Area
+    pub has_header: bool
+    pub has_totals: bool
+    pub columns: Vec<str>
+}
+
+/// The tables of a workbook, the part of each and the ID with which its sheet names it.
+priv struct Tables { list: Vec<Table>, names: Names, parts: Vec<(opc.PartName, str)> }
+
+/// The rows between the headers and the totals. `.None` for a table without any.
+///
+/// ```blood
+/// fn row_count(table: xlsx_blood.Table) -> u64 { if table.data() is .Some(area) { area.count() / table.columns.len() } else { 0 } }
+/// ```
+pub fn Table.data(t: Table) -> Option<Area> {
+    let first = t.area.first.row + (if t.has_header { 1 } else { 0 })
+    let last = t.area.last.row.to_i64() - (if t.has_totals { 1 } else { 0 })
+    if last < first.to_i64() { return .None }
+    .Some(Area { first: Place { row: first, ..t.area.first }, last: Place { row: last.to_u32(), ..t.area.last } })
+}
+
+// ---- Finding things by their names
+
+/// Finds the entries of a list by their names, for which letters can be small or large. An entry with a name that was cut is there under what the
+/// workbook keeps of it, and also under its whole name.
+priv struct Names { places: std.SecureMap<str, u32> }
+
+/// The place of a name that two entries have.
+priv const TWICE: u32 = 0xffffffff
+
+priv fn new_names(digest: [u8; 32]) -> Names { Names { places: std.SecureMap.with_key<str, u32>(map_key(digest)) } }
+
+/// The key of a map whose own keys come from the file. Blood's ordinary map would be slow with keys that were chosen for it.
+priv fn map_key(digest: [u8; 32]) -> std.crypto.SipKey {
+    let key: [u8; 16] = [0; 16]
+    for i in 0..16 { key[i] = digest[i + 16] }
+    std.crypto.SipKey.from_bytes(key)
+}
+
+/// The name that the file gives to a sheet, a table, a column of one or a range, as the workbook keeps it, and all of it. Each of these comes into
+/// the workbook here and nowhere else. Of one that is longer than Excel allows, the workbook keeps no more than shows that. So however long the
+/// file makes it, nobody compares or copies it for each cell, each new row or each call. A change copies the bytes of the file, which still have
+/// all of it.
+priv fn name_in_file(written: str) -> (str, str) { let whole = unescaped(written); (cut_name(whole), whole) }
+
+/// A name up to the first character that is one too many for Excel.
+priv fn cut_name(name: str) -> str {
+    if name.len() <= MAX_NAME { return name.clone() }
+    let (i, count): (u64, u64) = (0, 0)
+    while i < name.len() && count <= MAX_NAME {
+        let b = name.byte(i)
+        count += if b >= 0xf0 { 2 } else { 1 }
+        i += if b >= 0xf0 { 4 } else if b >= 0xe0 { 3 } else if b >= 0xc0 { 2 } else { 1 }
+    }
+    as_text(name[0..std.num.min(i, name.len())])
+}
+
+/// What tells a name that is too long from others that start in the same way, for a program that asks for a sheet or a table by its whole name.
+/// `compared` is all of it, in the form in which names are compared.
+priv fn mark_of_rest(compared: str) -> str {
+    let hash = std.hash.blake3(compared)
+    "\n${std.bytes.load_u64_le(hash, 0)} ${std.bytes.load_u64_le(hash, 8)}"
+}
+
+/// Whether Excel allows a name of this length. A character has three bytes at most for each one that Excel counts.
+priv fn is_short_enough(name: str, most: u64) -> bool { name.len() <= most * 3 && length_in_excel(name) <= most }
+
+priv fn add_name(mut n: Names, name: str, at: u64) {
+    let key = folded_text(name)
+    let place = if n.places.contains_str(key) { TWICE } else { at.to_u32() }
+    n.places.insert(key, place)
+}
+
+priv fn find_name(n: Names, name: str) -> Option<u32> { n.places.get_cloned_str(folded_text(name)) }
+
+/// The same for names of the workbook and its tables. A formula finds `Straße` as `STRASSE`, but not a sheet of that name.
+priv fn add_alike(mut n: Names, name: str, at: u64) {
+    let key = alike(name)
+    let place = if n.places.contains_str(key) { TWICE } else { at.to_u32() }
+    n.places.insert(key, place)
+}
+
+priv fn find_alike(n: Names, name: str) -> Option<u32> { n.places.get_cloned_str(alike(name)) }
+
+// ---- Opening a workbook
+
+/// Opens a workbook and takes the file over. It takes `.xlsx` and `.xlsm` files and their templates, and reads everything
+/// but the sheets.
+///
+/// ```blood
+/// fn sheet_count(move file: Vec<u8>) -> u64 fails { xlsx_blood.FileRefusal } {
+///     xlsx_blood.Book.open(file, xlsx_blood.Limits {})?.sheets().len()
+/// }
+/// ```
+pub fn Book.open(move file: Vec<u8>, limits: Limits) -> Book fails { FileRefusal } {
+    try { open_book(move file, limits)? } catch { FileRefusal { code, part, at, message } => fail FileRefusal { code, part, at, message }, refused => fail from_base(refused) }
+}
+
+priv fn open_book(move file: Vec<u8>, limits: Limits) -> Book fails { opc.Refused, FileRefusal } {
+    // A file over the limit is refused before anything goes through it.
+    let digest: [u8; 32] = if file.len() > limits.package.file_bytes { [0; 32] } else { std.hash.blake3(file) }
+    let package = opc.Package.open(file, limits.package)?
+    let main = package.main_part()?
+    check_type(package.content_type(main) ?? "")?
+    let known = known_spaces()
+    let relations = package.relations(main)?
+    let book = Book {
+        package, limits: limits.clone(), left: budget_of(limits.memory, limits.work), digest, main, sheets: [], sheet_names: new_names(digest), leads: [], unpacked: 0, names: [], raw_names: [], system: .From1900,
+        styles: no_formats(), texts: SharedTexts { ends: [], all: "" }, metadata: Metadata { errors: [], spills: [] }, links: [], tables: no_tables(digest), table_refusal: .None,
+    }
+    read_workbook(mut book, known, relations)?
+    if only_part(relations, "styles")? is .Some(part) { book.styles = read_formats(mut book, part, known)? }
+    if only_part(relations, "sheetMetadata")? is .Some(part) { book.metadata = read_metadata(mut book, part, relations, known)? }
+    match try read_tables(mut book, known) { .Ok(tables) => book.tables = tables, .Err(refusal) => book.table_refusal = .Some(refusal) }
+    if only_part(relations, "sharedStrings")? is .Some(part) { book.texts = read_shared(mut book, part, known)? }
+    book
+}
+
+priv const SPREADSHEET: str = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+
+/// The type of the main part says what kind of file this is.
+priv fn check_type(kind: str) fails { FileRefusal } {
+    for known in ["${SPREADSHEET}sheet.main+xml", "${SPREADSHEET}template.main+xml", "application/vnd.ms-excel.sheet.macroEnabled.main+xml", "application/vnd.ms-excel.template.macroEnabled.main+xml"] {
+        if std.text.eq_ignore_ascii_case(kind, known) { return }
+    }
+    let folded = std.text.ascii_lower_str(kind)
+    if folded.contains("sheet.binary") {
+        fail refuse_file(.OldFormat, "", 0, "This is a workbook in Excel's binary format (.xlsb). Open it in Excel and save it as .xlsx.")
+    }
+    let what = if folded.contains("addin") && folded.contains("excel") { "It is an Excel add-in" }
+        else if folded.contains("wordprocessingml") || folded.contains("ms-word") { "It is a Word document" }
+        else if folded.contains("presentationml") || folded.contains("powerpoint") { "It is a PowerPoint presentation" }
+        else if kind.len() == 0 { "The file doesn't say what it is" } else { "Its main part is of the type ${opc.short(kind)}" }
+    fail refuse_file(.NotAWorkbook, "", 0, "This is not an Excel workbook. $what.")
+}
+
+/// The part that the workbook has for its styles, its texts or the like. Excel goes by one of two and repairs the file, so a
+/// workbook with two is refused.
+priv fn only_part(relations: opc.Relations, kind: str) -> Option<opc.PartName> fails { opc.Refused, FileRefusal } {
+    let found: Option<opc.PartName> = .None
+    for r in relations.all() {
+        if !r.is(kind) { continue }
+        if r.target is .Missing(_) && found.is_some() { continue }
+        let part = relations.part(r)?
+        if found is .Some(first) && first != part {
+            fail refuse_file(.DamagedXml, part.text(), 0, "The workbook has both ${opc.short(first.text())} and ${opc.short(part.text())} for one thing, its $kind. Excel would repair this file.")
+        }
+        found = .Some(part)
+    }
+    found
+}
+
+/// Whether an attribute says yes. The standard allows two ways to say it.
+priv fn says_yes(value: Option<str>) -> bool { value is .Some(word) && (word == "1" || word == "true") }
+
+/// What the elements of a list lead to, by the ID of their relation and by the part behind it. Many elements can have one ID, and
+/// many IDs can lead to one part, which is read only once.
+priv struct Seen { ids: std.SecureMap<str, u32>, parts: std.SecureMap<str, u32> }
+
+priv fn new_seen(digest: [u8; 32]) -> Seen { Seen { ids: std.SecureMap.with_key<str, u32>(map_key(digest)), parts: std.SecureMap.with_key<str, u32>(map_key(digest)) } }
+
+/// The lists that a part can have only once. A file can make up as many others as it likes, and nothing here keeps their names.
+priv const ONCE: [str; 11] = [
+    "sheets", "externalReferences", "definedNames", "numFmts", "cellXfs", "tableColumns", "metadataTypes", "valueMetadata", "cellMetadata",
+    "futureMetadata name=\"XLRICHVALUE\"", "futureMetadata name=\"XLDAPR\"",
+]
+
+/// Refuses the second of two such lists. Excel refuses the file, and one of them would be forgotten here. `seen` has a place for each.
+priv fn once(mut seen: Vec<bool>, name: str, part: opc.PartName, at: u64) fails { FileRefusal } {
+    while seen.len() < ONCE.len() { seen.push(false) }
+    for i in 0..ONCE.len() {
+        if ONCE[i] != name { continue }
+        if seen[i] { fail bad_part(part.text(), at, "it has two lists called <$name>") }
+        seen[i] = true
+    }
+}
+
+priv fn read_workbook(mut book: Book, known: Known, relations: opc.Relations) fails { opc.Refused, FileRefusal } {
+    let c = open_list(book.package, book.limits, book.main, known, "workbook")?
+    let (sheets, links, lists): (Seen, Seen, Vec<bool>) = (new_seen(book.digest), new_seen(book.digest), [])
+    loop {
+        match c.next()? {
+            .Open { space, from, .. } => {
+                let word = if space == known.main { as_text(c.name()) } else { "" }
+                match word {
+                    "workbookPr" => { if says_yes(c.attribute("date1904")) { book.system = .From1904 }; c.skip()? },
+                    "sheets" => { once(mut lists, word, book.main, from)?; while next_child(mut c, known, known.main, "sheet")? { read_sheet_entry(mut book, c, known, relations, mut sheets)?; c.skip()? } },
+                    "externalReferences" => { once(mut lists, word, book.main, from)?; while next_child(mut c, known, known.main, "externalReference")? { read_link(mut book, relations, c.attribute_in(known.relations, "id") ?? "", known, mut links)?; c.skip()? } },
+                    "definedNames" => { once(mut lists, word, book.main, from)?; read_names(mut book, mut c, known)? },
+                    _ => c.skip()?,
+                }
+            },
+            .Text { .. } | .Close { .. } => {},
+            .End => break,
+        }
+    }
+    for n in book.names { if n.sheet is .Some(sheet) && sheet.id.to_u64() >= book.sheets.len() { fail refuse_file(.BadValue, book.main.text(), 0, "The name \"${opc.short(n.name)}\" is only for sheet ${sheet.id.to_u64() + 1} of the workbook, which has ${opc.grouped(book.sheets.len())}. Excel would repair this file.") } }
+    // Reading a sheet costs something however short it is, and many sheets can lead to one part.
+    for s in book.sheets { if s.kind == .Worksheet && book.leads[s.lead.to_u64()].part is .Ok(part) { book.unpacked += least_size(book.package.size(part)?) } }
+    if book.unpacked > book.limits.package.all_bytes { fail refuse_file(.TooLarge, "", 0, "The sheets of this workbook take ${opc.grouped(book.unpacked)} bytes to read. The limit for all parts is ${opc.grouped(book.limits.package.all_bytes)}.") }
+}
+
+priv fn least_size(size: u64) -> u64 { std.num.max(size, 16384) }
+
+/// Goes to the next element with this name directly inside the one that was opened last, or behind the end of that one. The
+/// caller goes behind the end of each element that it finds. Where a program offers its own form of an element beside the
+/// standard's, as Hancom Office does, this takes the standard's.
+priv fn next_child(mut c: opc.Cursor, known: Known, wanted: opc.Space, name: str) -> bool fails { opc.Refused } {
+    loop {
+        match c.next()? {
+            .Open { space, .. } => {
+                if space == wanted && c.name_is(name) { return true }
+                if space == known.choices && (c.name_is("AlternateContent") || c.name_is("Fallback")) { continue }
+                c.skip()?
+            },
+            .Close { space, .. } => if space != known.choices { return false },
+            .End => return false,
+            .Text { .. } => {},
+        }
+    }
+}
+
+priv fn read_sheet_entry(mut b: Book, c: opc.Cursor, known: Known, relations: opc.Relations, mut seen: Seen) fails { FileRefusal } {
+    let (name, whole) = name_in_file(c.attribute("name") ?? "")
+    let id = c.attribute_in(known.relations, "id") ?? ""
+    keep(mut b.left, 2 * ENTRY + 2 * name.len(), "its sheets")?
+    let visible: Visible = match c.attribute("state") ?? "" { "hidden" => .Hidden, "veryHidden" => .VeryHidden, _ => .Shown }
+    let kind = SheetKind.Worksheet
+    if relations.by_id(id) is .Some(r) { kind = if r.is("chartsheet") { .Chart } else if r.is("dialogsheet") { .Dialog } else if r.is("worksheet") { .Worksheet } else { .Macro } }
+    let lead = seen.ids.get_cloned_str(id) ?? {
+        keep(mut b.left, 6 * ENTRY + 2 * id.len(), "its sheets")?
+        let part: Result<opc.PartName, FileRefusal> = if relations.by_id(id) is .Some(r) { match try relations.part(r) { .Ok(part) => .Ok(part), .Err(refused) => .Err(from_base(refused)) } }
+            else { .Err(refuse_file(.MissingPart, "", 0, "The sheet \"${opc.short(name)}\" points at no part of the file.")) }
+        let same: Option<u32> = if part is .Ok(part) { seen.parts.get_cloned_str(part.text()) } else { .None }
+        let at = same ?? b.leads.len().to_u32()
+        if same.is_none() {
+            if part is .Ok(part) { seen.parts.insert(part.text(), at) }
+            b.leads.push(Lead { part, sheets: 0 })
+        }
+        seen.ids.insert(id.clone(), at)
+        at
+    }
+    b.leads[lead.to_u64()].sheets += 1
+    add_name(mut b.sheet_names, name, b.sheets.len())
+    if name.len() < whole.len() { keep(mut b.left, 2 * ENTRY + name.len(), "its sheets")?; add_name(mut b.sheet_names, whole, b.sheets.len()) }
+    b.sheets.push(Sheet { name, kind, visible, lead })
+}
+
+priv fn read_link(mut b: Book, relations: opc.Relations, id: str, known: Known, mut seen: Seen) fails { FileRefusal } {
+    let link = relations.by_id(id)
+    let at = seen.ids.get_cloned_str(id)
+    if at.is_none() && link is .Some(r) {
+        let part: Option<opc.PartName> = try relations.part(r)
+        if part is .Some(part) {
+            at = seen.parts.get_cloned_str(part.text())
+            if at.is_none() { keep(mut b.left, ENTRY, "the names of other workbooks")?; seen.parts.insert(part.text(), b.links.len().to_u32()) }
+        }
+    }
+    let name = if at is .Some(at) { b.links[at.to_u64()].clone() } else if link is .Some(r) { link_name(b.package, relations, r, known) } else { "" }
+    keep(mut b.left, 2 * ENTRY + name.len() + 2 * id.len(), "the names of other workbooks")?
+    if !seen.ids.contains_str(id) { seen.ids.insert(id.clone(), at ?? b.links.len().to_u32()) }
+    b.links.push(name)
+}
+
+/// The file name of another workbook, or nothing when its part doesn't say it.
+priv fn link_name(package: opc.Package, relations: opc.Relations, link: opc.Relation, known: Known) -> str {
+    let .Some(part): Option<opc.PartName> = try relations.part(link) else { return "" }
+    let .Some(_): Option<opc.Cursor> = try open_part(package, part, known, "externalLink") else { return "" }
+    let .Some(targets): Option<opc.Relations> = try package.relations(part) else { return "" }
+    let all = targets.all()
+    if all.len() == 0 || all[0].is("http://schemas.microsoft.com/office/2006/relationships/xlExternalLinkPath/xlPathMissing") { return "" }
+    let name = ""
+    std.enc.push_percent_decode_lossy(mut name, all[0].written)
+    let from: u64 = 0
+    for i in 0..name.len() { if name.byte(i) == '/' || name.byte(i) == '\\' { from = i + 1 } }
+    as_text(name[from..name.len()])
+}
+
+/// The formula of name `i` as the file has it, with `_xlpm.` and `_xleta.` kept.
+priv fn raw_name(b: Book, i: u64) -> view str { if b.raw_names[i].len() > 0 { b.raw_names[i] } else { b.names[i].formula } }
+
+/// Reads the names. Of two with one name for the same sheets, Excel goes by the last.
+priv fn read_names(mut b: Book, mut c: opc.Cursor, known: Known) fails { opc.Refused, FileRefusal } {
+    let places = std.SecureMap.with_key<str, u32>(map_key(b.digest))
+    while next_child(mut c, known, known.main, "definedName")? {
+        let (name, raw) = read_name(mut b, mut c)?
+        // Two that were cut can be two names.
+        if !is_short_enough(name.name, MAX_NAME) { b.names.push(name); b.raw_names.push(raw); continue }
+        let key = "${if name.sheet is .Some(sheet) { sheet.id } else { NEW }} ${folded_text(name.name)}"
+        if places.get_cloned_str(key) is .Some(at) { b.names[at.to_u64()] = name; b.raw_names[at.to_u64()] = raw; continue }
+        places.insert(key, b.names.len().to_u32())
+        b.names.push(name)
+        b.raw_names.push(raw)
+    }
+}
+
+priv fn read_name(mut b: Book, mut c: opc.Cursor) -> (Name, str) fails { opc.Refused, FileRefusal } {
+    let (name, _) = name_in_file(c.attribute("name") ?? "")
+    let sheet: Option<SheetId> = match std.num.parse_u32(c.attribute("localSheetId") ?? "") ?? NEW { NEW => .None, id => .Some(SheetId { id, book: mark_of(b) }) }
+    let hidden = says_yes(c.attribute("hidden"))
+    let raw = std.bytes.Bytes.new()
+    let has_spaces = keeps_space(c)
+    if !collect(mut c, mut raw, MAX_FORMULA * 6)? { fail refuse_file(.BadValue, b.main.text(), 0, "The name \"${opc.short(name)}\" stands for a formula of more than ${opc.grouped(MAX_FORMULA)} characters. Excel would repair this file.") }
+    let text = unescaped(if has_spaces { raw.into_str_lossy() } else { as_text(trim(raw.view_of())) })
+    let (shown, all) = (std.bytes.Bytes.new(), pieces(text))
+    let is_whole = push_shown(mut shown, text, all, NO_MOVE, Place { row: 0, column: 0 }, SheetId { id: NEW, book: 0 }, no_tables(b.digest), b.links, b.left.memory)
+    let shown_text = shown.into_str_lossy()
+    let kept_raw = if text == shown_text { "" } else { text.clone() }
+    keep(mut b.left, if is_whole { 2 * ENTRY + 2 * name.len() + shown_text.len() + kept_raw.len() } else { shown_text.len() + kept_raw.len() }, "its names")?
+    (Name { name, sheet, formula: shown_text, hidden, reaches: reaches_in_file(text, all, b.digest) }, kept_raw)
+}
+
+// ---- Formats
+
+/// The format of each style, by the number that a cell gives. The first code is `General`, for a workbook without styles.
+priv struct Formats { codes: Vec<(str, Shows)>, of: Vec<u32> }
+
+priv fn no_formats() -> Formats { Formats { codes: [(GENERAL.clone(), .Number)], of: [] } }
+
+priv fn read_formats(mut b: Book, part: opc.PartName, known: Known) -> Formats fails { opc.Refused, FileRefusal } {
+    let c = open_list(b.package, b.limits, part, known, "styleSheet")?
+    let own = std.SecureMap.with_key<u32, str>(map_key(b.digest))
+    let (numbers, lists): (Vec<u32>, Vec<bool>) = ([], [])
+    loop {
+        match c.next()? {
+            .Open { space, from, .. } => {
+                if space == known.main && c.name_is("numFmts") {
+                    once(mut lists, "numFmts", part, from)?
+                    while next_child(mut c, known, known.main, "numFmt")? {
+                        let code = unescaped(c.attribute("formatCode") ?? "")
+                        keep(mut b.left, ENTRY + 2 * code.len(), "its number formats")?
+                        // Of two with one number, Excel goes by the last.
+                        own.insert(small(c.attribute("numFmtId") ?? "") ?? 0, code)
+                        c.skip()?
+                    }
+                } else if space == known.main && c.name_is("cellXfs") {
+                    once(mut lists, "cellXfs", part, from)?
+                    // Excel goes by this number, whatever `applyNumberFormat` says.
+                    while next_child(mut c, known, known.main, "xf")? { keep(mut b.left, 16, "its styles")?; numbers.push(small(c.attribute("numFmtId") ?? "") ?? 0); c.skip()? }
+                } else { c.skip()? }
+            },
+            .Text { .. } | .Close { .. } => {},
+            .End => break,
+        }
+    }
+    let formats = no_formats()
+    let places = std.SecureMap.with_key<u32, u32>(map_key(b.digest))
+    for number in numbers {
+        let place = places.get_cloned(number) ?? {
+            let code = own.get_cloned(number) ?? built_in(number) ?? GENERAL.clone()
+            let at = formats.codes.len().to_u32()
+            places.insert(number, at)
+            formats.codes.push((code.clone(), shows(code)))
+            at
+        }
+        formats.of.push(place)
+    }
+    formats
+}
+
+/// A whole number of up to nine digits.
+@inline
+priv fn small(s: [u8]) -> Option<u32> {
+    if s.len == 0 || s.len > 9 { return .None }
+    let n: u32 = 0
+    for i in 0..s.len {
+        if s[i] < '0' || s[i] > '9' { return .None }
+        n = n * 10 + (s[i] - 48).to_u32()
+    }
+    .Some(n)
+}
+
+/// A whole number, with every one of more than nine digits as the same one that is too high.
+@inline
+priv fn whole(s: [u8]) -> Option<u32> {
+    if small(s) is .Some(n) { return .Some(n) }
+    for i in 0..s.len { if s[i] < '0' || s[i] > '9' { return .None } }
+    if s.len == 0 { .None } else { .Some(0xffffffff) }
+}
+
+// ---- New errors
+
+priv const RICH_VALUES: str = "http://schemas.microsoft.com/office/2017/06/relationships/rdRichValue"
+priv const RICH_STRUCTURES: str = "http://schemas.microsoft.com/office/2017/06/relationships/rdRichValueStructure"
+
+/// Reads what `vm` and `cm` mean. For a new error, `vm` leads through four lists: the values of the metadata, their entries, the
+/// rich values, and the structures that say what the fields of a rich value are.
+priv fn read_metadata(mut b: Book, metadata: opc.PartName, relations: opc.Relations, known: Known) -> Metadata fails { opc.Refused, FileRefusal } {
+    let out = Metadata { errors: [], spills: [] }
+    let errors: Vec<Option<NewErrorCode>> = []
+    if relations.first(RICH_VALUES) is .Some(values) && relations.first(RICH_STRUCTURES) is .Some(structures) { errors = read_rich_errors(mut b, relations.part(values)?, relations.part(structures)?, known)? }
+    let c = open_list(b.package, b.limits, metadata, known, "metadata")?
+    let (kinds, lists): (Vec<str>, Vec<bool>) = ([], [])
+    let entries: Vec<u32> = []
+    loop {
+        match c.next()? {
+            .Open { from, .. } => {
+                once(mut lists, if c.name_is("futureMetadata") { "futureMetadata name=\"${opc.short(c.attribute("name") ?? "")}\"" } else { as_text(c.name()) }, metadata, from)?
+                if c.name_is("metadataTypes") {
+                    while next_child(mut c, known, known.main, "metadataType")? { let kind = c.attribute("name") ?? ""; keep(mut b.left, ENTRY + kind.len(), METADATA)?; kinds.push(kind); c.skip()? }
+                } else if c.name_is("futureMetadata") && c.attribute("name") is .Some(name) && name == RICH {
+                    while next_child(mut c, known, known.main, "bk")? { keep(mut b.left, 8, METADATA)?; entries.push(find_rich_value(mut c, known)? ?? 0xffffffff) }
+                } else if c.name_is("valueMetadata") {
+                    while next_child(mut c, known, known.main, "bk")? {
+                        let found: Option<NewErrorCode> = .None
+                        if entry_of(mut c, known, kinds, RICH)? is .Some(entry) && entry.to_u64() < entries.len() {
+                            let value = entries[entry.to_u64()].to_u64()
+                            if value < errors.len() { found = errors[value] }
+                        }
+                        keep(mut b.left, 8, METADATA)?
+                        out.errors.push(found)
+                    }
+                } else if c.name_is("cellMetadata") {
+                    while next_child(mut c, known, known.main, "bk")? { let entry = entry_of(mut c, known, kinds, SPILLS)?; keep(mut b.left, 8, METADATA)?; out.spills.push(entry.is_some()) }
+                } else { c.skip()? }
+            },
+            .Text { .. } | .Close { .. } => {},
+            .End => return out,
+        }
+    }
+}
+
+priv const RICH: str = "XLRICHVALUE"
+priv const METADATA: str = "what it says about its new errors"
+
+/// The number that a `<bk>` gives for metadata of this kind. It goes on behind the end of the `<bk>`.
+priv fn entry_of(mut c: opc.Cursor, known: Known, kinds: Vec<str>, kind: str) -> Option<u32> fails { opc.Refused } {
+    let found: Option<u32> = .None
+    while next_child(mut c, known, known.main, "rc")? {
+        let at = small(c.attribute("t") ?? "") ?? 0
+        if at > 0 && at.to_u64() <= kinds.len() && kinds[at.to_u64() - 1] == kind { found = small(c.attribute("v") ?? "") }
+        c.skip()?
+    }
+    found
+}
+
+/// The number of the rich value that a `<bk>` names somewhere inside it.
+priv fn find_rich_value(mut c: opc.Cursor, known: Known) -> Option<u32> fails { opc.Refused } {
+    let found: Option<u32> = .None
+    let inside: u64 = 1
+    while inside > 0 {
+        match c.next()? {
+            .Open { space, .. } => { inside += 1; if space == known.rich && c.name_is("rvb") { found = small(c.attribute("i") ?? "") } },
+            .Close { .. } => inside -= 1,
+            .Text { .. } => {},
+            .End => break,
+        }
+    }
+    found
+}
+
+/// Which new error each rich value is, if it is one.
+priv fn read_rich_errors(mut b: Book, values: opc.PartName, structures: opc.PartName, known: Known) -> Vec<Option<NewErrorCode>> fails { opc.Refused, FileRefusal } {
+    // For each structure, which of its fields holds the number of an error.
+    let fields: Vec<u32> = []
+    let c = b.package.cursor(structures, known.all)?
+    if !starts_with(mut c, known.rich, "rvStructures")? { return [] }
+    while next_child(mut c, known, known.rich, "s")? {
+        let is_error = c.attribute("t") is .Some(kind) && kind == "_error"
+        let (at, found): (u32, u32) = (0, 0xffffffff)
+        while next_child(mut c, known, known.rich, "k")? { if is_error && c.attribute("n") is .Some(name) && name == "errorType" { found = at }; at += 1; c.skip()? }
+        keep(mut b.left, 8, METADATA)?
+        fields.push(found)
+    }
+    let out: Vec<Option<NewErrorCode>> = []
+    let v = b.package.cursor(values, known.all)?
+    if !starts_with(mut v, known.rich, "rvData")? { return [] }
+    let text = std.bytes.Bytes.new()
+    while next_child(mut v, known, known.rich, "rv")? {
+        let structure = small(v.attribute("s") ?? "") ?? 0xffffffff
+        let field = if structure.to_u64() < fields.len() { fields[structure.to_u64()] } else { 0xffffffff }
+        let at: u32 = 0
+        let found: Option<NewErrorCode> = .None
+        while next_child(mut v, known, known.rich, "v")? {
+            text.clear()
+            // The number of an error has two digits, and a longer text is something else.
+            if !collect(mut v, mut text, 65536)? { v.skip()? } else if at == field && small(text.view_of()) is .Some(kind) { found = new_error(kind.to_u64()) }
+            at += 1
+        }
+        keep(mut b.left, 8, METADATA)?
+        out.push(found)
+    }
+    out
+}
+
+// ---- What a program asks a workbook
+
+/// A number that tells this workbook from another one.
+priv fn mark_of(b: Book) -> u32 { b.digest[0].to_u32() | b.digest[1].to_u32() << 8 | b.digest[2].to_u32() << 16 | b.digest[3].to_u32() << 24 }
+
+/// The place of a sheet in the list of all sheets. A sheet of another workbook is refused, because it would mean another one here.
+priv fn place_of(b: Book, sheet: SheetId) -> u64 fails { FileRefusal } {
+    if sheet.book != mark_of(b) || sheet.id.to_u64() >= b.sheets.len() { fail refuse_file(.OtherWorkbook, "", 0, "This sheet belongs to another workbook. Ask this one for its own sheets.") }
+    sheet.id.to_u64()
+}
+
+priv fn id_of(b: Book, i: u64) -> SheetId { SheetId { id: i.to_u32(), book: mark_of(b) } }
+
+/// The worksheets, in the order of their tabs. Sheets that hold only a chart, a dialog or old macros aren't among them.
+///
+/// ```blood
+/// fn first_sheet(book: xlsx_blood.Book) -> Option<xlsx_blood.SheetId> { let all = book.sheets(); if all.len() > 0 { .Some(all[0]) } else { .None } }
+/// ```
+pub fn Book.sheets(b: Book) -> Vec<SheetId> { [id_of(b, i) for i in 0..b.sheets.len() if b.sheets[i].kind == .Worksheet] }
+
+/// The names of the sheets that hold only a chart, a dialog or old macros.
+///
+/// ```blood
+/// fn has_chart_sheet(book: xlsx_blood.Book) -> bool { book.other_sheets().len() > 0 }
+/// ```
+pub fn Book.other_sheets(b: Book) -> Vec<str> { [s.name.clone() for s in b.sheets if s.kind != .Worksheet] }
+
+/// The worksheet with this name. As in Excel, the letters can be small or large.
+///
+/// ```blood
+/// fn orders(book: xlsx_blood.Book) -> xlsx_blood.SheetId fails { xlsx_blood.FileRefusal } { book.sheet("Orders")? }
+/// ```
+pub fn Book.sheet(b: Book, name: str) -> SheetId fails { FileRefusal } {
+    if find_name(b.sheet_names, name) is .Some(at) {
+        if at == TWICE { fail refuse_file(.NoSheet, "", 0, "This workbook has two sheets \"${opc.short(name)}\". Excel would repair this file.") }
+        let i = at.to_u64()
+        if b.sheets[i].kind != .Worksheet { fail refuse_file(.NoSheet, "", 0, "The sheet \"${opc.short(name)}\" has no cells, because it holds ${kind_word(b.sheets[i].kind)}.") }
+        return id_of(b, i)
+    }
+    let (names, count): (Vec<str>, u64) = ([], 0)
+    for s in b.sheets { if s.kind == .Worksheet { count += 1; if count <= FEW { names.push(s.name.clone()) } } }
+    fail refuse_file(.NoSheet, "", 0, "This workbook has no sheet \"${opc.short(name)}\". ${it_has(names, count)}")
+}
+
+priv fn kind_word(kind: SheetKind) -> str { match kind { .Worksheet => "cells", .Chart => "a chart", .Dialog => "a dialog", .Macro => "old macros" } }
+
+/// Whether two names are the same to Excel, for which letters can be small or large.
+priv fn same_text(a: str, b: str) -> bool { a == b || folded_text(a) == folded_text(b) }
+
+/// A name in small letters. One that is too long has its start and a hash of all of it.
+priv fn folded_text(text: str) -> str {
+    let name = cut_name(text)
+    if name.len() < text.len() { "${in_small_letters(name)}${mark_of_rest(in_small_letters(text))}" } else { in_small_letters(text) }
+}
+
+priv fn in_small_letters(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    for c in name.chars() { let _ = out.push_scalar(std.text.fold_char(c)) }
+    out.into_str_lossy()
+}
+
+/// The name of a sheet.
+///
+/// ```blood
+/// fn sheet_names(book: xlsx_blood.Book) -> Vec<str> fails { xlsx_blood.FileRefusal } { [book.sheet_name(sheet)?.to_owned() for sheet in book.sheets()] }
+/// ```
+pub fn Book.sheet_name(b: Book, sheet: SheetId) -> view str fails { FileRefusal } { b.sheets[place_of(b, sheet)?].name }
+
+/// Whether a person sees the sheet in Excel.
+///
+/// ```blood
+/// fn shown(book: xlsx_blood.Book) -> Vec<xlsx_blood.SheetId> fails { xlsx_blood.FileRefusal } { [s for s in book.sheets() if book.visible(s)? == .Shown] }
+/// ```
+pub fn Book.visible(b: Book, sheet: SheetId) -> Visible fails { FileRefusal } { b.sheets[place_of(b, sheet)?].visible }
+
+/// The names of the workbook, in the order of the file. Hidden ones and Excel's own are among them.
+///
+/// ```blood
+/// fn print_areas(book: xlsx_blood.Book) -> Vec<str> { [n.formula.clone() for n in book.names() if n.name == "_xlnm.Print_Area"] }
+/// ```
+pub fn Book.names(b: Book) -> [Name] { b.names.view_of() }
+
+/// Where the workbook starts to count its days.
+///
+/// ```blood
+/// fn is_from_an_old_mac(book: xlsx_blood.Book) -> bool { book.date_system() == .From1904 }
+/// ```
+pub fn Book.date_system(b: Book) -> DateSystem { b.system }
+
+/// The format of a style in Excel's own code, such as `#,##0.00`.
+///
+/// ```blood
+/// fn is_percentage(book: xlsx_blood.Book, cell: xlsx_blood.Cell) -> bool fails { xlsx_blood.FileRefusal } { book.format(cell.style)?.contains("%") }
+/// ```
+pub fn Book.format(b: Book, style: StyleId) -> view str fails { FileRefusal } {
+    check_style(b, style)?
+    let id = style.id.to_u64()
+    b.styles.codes[if id < b.styles.of.len() { b.styles.of[id].to_u64() } else { 0 }].0
+}
+
+priv fn check_style(b: Book, style: StyleId) fails { FileRefusal } {
+    if style.book != mark_of(b) { fail refuse_file(.OtherWorkbook, "", 0, "This cell or style belongs to another workbook. The same number means another style here.") }
+}
+
+@inline
+priv fn shows_of(f: Formats, style: u32) -> Shows { if style.to_u64() < f.of.len() { f.codes[f.of[style.to_u64()].to_u64()].1 } else { .Number } }
+
+/// The date, the time or the length of time that a cell shows. `.None` when it holds no number, or when its format shows no
+/// date. A file says only through the format that a number is a date, so a number with a wrong format can give a wrong date.
+///
+/// ```blood
+/// fn year(book: xlsx_blood.Book, cell: xlsx_blood.Cell) -> Option<u32> fails { xlsx_blood.FileRefusal } {
+///     if book.dated(cell)? is .Some(.Moment(m)) { .Some(m.parts().year) } else { .None }
+/// }
+/// ```
+pub fn Book.dated(b: Book, cell: Cell) -> Option<Dated> fails { FileRefusal } {
+    check_style(b, cell.style)?
+    if cell.value is .Some(.Number(n)) { b.system.dated(n, shows_of(b.styles, cell.style.id)) } else { .None }
+}
+
+/// The tables of all sheets, in the order of the sheets.
+///
+/// ```blood
+/// fn table_names(book: xlsx_blood.Book) -> Vec<str> fails { xlsx_blood.FileRefusal } { [t.name.clone() for t in book.tables()?] }
+/// ```
+pub fn Book.tables(b: Book) -> [Table] fails { FileRefusal } { known_tables(b)?.list.view_of() }
+
+/// The table with this name, wherever it is. As in Excel, the letters can be small or large.
+///
+/// ```blood
+/// fn orders(book: xlsx_blood.Book) -> xlsx_blood.Area fails { xlsx_blood.FileRefusal } { book.table("Orders")?.area }
+/// ```
+pub fn Book.table(b: Book, name: str) -> view Table fails { FileRefusal } {
+    let tables = known_tables(b)?
+    tables.list[find_table(tables, name)?]
+}
+
+priv fn known_tables(b: Book) -> view Tables fails { FileRefusal } { if b.table_refusal is .Some(refusal) { fail refusal.clone() }; b.tables }
+
+/// The place of the table with this name in the list.
+priv fn find_table(tables: Tables, name: str) -> u64 fails { FileRefusal } {
+    if find_alike(tables.names, name) is .Some(at) {
+        if at == TWICE { fail refuse_file(.NoTable, "", 0, "This workbook has two tables \"${opc.short(name)}\". Excel would repair this file.") }
+        return at.to_u64()
+    }
+    fail refuse_file(.NoTable, "", 0, no_such_table(tables, name))
+}
+
+priv fn no_such_table(tables: Tables, name: str) -> str {
+    let names: Vec<str> = [tables.list[i].name.clone() for i in 0..std.num.min(tables.list.len(), FEW)]
+    "This workbook has no table \"${opc.short(name)}\". ${it_has(names, tables.list.len())}"
+}
+
+priv fn no_tables(digest: [u8; 32]) -> Tables { Tables { list: [], names: new_names(digest), parts: [] } }
+
+/// Reads the tables of each part of a sheet, for the first sheet that leads there. Each part of a table is read once.
+priv fn read_tables(mut b: Book, known: Known) -> Tables fails { FileRefusal } {
+    try { find_tables(mut b, known)? } catch { FileRefusal { code, part, at, message } => fail FileRefusal { code, part, at, message }, refused => fail from_base(refused) }
+}
+
+priv fn find_tables(mut b: Book, known: Known) -> Tables fails { opc.Refused, FileRefusal } {
+    let out = no_tables(b.digest)
+    // The sheet whose table each part is.
+    let owners = std.SecureMap.with_key<str, u32>(map_key(b.digest))
+    let is_read: Vec<bool> = [false for _ in b.leads]
+    for i in 0..b.sheets.len() {
+        let lead = b.sheets[i].lead.to_u64()
+        if b.sheets[i].kind != .Worksheet || is_read[lead] { continue }
+        is_read[lead] = true
+        let .Ok(sheet) = b.leads[lead].part.clone() else { continue }
+        let relations = b.package.relations(sheet)?
+        for r in relations.all() {
+            if !r.is("table") { continue }
+            let part = relations.part(r)?
+            if owners.get_cloned_str(part.text()) is .Some(owner) {
+                if owner == i.to_u32() { continue }
+                fail bad_part(part.text(), 0, "it is a table of both \"${opc.short(b.sheets[owner.to_u64()].name)}\" and \"${opc.short(b.sheets[i].name)}\"")
+            }
+            owners.insert(part.text(), i.to_u32())
+            let (table, whole) = read_table(mut b, part, id_of(b, i), known)?
+            add_alike(mut out.names, table.name, out.list.len())
+            if table.name.len() < whole.len() { add_alike(mut out.names, whole, out.list.len()) }
+            out.list.push(table)
+            out.parts.push((part, r.id.clone()))
+        }
+    }
+    out
+}
+
+/// The table, and its whole name.
+priv fn read_table(mut b: Book, part: opc.PartName, sheet: SheetId, known: Known) -> (Table, str) fails { opc.Refused, FileRefusal } {
+    let c = open_list(b.package, b.limits, part, known, "table")?
+    let written = c.attribute("ref") ?? ""
+    let .Some(area) = Area.parse(written) else { fail bad_part(part.text(), 0, "the table covers \"${opc.short(written)}\", which are no cells") }
+    let has_header = if c.attribute("headerRowCount") is .Some(n) { n != "0" } else { true }
+    let (name, whole) = name_in_file(c.attribute("displayName") ?? c.attribute("name") ?? "")
+    let table = Table {
+        name, sheet, area, has_header, has_totals: c.attribute("totalsRowCount") is .Some(n) && n != "0", columns: [],
+    }
+    keep(mut b.left, (if table.name.len() < whole.len() { 6 } else { 4 }) * ENTRY + 2 * table.name.len(), "its tables")?
+    let width = (area.last.column - area.first.column + 1).to_u64()
+    let lists: Vec<bool> = []
+    loop {
+        match c.next()? {
+            .Open { space, from, .. } => {
+                if space != known.main || !c.name_is("tableColumns") { c.skip()?; continue }
+                once(mut lists, "tableColumns", part, from)?
+                while next_child(mut c, known, known.main, "tableColumn")? {
+                    let (name, _) = name_in_file(c.attribute("name") ?? "")
+                    keep(mut b.left, ENTRY + name.len(), "its tables")?
+                    table.columns.push(name)
+                    if table.columns.len() > width { fail bad_part(part.text(), from, "the table has more columns than ${area.text()}") }
+                    c.skip()?
+                }
+            },
+            .Text { .. } | .Close { .. } => {},
+            .End => break,
+        }
+    }
+    if table.columns.len() < width { fail bad_part(part.text(), 0, "the table names ${counted(table.columns.len(), "column")} and covers ${area.text()}") }
+    (table, whole)
+}

@@ -1,0 +1,7 @@
+/// Reads PowerPoint decks and changes them without losing anything: texts, tables, pictures, notes and whole slides.
+Package {
+    name: "pptx_blood"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "opc", caps: [] }, Dep { name: "xlsx_blood", caps: [] }]
+}

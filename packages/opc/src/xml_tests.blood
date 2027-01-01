@@ -1,0 +1,251 @@
+namespace opc.tests
+
+/// The steps through some XML in one line, or the refusal. An element whose namespace was asked for has `S:` or `R:` in
+/// front, one of `xml:` has `X:`, and every other one has nothing.
+fn walk(xml: str) -> str { walk_bytes(std.bytes.of_str(xml), opc.Limits {}) }
+
+fn walk_bytes(move xml: Vec<u8>, limits: opc.Limits) -> str {
+    match try steps_of(file_of([Item { data: xml, ..item("a.xml", "") }]), limits) { .Ok(text) => text, .Err(refused) => refused.message() }
+}
+
+fn mark_of(space: opc.Space, sheet: opc.Space, office: opc.Space) -> str {
+    if space == sheet { "S:" } else if space == office { "R:" } else if space == opc.Space.xml() { "X:" } else { "" }
+}
+
+fn steps_of(move file: Vec<u8>, limits: opc.Limits) -> str fails { opc.Refused } {
+    let package = opc.Package.open(move file, limits)?
+    let spaces = opc.Spaces.new()
+    let sheet = spaces.add(SHEET)
+    let office = spaces.add(OFFICE)
+    let cursor = package.cursor(named("a.xml"), spaces)?
+    let out = ""
+    loop {
+        match cursor.next()? {
+            .Open { space, empty, .. } => {
+                out.push("<${mark_of(space, sheet, office)}${std.text.from_utf8_lossy(cursor.name())}")
+                let attributes = cursor.attributes()
+                while attributes.next() is .Some(a) {
+                    out.push(" ${mark_of(a.space(), sheet, office)}${std.text.from_utf8_lossy(a.name())}=${a.value()}")
+                }
+                out.push(if empty { "/>" } else { ">" })
+            },
+            .Text { .. } => {
+                let text = std.bytes.Bytes.new()
+                cursor.text(mut text)
+                out.push("[${text.into_str_lossy()}]")
+            },
+            .Close { space, .. } => out.push("</${mark_of(space, sheet, office)}${std.text.from_utf8_lossy(cursor.name())}>"),
+            .End => return out,
+        }
+    }
+}
+
+const STRICT_SHEET: str = "http://purl.oclc.org/ooxml/spreadsheetml/main"
+const STRICT_OFFICE: str = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+
+test "elements and attributes are told apart by namespace, not by prefix" {
+    let steps = "<S:a R:id=1 id=2><S:c/></S:c></S:a>"
+    assert walk("<a xmlns=\"$SHEET\" xmlns:r=\"$OFFICE\" r:id=\"1\" id=\"2\"><c/></a>") == steps
+    assert walk("<x:a xmlns:q=\"$OFFICE\" xmlns:x=\"$SHEET\" q:id=\"1\" id=\"2\"><x:c/></x:a>") == steps
+    assert walk("<a xmlns=\"$STRICT_SHEET\" xmlns:r=\"$STRICT_OFFICE\" r:id=\"1\" id=\"2\"><c/></a>") == steps
+    // An inner element can take over the empty prefix or a used one, and gives it back at its end.
+    assert walk("<a xmlns=\"$SHEET\"><b xmlns=\"\"><c/></b><z:c xmlns:z=\"urn:z\"><z:d xmlns:z=\"$SHEET\"/><z:d/></z:c><e/></a>")
+        == "<S:a><b><c/></c></b><z:c/><S:e/></S:e></S:a>".replace("<z:c/>", "<c><S:d/></S:d><d/></d></c>")
+    assert walk("<a xmlns=\"$SHEET\" xml:space=\"preserve\" xmlnsx=\"1\"/>") == "<S:a X:space=preserve xmlnsx=1/></S:a>"
+    assert walk("<a xmlns:xsi=\"urn:x\" xsi:a=\"1\" a=\"2\"/>") == "<a a=1 a=2/></a>"
+}
+
+test "many prefixes mean what the nearest tag says" {
+    assert walk("<a:x xmlns:a=\"$SHEET\" xmlns:cd=\"$OFFICE\"><cd:y/><a:z xmlns:cd=\"$SHEET\" xmlns:a=\"urn:a\"><cd:q/><a:p/></a:z><cd:r/><a:s/></a:x>")
+        == "<S:x><R:y/></R:y><z><S:q/></S:q><p/></p></z><R:r/></R:r><S:s/></S:s></S:x>"
+    let all = ""
+    for i in 0..255 { all.push(" xmlns:p$i=\"${if i % 2 == 0 { SHEET } else { OFFICE }}\"") }
+    let inside = ""
+    let steps = ""
+    for i in 0..255 { inside.push("<p$i:a/>"); steps.push(if i % 2 == 0 { "<S:a/></S:a>" } else { "<R:a/></R:a>" }) }
+    assert walk("<a$all>$inside</a>") == "<a>$steps</a>"
+    // Prefixes that differ only behind their seventh byte, or in their length.
+    let long = ["abcdefg", "abcdefgh", "abcdefgi", "abcdefghi", "Abcdefg", "a", "aa"]
+    let declared = ""
+    for i in 0..long.len() { declared.push(" xmlns:${long[i]}=\"${if i % 2 == 0 { SHEET } else { OFFICE }}\"") }
+    let named = ""
+    let expected = ""
+    for i in 0..long.len() { named.push("<${long[i]}:b/>"); expected.push(if i % 2 == 0 { "<S:b/></S:b>" } else { "<R:b/></R:b>" }) }
+    assert walk("<a$declared>$named<c xmlns:abcdefgh=\"$SHEET\"><abcdefgh:b/></c>$named</a>") == "<a>$expected<c><S:b/></S:b></c>$expected</a>"
+    assert walk("<a$declared><abcdefgj:b/></a>") == "a.xml is damaged at byte ${declared.len() + 3}: the prefix abcdefgj stands for no namespace."
+}
+
+test "a declaration is as Excel wants it" {
+    for rest in ["version=\"1.0\"", " version='1.0' ", " version = \"1.0\"\n encoding=\"UTF-8\"", " version=\"1.0\" standalone=\"no\"", " version=\"1.0\" encoding='utf-8' standalone='yes'"] {
+        assert walk("<?xml $rest?><a/>") == "<a/></a>"
+    }
+    let wrong = [" ", " foo", " encoding=\"UTF-8\"", " version=\"1.0\" foo", " version=\"1.0\" foo=\"\"", " version=\"1.1\"", " version=\"1.0\"encoding=\"UTF-8\"", " version=1.0", " version=\"1.0", " version=\"1.0\" version=\"1.0\"",
+        " version=\"1.0\" standalone=\"maybe\"", " version=\"1.0\" standalone=\"yes\" encoding=\"UTF-8\"", " version=\"1.0\" =", " version=\"1.0\" standalone=", " standalone=\"yes\"", " version=\"1.0\" standalone=\"yes\" standalone=\"yes\""]
+    for rest in wrong { assert walk("<?xml$rest?><a/>") == "a.xml is damaged at byte 0: its XML declaration isn't well formed." }
+    for (xml, at) in [("<?xml?><a/>", 2u64), ("<?XML version=\"1.0\"?><a/>", 2), ("<a><?xMl a?></a>", 5), ("<?xml version=\"1.0\"?><?xml version=\"1.0\"?><a/>", 23)] {
+        assert walk(xml) == "a.xml is damaged at byte $at: a processing instruction or an XML declaration isn't well formed, or a declaration isn't at the start."
+    }
+    assert walk("<?xml-stylesheet a?><?mso-application progid=\"Excel.Sheet\"?><a/>") == "<a/></a>"
+}
+
+test "an attribute can't have a prefix that stands for nothing" {
+    assert walk("<a q:b=\"1\"/>") == "a.xml is damaged at byte 0: the prefix q stands for no namespace."
+    assert walk("<a><b xmlns:q=\"u\" q:b=\"1\" c=\"a:b\"/><b q:b=\"1\"/></a>") == "a.xml is damaged at byte 35: the prefix q stands for no namespace."
+}
+
+test "the names of open elements have a limit together" {
+    let name = "n".repeat(400000)
+    assert !walk("<$name><$name/></$name>").contains("have names")
+    assert walk("<$name><$name><$name/></$name></$name>") == "The open elements of a.xml have names of more than 1,048,576 bytes together."
+    let prefix = "p".repeat(700000)
+    assert walk("<$name xmlns:$prefix=\"u\"/>").contains("have names of more than")
+}
+
+test "an attribute is found by its name and namespace" {
+    let package = open(file_of([item("a.xml", "<a xmlns:r=\"$OFFICE\" xmlns:o=\"urn:o\" o:id=\"other\" r:id=\"rId1\" id=\"&lt;5 &#x41;&#10;\" t=\" a\tb\r\nc \"/>")]))?
+    let spaces = opc.Spaces.new()
+    let office = spaces.add(OFFICE)
+    let cursor = package.cursor(named("a.xml"), spaces)?
+    assert cursor.next()? is .Open { empty: true, .. }
+    assert cursor.name_is("a") && !cursor.name_is("b")
+    assert cursor.attribute("id") == .Some("<5 A\n")
+    assert cursor.attribute_in(office, "id") == .Some("rId1")
+    assert cursor.attribute("t") == .Some(" a b c ")
+    assert cursor.attribute("r:x").is_none() && cursor.attribute_in(office, "x").is_none() && cursor.attribute("i").is_none()
+    let all = cursor.attributes()
+    let _ = all.next()
+    let _ = all.next()
+    let .Some(third) = all.next() else { assert false; return }
+    assert std.text.from_utf8_lossy(third.raw()) == "&lt;5 &#x41;&#10;"
+}
+
+test "a cursor says which prefix stands for a namespace, and where a value is" {
+    let xml = "<?xml version=\"1.0\"?>\n<x:a xmlns:x=\"$SHEET\" xmlns:r=\"$OFFICE\"  t = '1 &lt; 2' ><b xmlns=\"$SHEET\" xmlns:x=\"urn:x\" xmlns:r=\"urn:r\" r:id=\"\"/><x:c xmlns:q=\"$OFFICE\"/><d xmlns=\"$SHEET\"/></x:a>"
+    let package = open(file_of([item("a.xml", xml)]))?
+    let spaces = opc.Spaces.new()
+    let (sheet, office, unused) = (spaces.add(SHEET), spaces.add(OFFICE), spaces.add("urn:unused"))
+    let cursor = package.cursor(named("a.xml"), spaces)?
+    let seen = ""
+    loop {
+        match cursor.next()? {
+            .Open { .. } => {
+                seen.push("${std.text.from_utf8_lossy(cursor.prefix())}|${cursor.prefix_for(sheet) ?? "-"}|${cursor.prefix_for(office) ?? "-"}|")
+                let attributes = cursor.attributes()
+                while attributes.next() is .Some(a) {
+                    let (from, to) = a.place()
+                    assert xml[from..to] == std.text.from_utf8_lossy(a.raw())
+                    seen.push("${xml[from..to]};")
+                }
+                seen.push("\n")
+                assert cursor.prefix_for(unused).is_none() && cursor.prefix_for(opc.Space.other()).is_none() && cursor.prefix_for(opc.Space.xml()) == .Some("xml")
+            },
+            .End => break,
+            _ => {},
+        }
+    }
+    // In the second element both prefixes mean something else, and the third one is past that. In the last one the empty
+    // prefix comes later, and still the other one is given.
+    assert seen == "x|x|r|1 &lt; 2;\n||-|;\nx|x|q|\n|x|r|\n"
+}
+
+test "text comes with its references resolved and its line ends as one character" {
+    assert walk("<a>1 &lt; 2 &amp;&amp; 3 &gt; 2 &quot;&apos;&#65;&#x1F600;</a>") == "<a>[1 < 2 && 3 > 2 \"'A😀]</a>"
+    assert walk("<a>one\r\ntwo\rthree\n<![CDATA[<b> &amp;\r\n]]></a>") == "<a>[one\ntwo\nthree\n][<b> &amp;\n]</a>"
+    assert walk("<?xml version=\"1.0\"?>\n<!-- a --><a> <!-- b -->x<?p i?>y</a>\n<!-- c -->\n") == "<a>[ ][x][y]</a>"
+}
+
+test "XML that isn't well formed is refused with its place" {
+    let cases = [
+        ("<a><b></c></a>", "at byte 6: </c> closes <b>"), ("<a></b>", "at byte 3: </b> closes <a>"), ("<a/></a>", "at byte 4: </a> closes nothing"),
+        ("<a><b/>", "at byte 7: it ends before <a> is closed"), ("<a><b", "at byte 3: it ends in the middle of a tag"), ("", "at byte 0: it holds no element"),
+        ("<!-- only -->", "at byte 13: it holds no element"), ("<a/><b/>", "at byte 4: there is a second element behind the first one"),
+        ("<a/>text", "at byte 4: there is text outside of the first element"), ("text<a/>", "at byte 0: there is text outside of the first element"),
+        ("<a/><![CDATA[]]>", "at byte 4: there is text outside of the first element"), ("<a> <?xml version=\"1.0\"?></a>", "at byte 6: a processing instruction or an XML declaration isn't well formed, or a declaration isn't at the start"),
+        ("<:a/>", "at byte 0: :a isn't a name with one prefix"), ("<x: xmlns:x=\"u\"/>", "at byte 0: x: isn't a name with one prefix"), ("<a xmlns:x=\"u\"><x:b:c/></a>", "at byte 15: x:b:c isn't a name with one prefix"),
+        ("<a :b=\"1\"/>", "at byte 0: :b isn't a name with one prefix"), ("<a xmlns:=\"u\"/>", "at byte 0: xmlns: isn't a name with one prefix"), ("<a><b xmlns:x=\"u\" x:c:d=\"1\"/></a>", "at byte 3: x:c:d isn't a name with one prefix"),
+        ("<x:a/>", "at byte 0: the prefix x stands for no namespace"), ("<a><b xmlns:x=\"urn:x\"/><x:c/></a>", "at byte 23: the prefix x stands for no namespace"),
+        ("<a xmlns:x=\"\"/>", "at byte 0: a prefix stands for an empty namespace"), ("<a b/>", "an attribute has no value"), ("<a b=c/>", "no quotation marks"),
+        ("<a b=\"1\" b=\"2\"/>", "an attribute is there twice"), ("<a b=\"<\"/>", "at byte"), ("< a/>", "at byte"), ("<a>]]></a>", "there is a ]]> in a text"),
+        ("<a><!-- -- --></a>", "a comment has -- in it"), ("<a>\u{1}</a>", "a character that XML doesn't allow"),
+    ]
+    for (xml, what) in cases {
+        let said = walk(xml)
+        assert said.starts_with("a.xml is damaged at byte ") && said.contains(what)
+    }
+    assert walk_bytes(b"<a>\xff</a>".to_vec(), opc.Limits {}).contains("it isn't in UTF-8")
+}
+
+test "a reference that stands for no character is refused" {
+    for reference in ["&", "&;", "& ", "&nbsp;", "&#;", "&#x;", "&#xg;", "&#6a;", "&#0;", "&#x1F;", "&#xD800;", "&#xDFFF;", "&#xFFFE;", "&#x110000;", "&#99999999999;", "&amp", "&LT;"] {
+        for xml in ["<a>.$reference</a>", "<a b=\".$reference\"/>"] {
+            assert walk(xml).contains(": & isn't followed by the name of a character")
+        }
+    }
+    assert walk("<a>1&amp;2&x;</a>").contains("at byte 10")
+    assert walk("<a b=\"&amp;\" c=\"&\"/>").contains("at byte 16")
+    for reference in ["&#9;", "&#x20;", "&#xD7FF;", "&#xE000;", "&#xFFFD;", "&#x10000;", "&#x10FFFF;", "&#0000065;"] { assert walk("<a>$reference</a>").starts_with("<a>[") }
+}
+
+test "a DOCTYPE is refused" {
+    assert walk("<!DOCTYPE a [<!ENTITY b \"c\">]><a>&b;</a>") == "a.xml holds a DOCTYPE, which Office refuses too."
+}
+
+fn nested(n: u64) -> str { "${"<a>".repeat(n)}${"</a>".repeat(n)}" }
+
+fn prefixes(n: u64) -> str {
+    let out = "<a"
+    for i in 0..n { out.push(" xmlns:p$i=\"urn:$i\"") }
+    out.push("/>")
+    out
+}
+
+test "the limits on depth, prefixes and the length of a tag hold" {
+    let limits = opc.Limits { depth: 5, ..opc.Limits {} }
+    assert walk_bytes(std.bytes.of_str(nested(5)), limits).starts_with("<a><a>")
+    assert walk_bytes(std.bytes.of_str(nested(6)), limits) == "a.xml has more than 5 elements inside each other."
+    assert walk(prefixes(256)) == "<a/></a>"
+    assert walk(prefixes(257)) == "a.xml has more than 256 prefixes for namespaces at once."
+    let small = opc.Limits { token_bytes: 70000, ..opc.Limits {} }
+    assert !walk_bytes(std.bytes.of_str("<a b=\"${"x".repeat(60000)}\"/>"), small).contains("limit")
+    assert walk_bytes(std.bytes.of_str("<a b=\"${"x".repeat(80000)}\"/>"), small) == "a.xml has a tag or a text of more than 70,000 bytes, the limit for one."
+}
+
+test "the places of the steps are the bytes of the part" {
+    let xml = "\u{feff}<?xml version=\"1.0\"?><a><b c=\"1\"/>text &amp; more<!-- no --></a>"
+    let package = open(file_of([item("a.xml", xml)]))?
+    let bytes = package.xml(named("a.xml"))?
+    assert std.bytes.eq(bytes, xml)
+    let cursor = package.cursor(named("a.xml"), opc.Spaces.new())?
+    let seen: Vec<str> = []
+    loop {
+        let (from, to) = match cursor.next()? {
+            .Open { from, to, .. } | .Text { from, to } | .Close { from, to, .. } => (from, to),
+            .End => break,
+        }
+        seen.push(std.text.from_utf8_lossy(bytes.view_of()[from..to]))
+    }
+    assert seen == ["<a>", "<b c=\"1\"/>", "", "text &amp; more", "</a>"]
+}
+
+test "skip passes over an element with everything in it" {
+    let package = open(file_of([item("a.xml", "<a><b><b/>text<c><b/></c></b><d/></a>")]))?
+    let cursor = package.cursor(named("a.xml"), opc.Spaces.new())?
+    let _ = cursor.next()?
+    let _ = cursor.next()?
+    cursor.skip()?
+    assert cursor.next()? is .Open { empty: true, .. } && cursor.name_is("d")
+    cursor.skip()?
+    assert cursor.next()? is .Close { .. } && cursor.name_is("a")
+    assert cursor.next()? is .End
+    assert cursor.next()? is .End
+}
+
+test "a cursor that refused once doesn't go on" {
+    let package = open(file_of([item("a.xml", "<a></b><c/></a>")]))?
+    let cursor = package.cursor(named("a.xml"), opc.Spaces.new())?
+    let _ = cursor.next()?
+    let first = try cursor.next()
+    assert first.is_err()
+    let .Err(refused) = try cursor.next() else { assert false; return }
+    assert refused.message().contains("reading went on after a refusal")
+}

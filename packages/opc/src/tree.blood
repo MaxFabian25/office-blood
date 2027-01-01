@@ -1,0 +1,584 @@
+/// The XML of one part as a tree of places, and changes that are cut into it. What nobody changes keeps its bytes.
+namespace opc
+
+/// An element. Its start tag is `from..open`, and its end tag `close..to`. For `<a/>`, the last three are the same.
+@derive(Copy)
+priv struct Node { from: u32, open: u32, close: u32, to: u32, name: u32, name_end: u32, parent: u32, after: u32, attributes: u32, space: Space }
+
+/// An attribute, with the places of its name without the prefix and of its value. `means` is `.Some` for `xmlns:a`, which gives the
+/// prefix `a` to that namespace, and for `xmlns`, whose name is empty here.
+@derive(Copy)
+priv struct Held { space: Space, means: Option<Space>, name: u32, name_end: u32, value: u32, value_end: u32 }
+
+priv const NO_NODE: u32 = 0xffffffff
+
+/// The elements of one part, held in memory at once. It knows where each one stands in the XML, so that `Cuts` can change one and leave
+/// the rest as it is. For a long part of which you need little, a `Cursor` takes less memory.
+///
+/// ```blood
+/// /// How many paragraphs a document has.
+/// fn paragraphs(package: opc.Package) -> u64 fails { opc.Refused } {
+///     let spaces = opc.Spaces.new()
+///     let word = spaces.add("http://schemas.openxmlformats.org/wordprocessingml/2006/main")
+///     let tree = package.tree(package.main_part()?, spaces)?
+///     let n: u64 = 0
+///     let all = tree.inside(tree.root())
+///     while all.next() is .Some(e) { if tree.is(e, word, "p") { n += 1 } }
+///     n
+/// }
+/// ```
+pub struct Tree {
+    priv xml: Vec<u8>
+    priv nodes: Vec<Node>
+    priv attributes: Vec<Held>
+    /// Which attributes give a prefix its meaning. They are few, and a tag around everything can have thousands of others.
+    priv declared: Vec<u32>
+}
+
+/// An element of a `Tree`. It means another one, or none, in every other tree, also in one of the same part after a change.
+@derive(Copy, Eq, Show)
+pub struct Element { priv at: u32 }
+
+/// The tree of a part.
+///
+/// ```blood
+/// fn root_name(package: opc.Package, part: opc.PartName) -> str fails { opc.Refused } {
+///     let tree = package.tree(part, opc.Spaces.new())?
+///     std.text.from_utf8_lossy(tree.name(tree.root()))
+/// }
+/// ```
+pub fn Package.tree(p: Package, part: PartName, spaces: Spaces) -> Tree fails { Refused } { Tree.read(part, p.bytes(part)?, spaces, p.limits)? }
+
+/// The tree of a part, with the changes so far.
+///
+/// ```blood
+/// fn is_empty(change: opc.Change, part: opc.PartName) -> bool fails { opc.Refused } {
+///     let tree = change.tree(part, opc.Spaces.new())?
+///     let children = tree.children(tree.root())
+///     children.next().is_none()
+/// }
+/// ```
+pub fn Change.tree(c: Change, part: PartName, spaces: Spaces) -> Tree fails { Refused } { Tree.read(part, c.bytes(part)?, spaces, c.package.limits)? }
+
+/// The tree of XML that is in memory already. `part` is its name for a refusal.
+///
+/// ```blood
+/// fn is_well_formed(part: opc.PartName, move xml: Vec<u8>) -> bool {
+///     (try opc.Tree.read(part, move xml, opc.Spaces.new(), opc.Limits {})).is_ok()
+/// }
+/// ```
+pub fn Tree.read(part: PartName, move xml: Vec<u8>, spaces: Spaces, limits: Limits) -> Tree fails { Refused } {
+    check_whole(xml.len(), part.text, limits.whole_bytes)?
+    let input = in_utf8(move xml, part.text)?
+    if input.len() > 0xffffffff { fail refuse(.TooLarge, part.text, 0, "${short(part.text)} has more than 4 GB, which can't be held at once.") }
+    let size = input.len()
+    let record = Record { entry: 0, entry_end: 0, from: 0, data: 0, data_end: size, to: size, size, crc: std.hash.crc32(input), packing: .Stored, place64: 0, is_part: true }
+    let c = new_cursor(part.text, record, move input, spaces, limits)
+    let nodes: Vec<Node> = []
+    let attributes: Vec<Held> = []
+    let declared: Vec<u32> = []
+    let open: Vec<u32> = []
+    loop {
+        match c.next()? {
+            .Open { space, from, to, .. } => {
+                if nodes.len() + attributes.len() >= limits.elements { fail refuse(.TooLarge, part.text, from, "${short(part.text)} has more than ${grouped(limits.elements)} elements and attributes, the limit for one part that is held at once.") }
+                let token = c.token
+                let first = attributes.len().to_u32()
+                hold_attributes(c, to, mut attributes, mut declared)
+                let parent = if open.len() == 0 { NO_NODE } else { open[open.len() - 1] }
+                open.push(nodes.len().to_u32())
+                nodes.push(Node {
+                    from: from.to_u32(), open: to.to_u32(), close: to.to_u32(), to: to.to_u32(), name: (to - (token.end - token.local_start)).to_u32(), name_end: (to - (token.end - token.name_end)).to_u32(),
+                    parent, after: 0, attributes: first, space,
+                })
+            },
+            .Close { from, to, .. } => {
+                let me = (open.pop() ?? 0).to_u64()
+                nodes[me].close = from.to_u32()
+                nodes[me].to = to.to_u32()
+                nodes[me].after = nodes.len().to_u32()
+            },
+            .Text { .. } => {},
+            .End => break,
+        }
+    }
+    let Cursor { input: whole, .. } = move c
+    Tree { xml: whole, nodes, attributes, declared }
+}
+
+/// Notes the attributes of the latest tag, which ends at `to`.
+priv fn hold_attributes(c: Cursor, to: u64, mut out: Vec<Held>, mut declared: Vec<u32>) {
+    let token = c.token
+    if token.attr_count == 0 { return }
+    let buf = c.scan.buffer()
+    // Where the buffer of the scanner starts in the part.
+    let start = to - token.end
+    let it = token.attrs(buf)
+    while it.next(buf) is .Some(a) {
+        let is_default = std.bytes.eq(a.qualified(buf), b"xmlns")
+        let means: Option<Space> = if is_default || std.bytes.eq(a.prefix(buf), b"xmlns") { .Some(space_of(c.spaces, attribute_text(a.raw_value(buf)))) } else { .None }
+        if means.is_some() { declared.push(out.len().to_u32()) }
+        let space = if means.is_some() || a.local_start == a.name_start { Space.other() } else { find_binding(c, a.prefix(buf)) ?? Space.other() }
+        out.push(Held {
+            space, means, name: (start + (if is_default { a.name_end } else { a.local_start })).to_u32(), name_end: (start + a.name_end).to_u32(),
+            value: (start + a.value_start).to_u32(), value_end: (start + a.value_end).to_u32(),
+        })
+    }
+}
+
+/// The XML, in UTF-8. The places of the tree count in it.
+///
+/// ```blood
+/// fn source(tree: opc.Tree, e: opc.Element) -> str {
+///     let (from, to) = tree.place(e)
+///     std.text.from_utf8_lossy(tree.xml()[from..to])
+/// }
+/// ```
+pub fn Tree.xml(t: Tree) -> [u8] { t.xml.view_of() }
+
+/// The XML again, when the tree isn't needed any more.
+///
+/// ```blood
+/// /// The XML of a part, once it is known that others can read it.
+/// fn checked(part: opc.PartName, move xml: Vec<u8>) -> Vec<u8> fails { opc.Refused } { opc.Tree.read(part, move xml, opc.Spaces.new(), opc.Limits {})?.into_xml() }
+/// ```
+pub fn Tree.into_xml(move t: Tree) -> Vec<u8> { let Tree { xml, .. } = move t; xml }
+
+/// How many elements and attributes there are, which `Limits.elements` counts.
+///
+/// ```blood
+/// fn is_large(tree: opc.Tree) -> bool { tree.count() > 100000 }
+/// ```
+pub fn Tree.count(t: Tree) -> u64 { t.nodes.len() + t.attributes.len() }
+
+/// How many attributes an element has itself, with the declarations of prefixes.
+///
+/// ```blood
+/// fn is_bare(tree: opc.Tree, e: opc.Element) -> bool { tree.attribute_count(e) == 0 }
+/// ```
+pub fn Tree.attribute_count(t: Tree, e: Element) -> u64 { let all = attributes_of(t, e.at); all.1 - all.0 }
+
+/// How many attributes there are in an element and in everything inside it.
+///
+/// ```blood
+/// fn is_plain(tree: opc.Tree) -> bool { tree.attributes_inside(tree.root()) == 0 }
+/// ```
+pub fn Tree.attributes_inside(t: Tree, e: Element) -> u64 { let all = attributes_within(t, e); all.1 - all.0 }
+
+/// The one element that all others are in.
+///
+/// ```blood
+/// fn is_slide(tree: opc.Tree, slides: opc.Space) -> bool { tree.is(tree.root(), slides, "sld") }
+/// ```
+pub fn Tree.root(t: Tree) -> Element { Element { at: 0 } }
+
+/// Whether an element has this namespace and this name.
+///
+/// ```blood
+/// fn is_run(tree: opc.Tree, e: opc.Element, drawing: opc.Space) -> bool { tree.is(e, drawing, "r") }
+/// ```
+@inline
+pub fn Tree.is(t: Tree, e: Element, space: Space, name: str) -> bool { t.nodes[e.at.to_u64()].space == space && std.bytes.eq(t.name(e), name) }
+
+/// The name without its prefix.
+///
+/// ```blood
+/// fn is_drawing(tree: opc.Tree, e: opc.Element) -> bool { std.bytes.eq(tree.name(e), b"drawing") }
+/// ```
+@inline
+pub fn Tree.name(t: Tree, e: Element) -> [u8] { let n = t.nodes[e.at.to_u64()]; t.xml.view_of()[n.name.to_u64()..n.name_end.to_u64()] }
+
+/// The namespace.
+///
+/// ```blood
+/// fn are_alike(tree: opc.Tree, a: opc.Element, b: opc.Element) -> bool { tree.space(a) == tree.space(b) }
+/// ```
+pub fn Tree.space(t: Tree, e: Element) -> Space { t.nodes[e.at.to_u64()].space }
+
+/// What stands before the name in the tag, such as `a:` in `<a:p>`, or nothing. A new element of the same namespace beside it needs the
+/// same.
+///
+/// ```blood
+/// fn another_break(tree: opc.Tree, e: opc.Element) -> str { "<${std.text.from_utf8_lossy(tree.prefix(e))}br/>" }
+/// ```
+pub fn Tree.prefix(t: Tree, e: Element) -> [u8] { let n = t.nodes[e.at.to_u64()]; t.xml.view_of()[n.from.to_u64() + 1..n.name.to_u64()] }
+
+/// A prefix that an element declares itself. `prefix` and `address` are places in the XML, and the first has no letters for `xmlns`.
+@derive(Copy, Eq, Show)
+pub struct Declared { pub prefix: (u64, u64), pub address: (u64, u64), pub space: Space }
+
+/// The prefixes that an element declares itself, in their order. Those of the elements around it hold inside it too, unless one of these
+/// gives a prefix another meaning.
+///
+/// ```blood
+/// fn declares(tree: opc.Tree, e: opc.Element, prefix: str) -> bool {
+///     for d in tree.declared(e) { if std.bytes.eq(tree.xml()[d.prefix.0..d.prefix.1], prefix) { return true } }
+///     false
+/// }
+/// ```
+pub fn Tree.declared(t: Tree, e: Element) -> Vec<Declared> {
+    let all = attributes_of(t, e.at)
+    let out: Vec<Declared> = []
+    for k in first_from(t.declared, all.0)..first_from(t.declared, all.1) {
+        let a = t.attributes[t.declared[k].to_u64()]
+        if a.means is .Some(space) { out.push(Declared { prefix: (a.name.to_u64(), a.name_end.to_u64()), address: (a.value.to_u64(), a.value_end.to_u64()), space }) }
+    }
+    out
+}
+
+/// Whether an element declares any prefix itself.
+///
+/// ```blood
+/// fn can_go_elsewhere(tree: opc.Tree, e: opc.Element) -> bool { !tree.declares(e) }
+/// ```
+pub fn Tree.declares(t: Tree, e: Element) -> bool {
+    let all = attributes_of(t, e.at)
+    all.0 < all.1 && first_from(t.declared, all.0) < first_from(t.declared, all.1)
+}
+
+/// Where the first number that isn't below `least` is in a list that goes up.
+priv fn first_from(list: Vec<u32>, least: u64) -> u64 {
+    let low: u64 = 0
+    let high = list.len()
+    while low < high { let middle = (low + high) / 2; if list[middle].to_u64() < least { low = middle + 1 } else { high = middle } }
+    low
+}
+
+/// The element that this one is in, or `.None` for the first of the part.
+///
+/// ```blood
+/// fn grandparent(tree: opc.Tree, e: opc.Element) -> Option<opc.Element> { tree.parent(tree.parent(e)?) }
+/// ```
+pub fn Tree.parent(t: Tree, e: Element) -> Option<Element> {
+    let at = t.nodes[e.at.to_u64()].parent
+    if at == NO_NODE { .None } else { .Some(Element { at }) }
+}
+
+/// Elements of a tree, one after the other in the order of the part.
+@derive(Copy)
+pub struct Elements { priv tree: view Tree, priv at: u32, priv end: u32, priv is_deep: bool }
+
+/// The elements directly inside another one.
+///
+/// ```blood
+/// fn count(tree: opc.Tree, e: opc.Element) -> u64 {
+///     let n: u64 = 0
+///     let children = tree.children(e)
+///     while children.next().is_some() { n += 1 }
+///     n
+/// }
+/// ```
+pub fn Tree.children(t: Tree, e: Element) -> Elements { Elements { tree: t, at: e.at + 1, end: t.nodes[e.at.to_u64()].after, is_deep: false } }
+
+/// All elements inside another one, at every depth.
+///
+/// ```blood
+/// fn has_pictures(tree: opc.Tree, drawing: opc.Space) -> bool {
+///     let all = tree.inside(tree.root())
+///     while all.next() is .Some(e) { if tree.is(e, drawing, "blip") { return true } }
+///     false
+/// }
+/// ```
+pub fn Tree.inside(t: Tree, e: Element) -> Elements { Elements { tree: t, at: e.at + 1, end: t.nodes[e.at.to_u64()].after, is_deep: true } }
+
+/// The next element, or `.None` after the last one.
+///
+/// ```blood
+/// fn second(tree: opc.Tree, e: opc.Element) -> Option<opc.Element> { let children = tree.children(e); let _ = children.next(); children.next() }
+/// ```
+@inline
+pub fn Elements.next(mut all: Elements) -> Option<Element> {
+    if all.at >= all.end { return .None }
+    let e = Element { at: all.at }
+    all.at = if all.is_deep { all.at + 1 } else { all.tree.nodes[all.at.to_u64()].after }
+    .Some(e)
+}
+
+/// The first element directly inside another one with this namespace and name.
+///
+/// ```blood
+/// fn has_text(tree: opc.Tree, shape: opc.Element, slides: opc.Space) -> bool { tree.child(shape, slides, "txBody").is_some() }
+/// ```
+pub fn Tree.child(t: Tree, e: Element, space: Space, name: str) -> Option<Element> {
+    let children = t.children(e)
+    while children.next() is .Some(x) { if t.is(x, space, name) { return .Some(x) } }
+    .None
+}
+
+/// The element at the end of a way of names in one namespace, each time the first one with that name.
+///
+/// ```blood
+/// fn shapes(tree: opc.Tree, slides: opc.Space) -> Option<opc.Element> { tree.follow(tree.root(), slides, ["cSld", "spTree"]) }
+/// ```
+pub fn Tree.follow(t: Tree, e: Element, space: Space, names: [str]) -> Option<Element> {
+    let at = e
+    for name in names { at = t.child(at, space, name)? }
+    .Some(at)
+}
+
+/// Where an element stands: its first byte, and the one after its last.
+///
+/// ```blood
+/// fn size(tree: opc.Tree, e: opc.Element) -> u64 { let (from, to) = tree.place(e); to - from }
+/// ```
+pub fn Tree.place(t: Tree, e: Element) -> (u64, u64) { let n = t.nodes[e.at.to_u64()]; (n.from.to_u64(), n.to.to_u64()) }
+
+/// Where the inside of an element stands, between its two tags. For `<a/>`, both places are its end.
+///
+/// ```blood
+/// fn inner(tree: opc.Tree, e: opc.Element) -> [u8] { let (from, to) = tree.place_inside(e); tree.xml()[from..to] }
+/// ```
+pub fn Tree.place_inside(t: Tree, e: Element) -> (u64, u64) { let n = t.nodes[e.at.to_u64()]; (n.open.to_u64(), n.close.to_u64()) }
+
+/// The attributes of a node, as places in the list. Those of the next node start behind them.
+@inline
+priv fn attributes_of(t: Tree, at: u32) -> (u64, u64) {
+    let next = at.to_u64() + 1
+    (t.nodes[at.to_u64()].attributes.to_u64(), if next < t.nodes.len() { t.nodes[next].attributes.to_u64() } else { t.attributes.len() })
+}
+
+/// The same for an element with everything inside it.
+priv fn attributes_within(t: Tree, e: Element) -> (u64, u64) {
+    let n = t.nodes[e.at.to_u64()]
+    (n.attributes.to_u64(), if n.after.to_u64() < t.nodes.len() { t.nodes[n.after.to_u64()].attributes.to_u64() } else { t.attributes.len() })
+}
+
+priv fn find_held(t: Tree, e: Element, space: Space, name: str) -> Option<Held> {
+    let all = attributes_of(t, e.at)
+    for i in all.0..all.1 {
+        let a = t.attributes[i]
+        if a.space == space && a.means.is_none() && std.bytes.eq(t.xml.view_of()[a.name.to_u64()..a.name_end.to_u64()], name) { return .Some(a) }
+    }
+    .None
+}
+
+/// The value of an attribute. `space` is `Space.other()` for one without a prefix, such as `name`, and the namespace for one like `r:id`.
+///
+/// ```blood
+/// fn shape_name(tree: opc.Tree, e: opc.Element) -> str { tree.attribute(e, opc.Space.other(), "name") ?? "" }
+/// ```
+pub fn Tree.attribute(t: Tree, e: Element, space: Space, name: str) -> Option<str> {
+    let a = find_held(t, e, space, name)?
+    .Some(attribute_text(t.xml.view_of()[a.value.to_u64()..a.value_end.to_u64()]))
+}
+
+/// Where the value of an attribute stands, without its quotation marks.
+///
+/// ```blood
+/// fn is_long(tree: opc.Tree, e: opc.Element) -> bool {
+///     if tree.attribute_place(e, opc.Space.other(), "name") is .Some((from, to)) { to - from > 255 } else { false }
+/// }
+/// ```
+pub fn Tree.attribute_place(t: Tree, e: Element, space: Space, name: str) -> Option<(u64, u64)> {
+    let a = find_held(t, e, space, name)?
+    .Some((a.value.to_u64(), a.value_end.to_u64()))
+}
+
+/// The values of all attributes in one namespace, of an element and of everything in it. Those in the namespace of relations are the
+/// IDs that it uses, as `r:id`, `r:embed` and `r:link` do.
+///
+/// ```blood
+/// fn uses(tree: opc.Tree, e: opc.Element, relations: opc.Space, id: str) -> bool { tree.values_in(e, relations).contains(id) }
+/// ```
+pub fn Tree.values_in(t: Tree, e: Element, space: Space) -> Vec<str> {
+    let all = attributes_within(t, e)
+    let out: Vec<str> = []
+    for i in all.0..all.1 {
+        let a = t.attributes[i]
+        if a.space == space && a.means.is_none() { out.push(attribute_text(t.xml.view_of()[a.value.to_u64()..a.value_end.to_u64()])) }
+    }
+    out
+}
+
+/// The text directly inside an element, as `Cursor.text` gives it.
+///
+/// ```blood
+/// fn words(tree: opc.Tree, run: opc.Element, drawing: opc.Space) -> str {
+///     if tree.child(run, drawing, "t") is .Some(t) { tree.text(t) } else { "" }
+/// }
+/// ```
+pub fn Tree.text(t: Tree, e: Element) -> str {
+    let n = t.nodes[e.at.to_u64()]
+    let out = std.bytes.Bytes.new()
+    let from = n.open.to_u64()
+    let children = t.children(e)
+    while children.next() is .Some(x) {
+        let (start, end) = t.place(x)
+        push_texts(t.xml.view_of()[from..start], mut out)
+        from = end
+    }
+    push_texts(t.xml.view_of()[from..n.close.to_u64()], mut out)
+    out.into_str_lossy()
+}
+
+/// The texts between two tags. Comments and processing instructions can stand between them.
+priv fn push_texts(raw: [u8], mut out: std.bytes.Bytes) {
+    let at: u64 = 0
+    while at < raw.len {
+        let next = std.bytes.find_byte(raw, at, raw.len, '<')
+        push_text_of(raw[at..next], true, mut out)
+        if next == raw.len { return }
+        let rest = raw[next..raw.len]
+        let is_cdata = std.bytes.starts_with(rest, b"<![CDATA[")
+        let end: [u8] = if is_cdata { "]]>" } else if std.bytes.starts_with(rest, b"<!--") { "-->" } else { "?>" }
+        let to = std.bytes.find(raw, next, raw.len, end)
+        if is_cdata { push_text_of(raw[next + 9..to], false, mut out) }
+        at = std.num.min(to + end.len, raw.len)
+    }
+}
+
+/// Changes to the XML of a tree. Nothing happens before `Cuts.apply`, so the places of the tree stay right until then.
+///
+/// ```blood
+/// /// The part without its pictures.
+/// fn without_pictures(tree: opc.Tree, slides: opc.Space) -> Vec<u8> {
+///     let cuts = opc.Cuts.new()
+///     let all = tree.inside(tree.root())
+///     while all.next() is .Some(e) { if tree.is(e, slides, "pic") { cuts.remove(tree, e) } }
+///     cuts.apply(tree)
+/// }
+/// ```
+pub struct Cuts {
+    priv pieces: Vec<Piece>
+    /// The places of the pieces in the order in which they go into the XML, for as many as there were when somebody asked.
+    priv order: Vec<u64>
+}
+
+/// With `into`, the piece goes into an element that is written as `<a/>` and has to open for it.
+priv struct Piece { from: u64, to: u64, new: str, into: Option<Element> }
+
+/// No changes yet.
+///
+/// ```blood
+/// fn untouched(tree: opc.Tree) -> bool { let none = opc.Cuts.new(); std.bytes.eq(none.apply(tree), tree.xml()) }
+/// ```
+pub fn Cuts.new() -> Cuts { Cuts { pieces: [], order: [] } }
+
+/// Whether there are any changes.
+///
+/// ```blood
+/// assert opc.Cuts.new().is_empty()
+/// ```
+pub fn Cuts.is_empty(c: Cuts) -> bool { c.pieces.is_empty() }
+
+/// Puts `new` in place of what stands between two places of the tree, or in between when they are the same. Several changes at one
+/// place keep their order. A change inside a larger one does nothing, because what it changes goes.
+///
+/// ```blood
+/// fn put_before(mut cuts: opc.Cuts, tree: opc.Tree, e: opc.Element, move xml: str) { let (at, _) = tree.place(e); cuts.replace(at, at, move xml) }
+/// ```
+pub fn Cuts.replace(mut c: Cuts, from: u64, to: u64, move new: str) { c.pieces.push(Piece { from, to, new, into: .None }) }
+
+/// Takes an element away, with everything inside it.
+///
+/// ```blood
+/// fn drop_extensions(mut cuts: opc.Cuts, tree: opc.Tree, slides: opc.Space) {
+///     if tree.child(tree.root(), slides, "extLst") is .Some(e) { cuts.remove(tree, e) }
+/// }
+/// ```
+pub fn Cuts.remove(mut c: Cuts, t: Tree, e: Element) { let (from, to) = t.place(e); c.replace(from, to, "") }
+
+/// Puts XML at the end of an element, behind what is inside it.
+///
+/// ```blood
+/// fn add_break(mut cuts: opc.Cuts, tree: opc.Tree, paragraph: opc.Element) { cuts.append(tree, paragraph, "<a:br/>") }
+/// ```
+pub fn Cuts.append(mut c: Cuts, t: Tree, e: Element, move new: str) {
+    let (open, close) = t.place_inside(e)
+    let (_, to) = t.place(e)
+    if close != to { c.replace(close, close, new) } else { c.pieces.push(Piece { from: open - 2, to: open, new, into: .Some(e) }) }
+}
+
+/// Gives an attribute without a prefix another value, or adds it.
+///
+/// ```blood
+/// fn rename(mut cuts: opc.Cuts, tree: opc.Tree, e: opc.Element, name: str) { cuts.set_attribute(tree, e, "name", name) }
+/// ```
+pub fn Cuts.set_attribute(mut c: Cuts, t: Tree, e: Element, name: str, value: str) {
+    if t.attribute_place(e, Space.other(), name) is .Some((from, to)) {
+        // A value between single quotes can hold a double one, and the other way round, so both are written as references.
+        c.replace(from, to, escape_attribute(value).replace("'", "&apos;"))
+        return
+    }
+    let at = t.nodes[e.at.to_u64()].name_end.to_u64()
+    c.replace(at, at, " $name=\"${escape_attribute(value)}\"")
+}
+
+/// Takes an attribute away, if it is there.
+///
+/// ```blood
+/// fn show(mut cuts: opc.Cuts, tree: opc.Tree, slide: opc.Element) { cuts.remove_attribute(tree, slide, opc.Space.other(), "show") }
+/// ```
+pub fn Cuts.remove_attribute(mut c: Cuts, t: Tree, e: Element, space: Space, name: str) {
+    let .Some(a) = find_held(t, e, space, name) else { return }
+    // Its prefix, and the spaces before it.
+    let from = a.name.to_u64()
+    while t.xml[from - 1] > ' ' { from -= 1 }
+    while t.xml[from - 1] <= ' ' { from -= 1 }
+    c.replace(from, a.value_end.to_u64() + 1, "")
+}
+
+/// How many bytes `Cuts.apply` gives, before it makes them.
+///
+/// ```blood
+/// fn grows_too_much(mut cuts: opc.Cuts, tree: opc.Tree) -> bool { cuts.length(tree) > 2 * tree.xml().len }
+/// ```
+pub fn Cuts.length(mut c: Cuts, t: Tree) -> u64 {
+    put_in_order(mut c, t)
+    let out = Joined { bytes: [], length: 0, is_counted: true }
+    join(c, t, mut out)
+    out.length
+}
+
+/// The XML with all changes in it.
+///
+/// ```blood
+/// fn save(mut change: opc.Change, part: opc.PartName, tree: opc.Tree, mut cuts: opc.Cuts) fails { opc.Refused } {
+///     if !cuts.is_empty() { change.replace(part, cuts.apply(tree))? }
+/// }
+/// ```
+pub fn Cuts.apply(mut c: Cuts, t: Tree) -> Vec<u8> {
+    let out = Joined { bytes: Vec.with_capacity<u8>(c.length(t)), length: 0, is_counted: false }
+    join(c, t, mut out)
+    out.bytes
+}
+
+/// What is only put in comes before what replaces something at the same place, and the largest of those comes first.
+priv fn put_in_order(mut c: Cuts, t: Tree) {
+    if c.order.len() == c.pieces.len() { return }
+    let order: Vec<(u64, bool, u64, u64)> = [(c.pieces[i].from, c.pieces[i].to > c.pieces[i].from, t.xml.len() - c.pieces[i].to, i) for i in 0..c.pieces.len()]
+    order.sort()
+    c.order = [x.3 for x in order]
+}
+
+/// The XML that is being made, or only its length.
+priv struct Joined { bytes: Vec<u8>, length: u64, is_counted: bool }
+
+priv fn Joined.push(mut out: Joined, piece: [u8]) { out.length += piece.len; if !out.is_counted { out.bytes.push_bytes(piece) } }
+
+priv fn join(c: Cuts, t: Tree, mut out: Joined) {
+    let copied: u64 = 0
+    // The `<a/>` that is open now. All that goes into it stands in a row.
+    let open: Option<Element> = .None
+    for i in c.order {
+        let p = c.pieces[i]
+        if open.is_some() && p.into == open { out.push(p.new); continue }
+        close_tag(t, open, mut out)
+        open = .None
+        if p.from < copied { continue }
+        out.push(t.xml.view_of()[copied..p.from])
+        if p.into.is_some() { out.push(">"); open = p.into }
+        out.push(p.new)
+        copied = p.to
+    }
+    close_tag(t, open, mut out)
+    out.push(t.xml.view_of()[copied..t.xml.len()])
+}
+
+priv fn close_tag(t: Tree, e: Option<Element>, mut out: Joined) {
+    let .Some(e) = e else { return }
+    let n = t.nodes[e.at.to_u64()]
+    out.push("</")
+    out.push(t.xml.view_of()[n.from.to_u64() + 1..n.name_end.to_u64()])
+    out.push(">")
+}

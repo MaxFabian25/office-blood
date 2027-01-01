@@ -1,0 +1,327 @@
+{
+  "lineage": "b8437455-b0ec-43fd-84bc-1e6563557df2",
+  "export_id": "af135bc2142ef8ff26a00b5606cf352c978512b9c44ccbce18504d7ff2249e94",
+  "committed_at": "2026-11-18T22:57:17Z",
+  "width": 9144000,
+  "height": 5143500,
+  "theme": {
+    "title_font": "Arial",
+    "body_font": "Arial",
+    "foreground": [23, 36, 60],
+    "background": [255, 255, 255],
+    "accent": [49, 91, 166]
+  },
+  "sections": [
+    {
+      "id": "review",
+      "name": "Service review",
+      "slides": [
+        {
+          "id": "service",
+          "layout": "content",
+          "title": {
+            "rect": { "x": 406400, "y": 228600, "w": 8331200, "h": 711200 },
+            "text": {
+              "runs": {
+                "Uniform": {
+                  "style": {
+                    "face": { "family": "Arial", "measured": null },
+                    "points_hundredths": 2000,
+                    "color": [23, 36, 60],
+                    "bold": false,
+                    "italic": false,
+                    "language": "en-GB"
+                  },
+                  "paragraphs": [
+                    {
+                      "lines": ["More requests closed on the first visit"],
+                      "align": "Left"
+                    }
+                  ]
+                }
+              },
+              "insets": [0, 0, 0, 0],
+              "policy": "Planned",
+              "anchor": "Top"
+            }
+          },
+          "number": {
+            "rect": { "x": 7924800, "y": 4546600, "w": 812800, "h": 457200 },
+            "text": {
+              "runs": {
+                "Uniform": {
+                  "style": {
+                    "face": { "family": "Arial", "measured": null },
+                    "points_hundredths": 1000,
+                    "color": [73, 86, 109],
+                    "bold": false,
+                    "italic": false,
+                    "language": "en-GB"
+                  },
+                  "paragraphs": [{ "lines": ["1"], "align": "Left" }]
+                }
+              },
+              "insets": [0, 0, 0, 0],
+              "policy": "Planned",
+              "anchor": "Top"
+            }
+          },
+          "source": {
+            "rect": { "x": 406400, "y": 4546600, "w": 7315200, "h": 457200 },
+            "text": {
+              "runs": {
+                "Uniform": {
+                  "style": {
+                    "face": { "family": "Arial", "measured": null },
+                    "points_hundredths": 1000,
+                    "color": [73, 86, 109],
+                    "bold": false,
+                    "italic": false,
+                    "language": "en-GB"
+                  },
+                  "paragraphs": [
+                    {
+                      "lines": ["Source: illustrative service records"],
+                      "align": "Left"
+                    }
+                  ]
+                }
+              },
+              "insets": [0, 0, 0, 0],
+              "policy": "Planned",
+              "anchor": "Top"
+            }
+          },
+          "tracker": [],
+          "parts": [
+            {
+              "id": "first-visit",
+              "role": "exhibit",
+              "rect": { "x": 406400, "y": 1016000, "w": 4191000, "h": 3048000 },
+              "description": "First-visit resolutions rose from 62 to 74 per 100 requests.",
+              "decorative": false,
+              "content": {
+                "Chart": {
+                  "direction": "Column",
+                  "series": [
+                    {
+                      "id": "closed",
+                      "label": "Closed on first visit",
+                      "fill": [23, 107, 104]
+                    }
+                  ],
+                  "rows": [
+                    { "id": "q1", "category": "Q1", "values": [62.0] },
+                    { "id": "q2", "category": "Q2", "values": [74.0] }
+                  ],
+                  "number_format": "General"
+                }
+              }
+            },
+            {
+              "id": "takeaway",
+              "role": "body",
+              "rect": { "x": 5003800, "y": 1193800, "w": 3556000, "h": 685800 },
+              "description": null,
+              "decorative": false,
+              "content": {
+                "Text": {
+                  "runs": {
+                    "Uniform": {
+                      "style": {
+                        "face": { "family": "Arial", "measured": null },
+                        "points_hundredths": 1200,
+                        "color": [23, 36, 60],
+                        "bold": false,
+                        "italic": false,
+                        "language": "en-GB"
+                      },
+                      "paragraphs": [
+                        {
+                          "lines": [
+                            "The intake team recorded the fault before dispatch."
+                          ],
+                          "align": "Left"
+                        }
+                      ]
+                    }
+                  },
+                  "insets": [0, 0, 0, 0],
+                  "policy": "Planned",
+                  "anchor": "Top"
+                }
+              }
+            },
+            {
+              "id": "counts",
+              "role": "exhibit",
+              "rect": {
+                "x": 5003800,
+                "y": 2082800,
+                "w": 3429000,
+                "h": 1219200
+              },
+              "description": "First-visit resolutions per 100 requests, by quarter.",
+              "decorative": false,
+              "content": {
+                "Table": {
+                  "header_rows": 1,
+                  "columns": [
+                    { "id": "period", "width": 1524000 },
+                    { "id": "resolved", "width": 1905000 }
+                  ],
+                  "rows": [
+                    {
+                      "id": "header",
+                      "height": 406400,
+                      "cells": [
+                        {
+                          "runs": {
+                            "Uniform": {
+                              "style": {
+                                "face": { "family": "Arial", "measured": null },
+                                "points_hundredths": 1200,
+                                "color": null,
+                                "bold": true,
+                                "italic": false,
+                                "language": "en-GB"
+                              },
+                              "paragraphs": [
+                                { "lines": ["Quarter"], "align": "Left" }
+                              ]
+                            }
+                          },
+                          "insets": [76200, 38100, 76200, 38100],
+                          "policy": "Native",
+                          "anchor": "Top"
+                        },
+                        {
+                          "runs": {
+                            "Uniform": {
+                              "style": {
+                                "face": { "family": "Arial", "measured": null },
+                                "points_hundredths": 1200,
+                                "color": null,
+                                "bold": true,
+                                "italic": false,
+                                "language": "en-GB"
+                              },
+                              "paragraphs": [
+                                {
+                                  "lines": ["Resolved per 100"],
+                                  "align": "Left"
+                                }
+                              ]
+                            }
+                          },
+                          "insets": [76200, 38100, 76200, 38100],
+                          "policy": "Native",
+                          "anchor": "Top"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "q1",
+                      "height": 406400,
+                      "cells": [
+                        {
+                          "runs": {
+                            "Uniform": {
+                              "style": {
+                                "face": { "family": "Arial", "measured": null },
+                                "points_hundredths": 1200,
+                                "color": [23, 36, 60],
+                                "bold": false,
+                                "italic": false,
+                                "language": "en-GB"
+                              },
+                              "paragraphs": [
+                                { "lines": ["Q1"], "align": "Left" }
+                              ]
+                            }
+                          },
+                          "insets": [76200, 38100, 76200, 38100],
+                          "policy": "Native",
+                          "anchor": "Top"
+                        },
+                        {
+                          "runs": {
+                            "Uniform": {
+                              "style": {
+                                "face": { "family": "Arial", "measured": null },
+                                "points_hundredths": 1200,
+                                "color": [23, 36, 60],
+                                "bold": false,
+                                "italic": false,
+                                "language": "en-GB"
+                              },
+                              "paragraphs": [
+                                { "lines": ["62"], "align": "Left" }
+                              ]
+                            }
+                          },
+                          "insets": [76200, 38100, 76200, 38100],
+                          "policy": "Native",
+                          "anchor": "Top"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "q2",
+                      "height": 406400,
+                      "cells": [
+                        {
+                          "runs": {
+                            "Uniform": {
+                              "style": {
+                                "face": { "family": "Arial", "measured": null },
+                                "points_hundredths": 1200,
+                                "color": [23, 36, 60],
+                                "bold": false,
+                                "italic": false,
+                                "language": "en-GB"
+                              },
+                              "paragraphs": [
+                                { "lines": ["Q2"], "align": "Left" }
+                              ]
+                            }
+                          },
+                          "insets": [76200, 38100, 76200, 38100],
+                          "policy": "Native",
+                          "anchor": "Top"
+                        },
+                        {
+                          "runs": {
+                            "Uniform": {
+                              "style": {
+                                "face": { "family": "Arial", "measured": null },
+                                "points_hundredths": 1200,
+                                "color": [23, 36, 60],
+                                "bold": false,
+                                "italic": false,
+                                "language": "en-GB"
+                              },
+                              "paragraphs": [
+                                { "lines": ["74"], "align": "Left" }
+                              ]
+                            }
+                          },
+                          "insets": [76200, 38100, 76200, 38100],
+                          "policy": "Native",
+                          "anchor": "Top"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "notes": [
+            "Compare the two quarters, then explain what changed at intake."
+          ]
+        }
+      ]
+    }
+  ]
+}

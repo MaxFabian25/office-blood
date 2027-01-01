@@ -1,0 +1,42 @@
+/// What a deck may cost at most, so that a small hostile one can't use up the memory or the time of its reader.
+namespace pptx_blood
+
+/// The limits for one deck. An honest file passes the defaults, and a caller can change each of them.
+///
+/// ```blood
+/// let few = pptx_blood.Limits { chart_cells: 1000, ..pptx_blood.Limits {} }
+/// assert few.package.file_bytes == 536870912
+/// ```
+@derive(Eq, Show)
+pub struct Limits {
+    /// The limits for the file and its parts. A slide is held as a whole while it is read or changed, so a part may have 64 MB, 1 million
+    /// elements and attributes, and 25,000 relations. The largest one in 907 public decks has 1.7 MB and 163,086, and another one has 80
+    /// relations.
+    pub package: opc.Limits = package_limits()
+    /// The XML of all parts together, unpacked: 128 MB. The public deck with the most has 7 MB.
+    pub xml_bytes: u64 = 134217728
+    /// The lists of relations among them, unpacked: 16 MB, because each relation takes longer than other XML. The public deck with the most
+    /// has 96 KB. The names that they can stand for may have four times as many bytes, since a short target in a long folder means a long name.
+    pub relation_bytes: u64 = 16777216
+    /// The elements and attributes that one call reads: 4 million. A part that it changes counts again, because it reads what came out. Going
+    /// past 16 of them once more counts as one, and so does comparing or copying 256 bytes. A shape, a paragraph, a piece of text, a cell or a
+    /// row that the call gives back counts as ten, because it takes as much memory, and a number of a chart as one.
+    pub elements: u64 = 4000000
+    /// The names, categories and values of one chart: 100,000.
+    pub chart_cells: u64 = 100000
+    /// The bytes that one call writes into parts or repeats, such as the look of a word for each new line, or the address of a link that many
+    /// words share, and what a deck keeps of its layouts: 64 MB. A deck holds as much of the parts that were changed unpacked, for the next
+    /// change to them, and packs the others.
+    pub repeated: u64 = 67108864
+}
+
+priv fn package_limits() -> opc.Limits { opc.Limits { whole_bytes: 67108864, relations: 25000, elements: 1000000, ..opc.Limits {} } }
+
+/// Limits for a host with 128 MB for everything, such as a Cloudflare Worker: a file of 20 MB.
+///
+/// ```blood
+/// assert pptx_blood.Limits.worker().package.file_bytes == 20971520
+/// ```
+pub fn Limits.worker() -> Limits {
+    Limits { package: opc.Limits { whole_bytes: 16777216, relations: 10000, elements: 250000, ..opc.Limits.worker() }, xml_bytes: 33554432, relation_bytes: 4194304, elements: 500000, chart_cells: 50000, repeated: 8388608 }
+}

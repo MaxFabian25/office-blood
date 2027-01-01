@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Everything, and the slow tests with their largest files.
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A push never takes the place of a daily run or one by hand that waits.
+  group: ci-${{ github.run_attempt == 1 && (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Anybody can open a pull request here, so every job runs on GitHub's own machines and gets no secret.
+  verify:
+    name: Verify on ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: macos-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    # The tests take about 100 minutes on a busy computer with 11 cores, and these machines have three or four.
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The audit and the choice of the tests below compare with the commit before.
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      # It fails only for a notice that the change brings in, because new ones about old packages come at any hour.
+      - run: bunx --no-install --bun effect-config audit
+      # Zig's server can take ten minutes for the 55 MB.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/blood-toolchain
+          key: blood-toolchain-${{ matrix.target }}-${{ hashFiles('scripts/blood.ts') }}
+      # The public files that the tests read, at the commits that the script names.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.tool_cache }}/office-blood-files
+          key: office-blood-files-${{ hashFiles('scripts/files.ts') }}
+      # GitHub's machines start empty. The store of the last run saves most of the checks and the tests in Blood.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: store
+        with:
+          path: ${{ runner.temp }}/blood-store
+          key: blood-store-${{ matrix.target }}-${{ hashFiles('scripts/blood.ts') }}-${{ hashFiles('**/*.blood') }}
+          restore-keys: blood-store-${{ matrix.target }}-${{ hashFiles('scripts/blood.ts') }}-
+      - run: bun run check && bun run format:check
+        env:
+          BLOOD_DB: ${{ runner.temp }}/blood-store
+      # A pull request runs what its change can affect, and every other run everything, also the slow tests with their largest files.
+      - run: bunx --no-install effect-config tests
+        env:
+          BLOOD_DB: ${{ runner.temp }}/blood-store
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.store.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/blood-store
+          key: ${{ steps.store.outputs.cache-primary-key }}

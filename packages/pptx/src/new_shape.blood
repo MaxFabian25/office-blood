@@ -1,0 +1,419 @@
+/// New shapes: words, forms, lines, pictures, tables and groups.
+namespace pptx_blood
+
+/// A shape to add.
+@derive(Eq, Show)
+pub struct NewShape {
+    /// How PowerPoint lists it among the shapes of the slide.
+    pub name: str
+    pub description: Description
+    /// In a group it counts from the upper left corner of the group. `.None` only with a `place`, which then says it.
+    pub area: Option<Area>
+    pub holds: New
+    /// The place of the layout that it fills, such as the one for the title. Words then look as the layout says where they say nothing.
+    pub place: Option<PlaceId> = .None
+    pub angle: Option<Angle> = .None
+    /// Whether left and right have changed places.
+    pub is_mirrored: bool = false
+    /// Whether above and below have. A line goes from the upper left to the lower right, and with this to the upper right.
+    pub is_upside_down: bool = false
+    /// Names and values for programs. PowerPoint keeps them and shows them nowhere.
+    pub tags: Vec<(str, str)> = []
+    /// By which PowerPoint knows the shape in another version of the slide. A shape needs none.
+    pub id: Option<std.Uuid> = .None
+}
+
+/// What a screen reader says about a shape.
+@derive(Eq, Show)
+pub enum Description {
+    Says(str)
+    /// Nothing, because the shape is there for looks only.
+    Decorative
+    /// The words in the shape itself. For a picture or a line, PowerPoint notes that a description is missing.
+    Itself
+}
+
+/// What a new shape holds. A later version can have more, which a `match` takes that leaves some out and ends with `_`.
+@derive(Eq, Show)
+pub enum New {
+    Text(Text)
+    /// A form, with a colour in it, a line around it and words on it, or without them.
+    Preset { preset: Preset, fill: Option<Color> = .None, line: Option<Stroke> = .None, text: Option<Text> = .None }
+    /// A straight line from one corner of the area to the other.
+    Line(Stroke)
+    /// Without a crop, the picture fills its area and loses as much on both sides as it has too much, so nothing looks stretched.
+    Picture { picture: MediaId, crop: Option<Crop> = .None }
+    Table(Table)
+    Chart(NewChart)
+    Group(Vec<NewShape>)
+}
+
+/// A form that PowerPoint draws. A later version can have more, which a `match` takes that leaves some out and ends with `_`.
+@derive(Copy, Eq, Show)
+pub enum Preset { Rectangle, RoundedRectangle, Ellipse, Triangle, Diamond, RightArrow, Chevron }
+
+/// How a line looks.
+@derive(Copy, Eq, Show)
+pub struct Stroke { pub color: Color, pub width: Length, pub dash: Option<Dash> = .None }
+
+/// How a line is broken.
+@derive(Copy, Eq, Show)
+pub enum Dash { Solid, Dash, Dot, DashDot }
+
+/// How much of a picture is cut off on each side.
+@derive(Copy, Eq, Show)
+pub struct Crop {
+    pub left: Percent = Percent { thousandths: 0 }
+    pub top: Percent = Percent { thousandths: 0 }
+    pub right: Percent = Percent { thousandths: 0 }
+    pub bottom: Percent = Percent { thousandths: 0 }
+}
+
+/// Puts a shape on a slide, above those that are there.
+///
+/// ```blood
+/// /// A line in the first colour of the theme, half an inch below the upper side.
+/// fn underline(mut deck: pptx_blood.Deck, slide: pptx_blood.SlideId, width: pptx_blood.Length) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     let (.Some(zero), .Some(half), .Some(thin)) = (pptx_blood.Length.emu(0), pptx_blood.Length.points(36.0), pptx_blood.Length.points(1.5)) else { return }
+///     let line = pptx_blood.New.Line(pptx_blood.Stroke { color: .Theme(.Accent1), width: thin })
+///     let _ = deck.add_shape(slide, pptx_blood.NewShape { name: "Line", description: .Decorative, area: pptx_blood.Area.of(zero, half, width, zero), holds: line })?
+/// }
+/// ```
+pub fn Deck.add_shape(mut d: Deck, slide: SlideId, shape: NewShape) -> ShapeId fails { FileRefusal, ChangeRefusal } {
+    let before = begin(mut d)
+    try { place_shape(mut d, slide, shape)? } catch {
+        FileRefusal { code, part, at, message } => { take_back(mut d, before); fail FileRefusal { code, part, at, message } },
+        ChangeRefusal { code, slide, shape, message } => { take_back(mut d, before); fail ChangeRefusal { code, slide, shape, message } },
+    }
+}
+
+priv fn place_shape(mut d: Deck, slide: SlideId, shape: NewShape) -> ShapeId fails { FileRefusal, ChangeRefusal } {
+    let k = d.known
+    let b = new_budget(d.limits)
+    let w = start_work(mut d, b, slide)?
+    let name = name_of(d, slide.part)
+    let layout = layout_of(d, relations_of(d, name)?)
+    let tree = w.t.follow(w.t.root(), k.p, ["cSld", "spTree"])
+    settle(d, b)?
+    let .Some(tree) = tree else { fail bad_part(name.text(), 0, "it has no list of shapes") }
+    // The places that shapes of the slide fill already.
+    let at = place_of_layout(d, layout)
+    let filled = Vec.filled<bool>(if at is .Some(at) { d.layouts[at.to_u64()].marks.len() } else { 0 }, false)
+    if shape.place.is_some() && at is .Some(at) {
+        for e in shapes_in(w.t, k, tree) {
+            if place_mark(w.t, k, e) is .Some(mark) && matching(b, d.layouts[at.to_u64()], mark_of(w.t, mark)) is .Some(place) { filled[place.at.to_u64()] = true }
+        }
+    }
+    settle(d, b)?
+    check_shape(d, shape, layout, mut filled, w.number, 0)?
+    let canvas = new_canvas(slide.part, w.number, w.t.pen(tree))
+    if shape.place is .Some(place) { canvas.places = marks_xml(d, b, place.layout)? }
+    let all = w.t.inside(w.t.root())
+    while all.next() is .Some(e) { if w.t.is(e, k.p, "cNvPr") && number(plain(w.t, e, "id")) is .Some(n) { canvas.taken.push(n); canvas.last = std.num.max(canvas.last, n) } }
+    canvas.taken.sort()
+    // PowerPoint takes numbers up to 2147483647.
+    if canvas.last > 0x7f000000 { canvas.last = 1 }
+    push_shape(mut d, b, mut canvas, shape)?
+    if w.t.child(tree, k.p, "extLst") is .Some(end) { w.cuts.put_before(w.t, end, canvas.xml) } else { w.cuts.append(w.t, tree, canvas.xml) }
+    let last = count_shapes(w.t, k, tree)
+    keep_shapes(mut d, b, w, last + count_new(shape))?
+    ShapeId { slide, at: last + if d.gone.lookup(slide.part) is .Some(gone) { gone.len().to_u32() } else { 0 } }
+}
+
+/// Keeps the change to a slide once it is clear that whoever reads the slide finds so many shapes.
+priv fn keep_shapes(mut d: Deck, b: Budget, move w: Work, count: u32) fails { FileRefusal } {
+    let part = w.slide.part
+    let (now, loose) = read_back(d, b, w)?
+    let found = if now.follow(now.root(), d.known.p, ["cSld", "spTree"]) is .Some(tree) { count_shapes(now, d.known, tree) } else { 0 }
+    settle(d, b)?
+    if found != count { fail not_found(d, part) }
+    let done = changed_part(d, b, part, now, loose)?
+    keep(mut d, done)?
+}
+
+priv fn count_shapes(t: PartXml, k: Known, group: opc.Element) -> u32 {
+    let out: u32 = 0
+    for e in shapes_in(t, k, group) { out += 1 + if t.is(e, k.p, "grpSp") { count_shapes(t, k, e) } else { 0 } }
+    out
+}
+
+priv fn count_new(s: NewShape) -> u32 {
+    let out: u32 = 1
+    if s.holds is .Group(inside) { for x in inside { out += count_new(x) } }
+    out
+}
+
+/// Takes a shape from a slide, with the parts that only it uses. Lines that were fastened to it stay where they are. It is refused when
+/// the shape takes part in an animation.
+///
+/// ```blood
+/// /// Takes the empty places away, which nobody sees in a show.
+/// fn tidy(mut deck: pptx_blood.Deck, slide: pptx_blood.SlideId) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     for shape in deck.read(slide)?.shapes { if shape.place.is_some() && shape.holds is .Text(text) && text.words().len() == 0 { deck.remove_shape(shape.id)? } }
+/// }
+/// ```
+pub fn Deck.remove_shape(mut d: Deck, shape: ShapeId) fails { FileRefusal, ChangeRefusal } {
+    let k = d.known
+    let b = new_budget(d.limits)
+    let w = start_work(mut d, b, shape.slide)?
+    let e = find_shape(d, b, mut w, shape)?
+    let count = 1 + if w.t.is(e, k.p, "grpSp") { count_shapes(w.t, k, e) } else { 0 }
+    // Two forms of it, for new programs and for old ones, go together.
+    let out = e
+    while w.t.parent(out) is .Some(form) && w.t.space(form) == k.mc && is_alone(w.t, form) && w.t.parent(form) is .Some(both) { out = both }
+    let (from, to) = w.t.place(out)
+    let numbers = std.BTreeMap.new<str, bool>()
+    let inside = w.t.inside(e)
+    while inside.next() is .Some(x) { if w.t.is(x, k.p, "cNvPr") && plain(w.t, x, "id") is .Some(id) { numbers.insert(id, true) } }
+    let all = w.t.inside(w.t.root())
+    while all.next() is .Some(x) {
+        let (at, _) = w.t.place(x)
+        if at >= from && at < to { continue }
+        // Some decks give one number to two shapes.
+        if w.t.is(x, k.p, "cNvPr") { let _ = numbers.remove(plain(w.t, x, "id") ?? "") }
+    }
+    for x in w.t.inside(w.t.root()).listed() {
+        let (at, _) = w.t.place(x)
+        if at >= from && at < to { continue }
+        if (w.t.is(x, k.a, "stCxn") || w.t.is(x, k.a, "endCxn")) && numbers.contains(plain(w.t, x, "id") ?? "") { w.cuts.remove(w.t, x) }
+        if w.t.space(x) == k.p && numbers.contains(plain(w.t, x, "spid") ?? "") { fail refuse(d, b, w, .UsedElsewhere, "takes part in an animation. Take it out of the animation in PowerPoint first.")? }
+    }
+    for id in w.t.values_in(out, k.r) { w.loose.push(id.clone()) }
+    let _ = drop_old_form(k, mut w, out, from, to, .None)
+    w.cuts.remove(w.t, out)
+    keep(mut d, finish_work(d, b, w)?)?
+    // The IDs of the other shapes go on meaning the same ones.
+    let gone = if d.gone.remove(shape.slide.part) is .Some(gone) { gone } else { Set.new<u32>() }
+    let at = shape.at
+    for _ in 0..count { while gone.contains(at) { at += 1 }; let _ = gone.insert(at) }
+    d.gone.insert(shape.slide.part, gone)
+}
+
+priv fn is_alone(t: PartXml, form: opc.Element) -> bool { let children = t.children(form); let _ = children.next(); children.next().is_none() }
+
+// ---- Checks, before anything changes
+
+/// Refuses a shape that can't be written. `filled` says which places of the layout have something, and gets the one of this shape.
+priv fn check_shape(d: Deck, s: NewShape, layout: Option<LayoutId>, mut filled: Vec<bool>, number: u32, depth: u64) fails { FileRefusal, ChangeRefusal } {
+    let on = Option.Some(number)
+    check_text(s.name, on, s.name)?
+    if s.description is .Says(words) { check_text(words, on, s.name)? }
+    check_tags(s.tags, on, s.name)?
+    if s.place is .Some(place) { check_place(d, s, place, layout, mut filled, number, depth)? } else if s.area.is_none() {
+        fail refuse_change(.OutOfRange, on, s.name, "The new shape \"${opc.short(s.name)}\" has no area. Only one that fills a place of the layout can do without.")
+    }
+    match s.holds {
+        .Text(text) => check_text_of(d, text, on, s.name)?,
+        .Preset { fill, line, text, .. } => {
+            check_color(fill, on, s.name)?
+            if line is .Some(stroke) { check_stroke(stroke, on, s.name)? }
+            if text is .Some(text) { check_text_of(d, text, on, s.name)? }
+        },
+        .Line(stroke) => check_stroke(stroke, on, s.name)?,
+        .Picture { picture, crop } => {
+            check_media(d, picture)?
+            if crop is .Some(c) && (c.left.thousandths + c.right.thousandths >= 100000 || c.top.thousandths + c.bottom.thousandths >= 100000) {
+                fail refuse_change(.OutOfRange, on, s.name, "The crop of \"${opc.short(s.name)}\" leaves nothing of the picture.")
+            }
+        },
+        .Table(table) => {
+            if s.angle.is_some() || s.is_mirrored || s.is_upside_down { fail refuse_change(.OutOfRange, on, s.name, "The table \"${opc.short(s.name)}\" is turned or mirrored, and PowerPoint can't do that with a table.") }
+            for row in table.rows { for cell in row.cells { check_text_of(d, cell.text, on, s.name)?; check_color(cell.fill, on, s.name)? } }
+        },
+        .Chart(chart) => {
+            if s.angle.is_some() || s.is_mirrored || s.is_upside_down { fail refuse_change(.OutOfRange, on, s.name, "The chart \"${opc.short(s.name)}\" is turned or mirrored, and PowerPoint can't do that with a chart.") }
+            check_chart(d, chart, number, s.name)?
+        },
+        .Group(inside) => {
+            if depth >= 32 { fail refuse_change(.OutOfRange, on, s.name, "The group \"${opc.short(s.name)}\" stands in more than 32 others.") }
+            for x in inside { check_shape(d, x, layout, mut filled, number, depth + 1)? }
+        },
+    }
+}
+
+priv fn check_place(d: Deck, s: NewShape, place: PlaceId, layout: Option<LayoutId>, mut filled: Vec<bool>, number: u32, depth: u64) fails { ChangeRefusal } {
+    let at = place.at.to_u64()
+    if layout != .Some(place.layout) || at >= filled.len() { fail refuse_change(.WrongPlace, .Some(number), s.name, "A new shape for slide $number fills a place that its layout doesn't have.") }
+    let known = place_of(d, place)
+    let kind = if known is .Some(known) { known.kind } else { PlaceKind.Other }
+    let named = "\"${opc.short(s.name)}\" on slide $number"
+    if depth > 0 { fail refuse_change(.WrongPlace, .Some(number), s.name, "$named stands in a group, and nothing in a group can fill a place.") }
+    let fits = match s.holds {
+        .Text(_) | .Preset { .. } => !(kind is .Picture | .Table | .Chart | .Media),
+        .Picture { .. } => kind is .Picture | .Any,
+        .Table(_) => kind is .Table | .Any,
+        .Chart(_) => kind is .Chart | .Any,
+        _ => false,
+    }
+    let use = match kind { .Picture => "a picture", .Table => "a table", .Chart => "a chart", .Media => "a video or a sound", .Any => "words, a picture, a table or a chart", _ => "words" }
+    if !fits { fail refuse_change(.WrongPlace, .Some(number), s.name, "$named can't fill its place, which is for $use.") }
+    if filled[at] { fail refuse_change(.WrongPlace, .Some(number), s.name, "$named fills a place that something else fills already.") }
+    filled[at] = true
+    if s.holds is .Table(_) | .Chart(_) && area_of(d, s).is_none() { fail refuse_change(.OutOfRange, .Some(number), s.name, "$named needs an area, because the layout doesn't say how large the place for it is.") }
+}
+
+priv fn check_tags(tags: Vec<(str, str)>, number: Option<u32>, shape: str) fails { ChangeRefusal } {
+    let seen = std.BTreeMap.new<str, bool>()
+    for tag in tags {
+        if tag.0.len() == 0 { fail refuse_change(.BadText, number, shape, "A tag has no name.") }
+        // PowerPoint doesn't tell large letters from small ones here, and keeps one.
+        if seen.replace(std.text.ascii_upper_str(tag.0), true).is_some() { fail refuse_change(.BadText, number, shape, "Two tags have the name \"${opc.short(tag.0)}\".") }
+        check_text(tag.0, number, shape)?
+        check_text(tag.1, number, shape)?
+    }
+}
+
+priv fn check_color(color: Option<Color>, number: Option<u32>, shape: str) fails { ChangeRefusal } { if color == .Some(.Other) { fail only_read(number, shape, "colour of the kind \"Other\"") } }
+
+priv fn check_stroke(stroke: Stroke, number: Option<u32>, shape: str) fails { ChangeRefusal } {
+    check_color(.Some(stroke.color), number, shape)?
+    check_length(.Some(stroke.width), 0, LINE, "The width of a line", number, shape)?
+}
+
+/// A place of a layout, by its ID.
+priv fn place_of(d: Deck, id: PlaceId) -> Option<Place> {
+    if d.parts[id.layout.part.to_u64()].role is .Layout(at) { d.layouts[at.to_u64()].layout.places.get_cloned(id.at.to_u64()) } else { .None }
+}
+
+/// Where a shape is on its slide, or what its place says.
+priv fn area_of(d: Deck, s: NewShape) -> Option<Area> { if s.area.is_some() { s.area } else { place_of(d, s.place?)?.area } }
+
+// ---- XML
+
+/// Where new shapes go, and the last number that a shape has there. `places` has the marks of each place of the layout. `taken` has the
+/// numbers of the shapes that are there, and `passed` says how many of them are below `last`.
+priv struct Canvas { part: u32, number: u32, pen: Pen, places: Vec<str>, taken: Vec<u64>, passed: u64, last: u64, xml: Draft }
+
+priv fn new_canvas(part: u32, number: u32, move pen: Pen) -> Canvas { Canvas { part, number, pen, places: [], taken: [], passed: 0, last: 1, xml: new_draft() } }
+
+priv const A16: str = "http://schemas.microsoft.com/office/drawing/2014/main"
+priv const ADEC: str = "http://schemas.microsoft.com/office/drawing/2017/decorative"
+
+/// How a slide names each place of a layout: with the marks that the layout itself has there.
+priv fn marks_xml(d: Deck, b: Budget, layout: LayoutId) -> Vec<str> fails { FileRefusal } {
+    let k = d.known
+    let t = xml_of(d, b, name_of(d, layout.part))?
+    let out: Vec<str> = []
+    for e in shapes_in(t, k, t.follow(t.root(), k.p, ["cSld", "spTree"]) ?? t.root()) {
+        let .Some(mark) = place_mark(t, k, e) else { continue }
+        out.push(t.attributes_again(mark, ["type", "orient", "sz", "idx", "hasCustomPrompt"]))
+    }
+    // The places have to be as many as the deck knows.
+    settle(d, b)?
+    out
+}
+
+/// A shape, with the relations and the parts that it needs. It was checked before.
+priv fn push_shape(mut d: Deck, b: Budget, mut canvas: Canvas, s: NewShape) fails { FileRefusal } {
+    let (a, p, r) = (canvas.pen.a.clone(), canvas.pen.p.clone(), canvas.pen.r.clone())
+    match s.holds {
+        .Text(text) => {
+            let is_free = s.area.is_some()
+            push_start(mut d, b, mut canvas, s, "sp", "nvSpPr", if is_free { "<${p}cNvSpPr txBox=\"1\"/>" } else { "<${p}cNvSpPr><${a}spLocks noGrp=\"1\"/></${p}cNvSpPr>" })?
+            canvas.xml.put(b, if is_free { "<${p}spPr>${transform(canvas.pen, a, s, s.area, "")}${geometry(a, "rect")}</${p}spPr>" } else { "<${p}spPr/>" })
+            push_words(mut d, b, mut canvas, p, text)?
+            canvas.xml.put(b, "</${p}sp>")
+        },
+        .Preset { preset, fill, line, text } => {
+            push_start(mut d, b, mut canvas, s, "sp", "nvSpPr", "<${p}cNvSpPr/>")?
+            let word = match preset { .Rectangle => "rect", .RoundedRectangle => "roundRect", .Ellipse => "ellipse", .Triangle => "triangle", .Diamond => "diamond", .RightArrow => "rightArrow", .Chevron => "chevron" }
+            let fill = if fill is .Some(color) { solid(a, color) } else { "<${a}noFill/>" }
+            let line = if line is .Some(stroke) { stroke_xml(a, stroke) } else { "<${a}ln><${a}noFill/></${a}ln>" }
+            canvas.xml.put(b, "<${p}spPr>${transform(canvas.pen, a, s, s.area, "")}${geometry(a, word)}$fill$line</${p}spPr>")
+            if text is .Some(text) { push_words(mut d, b, mut canvas, p, text)? }
+            canvas.xml.put(b, "</${p}sp>")
+        },
+        .Line(stroke) => {
+            push_start(mut d, b, mut canvas, s, "cxnSp", "nvCxnSpPr", "<${p}cNvCxnSpPr/>")?
+            canvas.xml.put(b, "<${p}spPr>${transform(canvas.pen, a, s, s.area, "")}${geometry(a, "line")}${stroke_xml(a, stroke)}</${p}spPr></${p}cxnSp>")
+        },
+        .Picture { picture, crop } => {
+            push_start(mut d, b, mut canvas, s, "pic", "nvPicPr", "<${p}cNvPicPr><${a}picLocks${if s.area.is_none() { " noGrp=\"1\"" } else { "" }} noChangeAspect=\"1\"/></${p}cNvPicPr>")?
+            let c = crop ?? middle_of(mut d, b, picture, area_of(d, s))?
+            // With an SVG, the frame names the old form, and the SVG beside it.
+            let shown = relate(mut d, canvas.part, "image", picture.old_form ?? picture.part)?
+            let svg = if picture.old_form.is_some() { "<${a}extLst>${svg_xml(canvas.pen, relate(mut d, canvas.part, "image", picture.part)?)}</${a}extLst>" } else { "" }
+            canvas.xml.put(b, "<${p}blipFill>${if svg.len() > 0 { "<${a}blip ${r}embed=\"$shown\">$svg</${a}blip>" } else { "<${a}blip ${r}embed=\"$shown\"/>" }}")
+            canvas.xml.put(b, "<${a}srcRect l=\"${percent_xml(canvas.pen, c.left)}\" t=\"${percent_xml(canvas.pen, c.top)}\" r=\"${percent_xml(canvas.pen, c.right)}\" b=\"${percent_xml(canvas.pen, c.bottom)}\"/><${a}stretch><${a}fillRect/></${a}stretch></${p}blipFill>")
+            canvas.xml.put(b, if s.area.is_some() { "<${p}spPr>${transform(canvas.pen, a, s, s.area, "")}${geometry(a, "rect")}</${p}spPr></${p}pic>" } else { "<${p}spPr/></${p}pic>" })
+        },
+        .Table(table) => {
+            push_start(mut d, b, mut canvas, s, "graphicFrame", "nvGraphicFramePr", "<${p}cNvGraphicFramePr/>")?
+            let kind = if d.is_strict { "http://purl.oclc.org/ooxml/drawingml/table" } else { "http://schemas.openxmlformats.org/drawingml/2006/table" }
+            canvas.xml.put(b, "${transform(canvas.pen, p, s, area_of(d, s), "")}<${a}graphic><${a}graphicData uri=\"$kind\">")
+            push_table(mut d, b, mut canvas, table)?
+            canvas.xml.put(b, "</${a}graphicData></${a}graphic></${p}graphicFrame>")
+        },
+        .Chart(chart) => {
+            push_start(mut d, b, mut canvas, s, "graphicFrame", "nvGraphicFramePr", "<${p}cNvGraphicFramePr/>")?
+            let id = add_chart(mut d, b, canvas.part, chart)?
+            let c = canvas.pen.c.clone()
+            canvas.xml.put(b, "${transform(canvas.pen, p, s, area_of(d, s), "")}<${a}graphic><${a}graphicData uri=\"${if d.is_strict { C_STRICT } else { C }}\"><${c.prefix}chart${c.names} ${r}id=\"$id\"/></${a}graphicData></${a}graphic></${p}graphicFrame>")
+        },
+        .Group(inside) => {
+            push_start(mut d, b, mut canvas, s, "grpSp", "nvGrpSpPr", "<${p}cNvGrpSpPr/>")?
+            // What is in it counts from its corner, in the same measure.
+            let inner = if s.area is .Some(area) { "<${a}chOff x=\"0\" y=\"0\"/><${a}chExt cx=\"${area.width.emu}\" cy=\"${area.height.emu}\"/>" } else { "" }
+            canvas.xml.put(b, "<${p}grpSpPr>${transform(canvas.pen, a, s, s.area, inner)}</${p}grpSpPr>")
+            for x in inside { push_shape(mut d, b, mut canvas, x)? }
+            canvas.xml.put(b, "</${p}grpSp>")
+        },
+    }
+}
+
+/// The first tag of a shape, and what every shape says about itself: its number, name, description, ID, place and tags.
+priv fn push_start(mut d: Deck, b: Budget, mut canvas: Canvas, s: NewShape, kind: str, start: str, locks: str) fails { FileRefusal } {
+    let (a, p) = (canvas.pen.a.clone(), canvas.pen.p.clone())
+    canvas.last += 1
+    while canvas.passed < canvas.taken.len() && canvas.taken[canvas.passed] <= canvas.last {
+        if canvas.taken[canvas.passed] == canvas.last { canvas.last += 1 }
+        canvas.passed += 1
+    }
+    canvas.xml.put(b, "<$p$kind${canvas.pen.names}><$p$start><${p}cNvPr id=\"${canvas.last}\" name=\"${opc.escape_attribute(s.name)}\"")
+    // Only the first element declares names.
+    canvas.pen.names = ""
+    if s.description is .Says(words) { canvas.xml.put(b, " descr=\"${opc.escape_attribute(words)}\"") }
+    let extensions = ""
+    if s.id is .Some(id) { extensions.push("<${a}ext uri=\"{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}\"><${canvas.pen.a16.prefix}creationId${canvas.pen.a16.names} id=\"${uuid_xml(id)}\"/></${a}ext>") }
+    if s.description is .Decorative { extensions.push("<${a}ext uri=\"{C183D7F6-B498-43B3-948B-1728B52AA6E4}\"><${canvas.pen.adec.prefix}decorative${canvas.pen.adec.names} val=\"1\"/></${a}ext>") }
+    canvas.xml.put(b, if extensions.len() > 0 { "><${a}extLst>$extensions</${a}extLst></${p}cNvPr>" } else { "/>" })
+    canvas.xml.put(b, locks)
+    let place = if s.place is .Some(place) { "<${p}ph${canvas.places[place.at.to_u64()]}/>" } else { "" }
+    let tags = tags_xml(mut d, canvas.part, canvas.pen, s.tags)?
+    canvas.xml.put(b, if place.len() + tags.len() > 0 { "<${p}nvPr>$place$tags</${p}nvPr></$p$start>" } else { "<${p}nvPr/></$p$start>" })
+}
+
+/// `<p:custDataLst>` for a shape or a slide, with a part of its own for the tags.
+priv fn tags_xml(mut d: Deck, part: u32, pen: Pen, tags: Vec<(str, str)>) -> str fails { FileRefusal } {
+    if tags.is_empty() { return "" }
+    let xml = "$DECLARATION<p:tagLst xmlns:p=\"${if d.is_strict { P_STRICT } else { P }}\">"
+    for tag in tags { xml.push("<p:tag name=\"${opc.escape_attribute(tag.0)}\" val=\"${opc.escape_attribute(tag.1)}\"/>") }
+    xml.push("</p:tagLst>")
+    let new = add_part(mut d, "ppt/tags/tag1.xml", "${TYPES}presentationml.tags+xml", xml)?
+    let id = relate(mut d, part, "tags", new)?
+    "<${pen.p}custDataLst><${pen.p}tags ${pen.r}id=\"$id\"/></${pen.p}custDataLst>"
+}
+
+/// Where a shape is, and how it is turned. `prefix` is that of the element, which differs for a table.
+priv fn transform(pen: Pen, prefix: str, s: NewShape, area: Option<Area>, inner: str) -> str {
+    let .Some(area) = area else { return "" }
+    let turned = if s.angle is .Some(angle) && angle.units > 0 { " rot=\"${angle.units}\"" } else { "" }
+    let a = pen.a
+    "<${prefix}xfrm$turned${if s.is_mirrored { " flipH=\"1\"" } else { "" }}${if s.is_upside_down { " flipV=\"1\"" } else { "" }}><${a}off x=\"${area.x.emu}\" y=\"${area.y.emu}\"/><${a}ext cx=\"${area.width.emu}\" cy=\"${area.height.emu}\"/>$inner</${prefix}xfrm>"
+}
+
+priv fn geometry(a: str, preset: str) -> str { "<${a}prstGeom prst=\"$preset\"><${a}avLst/></${a}prstGeom>" }
+
+priv fn solid(a: str, color: Color) -> str { "<${a}solidFill>${color_xml(a, color)}</${a}solidFill>" }
+
+priv fn stroke_xml(a: str, stroke: Stroke) -> str {
+    let dash = match stroke.dash { .None => "", .Some(.Solid) => "solid", .Some(.Dash) => "dash", .Some(.Dot) => "dot", .Some(.DashDot) => "dashDot" }
+    "<${a}ln w=\"${stroke.width.emu}\">${solid(a, stroke.color)}${if dash.len() > 0 { "<${a}prstDash val=\"$dash\"/>" } else { "" }}</${a}ln>"
+}
+
+/// The words of a shape or a cell. `prefix` is that of the element around them.
+priv fn push_words(mut d: Deck, b: Budget, mut canvas: Canvas, prefix: str, text: Text) fails { FileRefusal } {
+    canvas.xml.put(b, "<${prefix}txBody>${frame_xml(canvas.pen, text.frame)}<${canvas.pen.a}lstStyle/>")
+    push_paragraphs(mut d, b, mut canvas.xml, canvas.part, canvas.pen, text, canvas.number)?
+    canvas.xml.put(b, "</${prefix}txBody>")
+}

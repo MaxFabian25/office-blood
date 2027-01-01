@@ -1,0 +1,150 @@
+/// What the speaker says.
+namespace pptx_blood
+
+/// Writes the notes of a slide anew. A slide without notes gets a page for them, and a deck without any gets the master that such pages
+/// need, with the colours and fonts of the slides.
+///
+/// ```blood
+/// fn remind(mut deck: pptx_blood.Deck, slide: pptx_blood.SlideId) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     deck.set_notes(slide, pptx_blood.Text.plain("Thank the team.\nTen minutes for questions."))?
+/// }
+/// ```
+pub fn Deck.set_notes(mut d: Deck, slide: SlideId, text: Text) fails { FileRefusal, ChangeRefusal } {
+    let before = begin(mut d)
+    try { write_notes(mut d, new_budget(d.limits), slide, text)? } catch {
+        FileRefusal { code, part, at, message } => { take_back(mut d, before); fail FileRefusal { code, part, at, message } },
+        ChangeRefusal { code, slide, shape, message } => { take_back(mut d, before); fail ChangeRefusal { code, slide, shape, message } },
+    }
+}
+
+priv fn write_notes(mut d: Deck, b: Budget, slide: SlideId, text: Text) fails { FileRefusal, ChangeRefusal } {
+    let number = position_to_change(d, slide)?.to_u32() + 1
+    check_unsigned(d)?
+    check_text_of(d, text, .Some(number), "")?
+    let old = part_for(d, relations_of(d, name_of(d, slide.part))?, "notesSlide")
+    if old is .Some(old) { check_own_notes(d, old, number)? }
+    read_ways(mut d)?
+    let (part, master): (u32, Option<str>) = if old is .Some(old) { (old, .None) } else { new_notes(mut d, slide.part)? }
+    fill_notes(mut d, b, slide, part, text, number)?
+    // The empty page is on the slide already, so only this sees what a new one adds.
+    if old.is_none() && is_much(d.limits, size_of_slide(d, slide.part, Map.new<u32, u64>())?) { try_slide(d, slide.part)? }
+    // The presentation comes last, because it was there before.
+    if master is .Some(id) {
+        let w = work_on_main(d, b, 0)?
+        list_notes_master(d, b, mut w, id)
+        let slides = d.slides.clone()
+        keep_main(mut d, b, w, slides)?
+    }
+}
+
+/// Writes the text into a page.
+priv fn fill_notes(mut d: Deck, b: Budget, slide: SlideId, part: u32, text: Text, number: u32) fails { FileRefusal } {
+    let k = d.known
+    let w = work_on(d, b, SlideId { key: slide.key, part }, number)?
+    let tree = w.t.follow(w.t.root(), k.p, ["cSld", "spTree"])
+    let body = notes_body(w.t, k)
+    settle(d, b)?
+    let .Some(tree) = tree else { fail bad_part(name_of(d, part).text(), 0, "it has no list of shapes") }
+    if body is .Some(shape) {
+        let body = w.t.child(shape, k.p, "txBody")
+        let x = begin_text(b, mut w, shape, body, text.frame)
+        push_paragraphs(mut d, b, mut x, part, w.t.pen(body ?? shape), text, number)?
+        end_text(b, mut w, shape, body, x, text.frame)
+    } else {
+        let pen = w.t.pen(tree)
+        let x = new_draft()
+        x.put(b, "<${pen.p}sp${pen.names}><${pen.p}nvSpPr><${pen.p}cNvPr id=\"${highest_id(w.t, k) + 1}\" name=\"Notes\"/><${pen.p}cNvSpPr/><${pen.p}nvPr><${pen.p}ph type=\"body\" idx=\"1\"/></${pen.p}nvPr></${pen.p}nvSpPr><${pen.p}spPr/><${pen.p}txBody>${frame_xml(pen, text.frame)}<${pen.a}lstStyle/>")
+        push_paragraphs(mut d, b, mut x, part, pen, text, number)?
+        x.put(b, "</${pen.p}txBody></${pen.p}sp>")
+        w.cuts.append(w.t, tree, x)
+    }
+    keep(mut d, finish_work(d, b, w)?)?
+}
+
+/// Refuses notes that another slide shows too.
+priv fn check_own_notes(d: Deck, notes: u32, number: u32) fails { ChangeRefusal } {
+    if d.parts[notes.to_u64()].role is .Shared { fail refuse_change(.UsedElsewhere, .Some(number), "", "Slide $number shares its notes with another slide, which would change too.") }
+}
+
+/// The highest number of a shape in a part.
+priv fn highest_id(t: PartXml, k: Known) -> u64 {
+    let out: u64 = 0
+    let all = t.inside(t.root())
+    while all.next() is .Some(e) { if t.is(e, k.p, "cNvPr") { out = std.num.max(out, std.num.min(number(plain(t, e, "id")) ?? 0, 0x7ffffffe)) } }
+    out
+}
+
+priv const DECLARATION: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+priv const TYPES: str = "application/vnd.openxmlformats-officedocument."
+/// What every slide and every page has before its shapes.
+priv const ROOT: str = "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>"
+priv const COLOR_MAP: str = "accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" bg1=\"lt1\" bg2=\"lt2\" folHlink=\"folHlink\" hlink=\"hlink\" tx1=\"dk1\" tx2=\"dk2\""
+
+/// The picture of the slide and the text below it. The master says where the text is, and a page takes that from it.
+priv fn notes_shapes(is_master: bool) -> str {
+    let below = if is_master { place_area(457200, 3886200, 5943600, 4343400) } else { "" }
+    "${place_xml(2, "Slide Image", " type=\"sldImg\" idx=\"2\"", place_area(457200, 457200, 5943600, 3343275), EMPTY)}${place_xml(3, "Notes", " type=\"body\" idx=\"1\"", below, EMPTY)}"
+}
+
+/// A place of a master, a layout or a page, as this package writes them.
+priv fn place_xml(id: u64, name: str, marks: str, look: str, words: str) -> str {
+    let look = if look.len() > 0 { "<p:spPr>$look</p:spPr>" } else { "<p:spPr/>" }
+    "<p:sp><p:nvSpPr><p:cNvPr id=\"$id\" name=\"${opc.escape_attribute(name)}\"/><p:cNvSpPr/><p:nvPr><p:ph$marks/></p:nvPr></p:nvSpPr>$look<p:txBody>$words</p:txBody></p:sp>"
+}
+
+priv const EMPTY: str = "<a:bodyPr/><a:lstStyle/><a:p/>"
+
+priv fn place_area(x: i64, y: i64, width: i64, height: i64) -> str { "<a:xfrm><a:off x=\"$x\" y=\"$y\"/><a:ext cx=\"$width\" cy=\"$height\"/></a:xfrm>" }
+
+/// The declarations of the three namespaces, in the form of this deck.
+priv fn names_of(d: Deck) -> str { if d.is_strict { "xmlns:p=\"$P_STRICT\" xmlns:a=\"$A_STRICT\" xmlns:r=\"$R_STRICT\"" } else { "xmlns:p=\"$P\" xmlns:a=\"$A\" xmlns:r=\"$R\"" } }
+
+/// An empty page for the notes of a slide, and what `notes_master` says.
+priv fn new_notes(mut d: Deck, slide: u32) -> (u32, Option<str>) fails { FileRefusal } {
+    let (master, id) = notes_master(mut d)?
+    let xml = "$DECLARATION<p:notes ${names_of(d)}><p:cSld><p:spTree>$ROOT${notes_shapes(false)}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>"
+    let part = add_part(mut d, "ppt/notesSlides/notesSlide1.xml", "${TYPES}presentationml.notesSlide+xml", xml)?
+    let _ = relate(mut d, part, "notesMaster", master)?
+    let _ = relate(mut d, part, "slide", slide)?
+    let _ = relate(mut d, slide, "notesSlide", part)?
+    d.parts[part.to_u64()].role = .Used
+    (part, id)
+}
+
+/// The master of the pages for notes, or a new one with a copy of the theme of the slides. A new one comes with the ID of its relation, and
+/// the caller has to write that into the presentation with `list_notes_master`.
+priv fn notes_master(mut d: Deck) -> (u32, Option<str>) fails { FileRefusal } {
+    let relations = relations_of(d, d.main)?
+    if part_for(d, relations, "notesMaster") is .Some(master) { return (master, .None) }
+    let .Some(slides) = part_for(d, relations, "slideMaster") else { fail refuse_file(.MissingPart, d.main.text(), 0, "This deck has no slide master, and notes need its theme.") }
+    let .Some(theme) = part_for(d, relations_of(d, name_of(d, slides))?, "theme") else { fail refuse_file(.MissingPart, name_of(d, slides).text(), 0, "The slide master has no theme, and notes need one.") }
+    let copy = copy_part(mut d, theme)?
+    checked(try d.change.copy_relations(name_of(d, theme), name_of(d, copy), std.BTreeMap.new<opc.PartName, opc.PartName>(), []))?
+    let xml = "$DECLARATION<p:notesMaster ${names_of(d)}><p:cSld><p:spTree>$ROOT${notes_shapes(true)}</p:spTree></p:cSld><p:clrMap $COLOR_MAP/><p:hf hdr=\"0\" ftr=\"0\" dt=\"0\" sldNum=\"0\"/><p:notesStyle/></p:notesMaster>"
+    let master = add_part(mut d, "ppt/notesMasters/notesMaster1.xml", "${TYPES}presentationml.notesMaster+xml", xml)?
+    let _ = relate(mut d, master, "theme", copy)?
+    let id = relate(mut d, find_part(d, d.main) ?? 0, "notesMaster", master)?
+    (master, .Some(id))
+}
+
+priv fn list_notes_master(d: Deck, b: Budget, mut w: Work, id: str) {
+    let k = d.known
+    let pen = w.t.pen(w.t.root())
+    // The standard puts it behind the masters of the slides.
+    let (at, _) = w.t.place_inside(w.t.root())
+    if w.t.child(w.t.root(), k.p, "sldMasterIdLst") is .Some(list) { at = w.t.place(list).1 }
+    let x = new_draft()
+    x.put(b, "<${pen.p}notesMasterIdLst${pen.names}><${pen.p}notesMasterId ${pen.r}id=\"$id\"/></${pen.p}notesMasterIdLst>")
+    w.cuts.replace(w.t, at, at, x)
+}
+
+/// A copy of a part as it is now, without its relations.
+priv fn copy_part(mut d: Deck, part: u32) -> u32 fails { FileRefusal } {
+    let name = name_of(d, part)
+    let kind = d.change.content_type(name) ?? "application/octet-stream"
+    if d.open.lookup(part) is .Some(xml) { return add_part(mut d, name.text(), kind, xml)? }
+    let new = new_name(mut d, name.text())?
+    checked(try d.change.add_packed(new, kind, checked(try d.change.packed(name))?))?
+    d.made = std.hash.xxh64(new.text(), d.made)
+    note_part(mut d, new)
+}

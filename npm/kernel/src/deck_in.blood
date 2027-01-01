@@ -1,0 +1,316 @@
+/// The JSON of `deck_json.blood`, as the values that `pptx_blood` takes. What no such value can hold is `Wrong`.
+namespace office_kernel
+
+/// A deck in the course of a call, with what its changes made under a name.
+struct Desk {
+    deck: pptx_blood.Deck
+    slides: std.BTreeMap<str, pptx_blood.SlideId>
+    shapes: std.BTreeMap<str, pptx_blood.ShapeId>
+    pictures: std.BTreeMap<str, pptx_blood.MediaId>
+}
+
+// ---- Measures and colours
+
+fn length_in(n: f64, what: str) -> pptx_blood.Length fails { Wrong } { pptx_blood.Length.points(n) ?? fail wrong("$what can't be $n points.") }
+
+fn some_length(n: Option<f64>, what: str) -> Option<pptx_blood.Length> fails { Wrong } { if n is .Some(n) { .Some(length_in(n, what)?) } else { .None } }
+
+fn percent_in(n: f64, what: str) -> pptx_blood.Percent fails { Wrong } { pptx_blood.Percent.of(n) ?? fail wrong("$what can't be $n percent. It goes from 0 to 1,000.") }
+
+fn size_in(n: f64) -> pptx_blood.FontSize fails { Wrong } { pptx_blood.FontSize.points(n) ?? fail wrong("Letters can't have $n points. Their size goes from 1 to 4,000.") }
+
+fn some_size(n: Option<f64>) -> Option<pptx_blood.FontSize> fails { Wrong } { if n is .Some(n) { .Some(size_in(n)?) } else { .None } }
+
+fn finite_in(n: f64) -> xlsx_blood.Finite fails { Wrong } { xlsx_blood.Finite.of(n) ?? fail wrong("$n is no number that a file can hold.") }
+
+fn some_finite(n: Option<f64>) -> Option<xlsx_blood.Finite> fails { Wrong } { if n is .Some(n) { .Some(finite_in(n)?) } else { .None } }
+
+fn uuid_in(text: Option<str>) -> Option<std.Uuid> fails { Wrong } {
+    let .Some(text) = text else { return .None }
+    let id: Option<std.Uuid> = try std.Uuid.parse(text)
+    if id is .Some(id) { .Some(id) } else { fail wrong("\"${opc.short(text)}\" is no UUID, such as 28a47ca3-24ee-5dfa-a632-b27bcefbc15f.") }
+}
+
+fn area_in(a: Area) -> pptx_blood.Area fails { Wrong } {
+    let (x, y) = (length_in(a.x, "The left side of an area")?, length_in(a.y, "The upper side of an area")?)
+    let (width, height) = (length_in(a.width, "The width of an area")?, length_in(a.height, "The height of an area")?)
+    pptx_blood.Area.of(x, y, width, height) ?? fail wrong("An area can't have a negative side.")
+}
+
+fn color_in(text: str) -> pptx_blood.Color fails { Wrong } {
+    if read_hex(text) is .Some((red, green, blue)) { return .Rgb { red, green, blue } }
+    if text == "other" { return .Other }
+    for x in THEME { if x.1 == text { return .Theme(x.0) } }
+    fail wrong("\"${opc.short(text)}\" is no colour. Write one as #0f716d, or name one of the theme, such as accent1.")
+}
+
+fn some_color(text: Option<str>) -> Option<pptx_blood.Color> fails { Wrong } { if text is .Some(text) { .Some(color_in(text)?) } else { .None } }
+
+fn rgb_in(text: str) -> pptx_blood.Rgb fails { Wrong } {
+    let (red, green, blue) = read_hex(text) ?? fail wrong("\"${opc.short(text)}\" is no colour for a theme. Write one as #0f716d.")
+    pptx_blood.Rgb { red, green, blue }
+}
+
+fn kind_in(k: PlaceKind) -> pptx_blood.PlaceKind {
+    match k { .Title => .Title, .Subtitle => .Subtitle, .Body => .Body, .Any => .Any, .Picture => .Picture, .Table => .Table, .Chart => .Chart, .Media => .Media, .Date => .Date, .Footer => .Footer, .SlideNumber => .SlideNumber, .Other => .Other }
+}
+
+fn transition_in(t: Option<Transition>) -> Option<pptx_blood.Transition> {
+    let .Some(t) = t else { return .None }
+    .Some(match t { .Fade => .Fade, .Push => .Push, .Wipe => .Wipe, .Cut => .Cut, .Morph => .Morph, .Other => .Other })
+}
+
+fn packing_in(p: Packing) -> opc.Packing { match p { .Deflated => .Deflated, .Stored => .Stored } }
+
+fn tags_in(tags: Vec<Tag>) -> Vec<(str, str)> { [(t.name.clone(), t.value.clone()) for t in tags] }
+
+// ---- What a change is about
+
+fn no_name(what: str, name: str) -> Wrong { wrong("No change before this one made a $what \"${opc.short(name)}\".") }
+
+fn slide_in(d: Desk, r: OrText<SlideRef>) -> pptx_blood.SlideId fails { pptx_blood.ChangeRefusal, Wrong } {
+    match r {
+        .Text(id) => d.deck.slide_id(id)?,
+        .Full(SlideRef { named, number }) => {
+            if named is .Some(name) && number.is_none() { return d.slides.get_cloned(name) ?? fail no_name("slide", name) }
+            let .Some(number) = number else { fail wrong("A slide is named by its ID, as {\"named\":\"…\"} or as {\"number\":1}.") }
+            if named.is_some() { fail wrong("A slide has a \"named\" or a \"number\", and not both.") }
+            let slides = d.deck.slides()
+            if number == 0 || number.to_u64() > slides.len() { fail wrong("This deck has no slide $number now. It has ${slides.len()}, and the first is 1.") }
+            slides[number.to_u64() - 1]
+        },
+    }
+}
+
+fn collect_named(shapes: Vec<pptx_blood.Shape>, name: str, mut out: Vec<pptx_blood.ShapeId>) {
+    for s in shapes {
+        if s.name == name { out.push(s.id) }
+        if s.holds is .Group(inside) { collect_named(inside, name, mut out) }
+    }
+}
+
+fn shape_in(d: Desk, r: OrText<ShapeRef>) -> pptx_blood.ShapeId fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal, Wrong } {
+    match r {
+        .Text(id) => d.deck.shape_id(id)?,
+        .Full(ShapeRef { named, slide, name }) => {
+            if named is .Some(named) && slide.is_none() && name.is_none() { return d.shapes.get_cloned(named) ?? fail no_name("shape", named) }
+            let how = "A shape is named by its ID, as {\"named\":\"…\"} or as {\"slide\":…,\"name\":\"…\"}."
+            if named.is_some() { fail wrong(how) }
+            let .Some(slide) = slide else { fail wrong(how) }
+            let .Some(name) = name else { fail wrong(how) }
+            let id = slide_in(d, slide)?
+            let found: Vec<pptx_blood.ShapeId> = []
+            collect_named(d.deck.read(id)?.shapes, name, mut found)
+            if found.len() != 1 { fail wrong("The slide has ${if found.is_empty() { "no shape" } else { "${found.len()} shapes" }} with the name \"${opc.short(name)}\". Use the ID of the shape.") }
+            found[0]
+        },
+    }
+}
+
+fn picture_in(d: Desk, r: OrText<Named>) -> pptx_blood.MediaId fails { pptx_blood.ChangeRefusal, Wrong } {
+    match r {
+        .Text(id) => d.deck.media_id(id)?,
+        .Full(Named { named }) => d.pictures.get_cloned(named) ?? fail wrong("The call has no picture \"${opc.short(named)}\"."),
+    }
+}
+
+fn layout_in(d: Desk, r: OrText<LayoutRef>) -> pptx_blood.LayoutId fails { pptx_blood.ChangeRefusal, Wrong } {
+    match r {
+        .Text(id) => d.deck.layout_id(id)?,
+        .Full(LayoutRef { name }) => {
+            let found = [l.id for l in d.deck.layouts() if l.name == name]
+            if found.len() != 1 { fail wrong("The deck has ${if found.is_empty() { "no layout" } else { "${found.len()} layouts" }} with the name \"${opc.short(name)}\". Use the ID of the layout.") }
+            found[0]
+        },
+    }
+}
+
+/// The place in a layout. `layout` is `.None` for a slide without one.
+fn place_in(d: Desk, layout: Option<pptx_blood.LayoutId>, r: OrText<PlaceRef>) -> pptx_blood.PlaceId fails { pptx_blood.ChangeRefusal, Wrong } {
+    match r {
+        .Text(id) => d.deck.place_id(id)?,
+        .Full(PlaceRef { name, kind }) => {
+            if name.is_none() && kind.is_none() { fail wrong("A place is named by its ID, its \"name\" or its \"kind\".") }
+            let found: Vec<pptx_blood.PlaceId> = []
+            for l in d.deck.layouts() {
+                if layout != .Some(l.id) { continue }
+                for p in l.places { if (name.is_none() || name == .Some(p.name.clone())) && (kind.is_none() || kind == .Some(kind_out(p.kind))) { found.push(p.id) } }
+            }
+            if found.len() != 1 { fail wrong("The layout of the slide has ${if found.is_empty() { "no such place" } else { "${found.len()} such places" }}. Use the ID of one from the layouts of the deck.") }
+            found[0]
+        },
+    }
+}
+
+// ---- Text
+
+fn look_in(d: Option<view Desk>, l: Option<Look>) -> pptx_blood.Look fails { pptx_blood.ChangeRefusal, Wrong } {
+    let .Some(l) = l else { return pptx_blood.Look {} }
+    let link: Option<pptx_blood.Link> = if l.link is .Some(link) {
+        .Some(match link { .Web { address } => .Web(address.clone()), .Slide { slide } => { let .Some(d) = d else { fail wrong("The pattern of a layout can't lead to a slide.") }; .Slide(slide_in(d, slide)?) }, .Other { name } => .Other(name.clone()) })
+    } else { .None }
+    let kerning: Option<pptx_blood.Kerning> = if l.kerning is .Some(n) { if n == 0.0 { .Some(.Off) } else { .Some(.From(size_in(n)?)) } } else { .None }
+    pptx_blood.Look { size: some_size(l.size)?, bold: l.bold, italic: l.italic, color: some_color(l.color)?, font: l.font.clone(), language: l.language.clone(), link, kerning }
+}
+
+fn spacing_in(s: Option<Spacing>, what: str) -> Option<pptx_blood.Spacing> fails { Wrong } {
+    let .Some(s) = s else { return .None }
+    .Some(match s { .Lines { percent } => .Lines(percent_in(percent, what)?), .Exact { points } => .Exact(length_in(points, what)?) })
+}
+
+fn level_in(n: Option<u32>) -> pptx_blood.Level fails { Wrong } {
+    match n ?? 1 { 1 => .One, 2 => .Two, 3 => .Three, 4 => .Four, 5 => .Five, 6 => .Six, 7 => .Seven, 8 => .Eight, 9 => .Nine, other => fail wrong("A paragraph can't have the level $other. It goes from 1 to 9.") }
+}
+
+fn piece_in(d: Option<view Desk>, p: OrText<Piece>) -> pptx_blood.Piece fails { pptx_blood.ChangeRefusal, Wrong } {
+    match p {
+        .Text(text) => .Run { text: text.clone(), look: pptx_blood.Look {} },
+        .Full(.Run { text, look }) => .Run { text: text.clone(), look: look_in(d, look)? },
+        .Full(.Break { look }) => .Break { look: look_in(d, look)? },
+        .Full(.SlideNumber { look, id }) => .SlideNumber { look: look_in(d, look)?, id: uuid_in(id)? },
+        .Full(.Other { name, text }) => .Other { name: name.clone(), text: text.clone() },
+    }
+}
+
+fn paragraph_in(d: Option<view Desk>, p: Paragraph) -> pptx_blood.Paragraph fails { pptx_blood.ChangeRefusal, Wrong } {
+    let align: Option<pptx_blood.Align> = if p.align is .Some(a) { .Some(match a { .Left => .Left, .Center => .Center, .Right => .Right, .Justified => .Justified, .Distributed => .Distributed, .Other => .Other }) } else { .None }
+    let bullet: Option<pptx_blood.Bullet> = if p.bullet is .Some(b) {
+        .Some(match b {
+            .Full(Sign { sign }) => .Sign(sign.clone()),
+            .Text(word) => match word { "none" => .None, "numbers" => .Numbers, "other" => .Other, _ => fail wrong("\"${opc.short(word)}\" is no bullet. Write {\"sign\":\"•\"}, \"numbers\" or \"none\".") },
+        })
+    } else { .None }
+    let pieces: Vec<pptx_blood.Piece> = []
+    for x in p.pieces { pieces.push(piece_in(d, x)?) }
+    pptx_blood.Paragraph {
+        pieces, align, level: level_in(p.level)?, bullet, left: some_length(p.left, "The left indent")?, right: some_length(p.right, "The right indent")?, first_line: some_length(p.first_line, "The indent of the first line")?,
+        line_spacing: spacing_in(p.line_spacing, "The height of a line")?, before: spacing_in(p.before, "The room above a paragraph")?, after: spacing_in(p.after, "The room below a paragraph")?,
+        end: if p.end.is_some() { .Some(look_in(d, p.end)?) } else { .None },
+    }
+}
+
+fn frame_in(f: Option<Frame>) -> pptx_blood.Frame fails { Wrong } {
+    let .Some(f) = f else { return pptx_blood.Frame {} }
+    let anchor: Option<pptx_blood.Anchor> = if f.anchor is .Some(a) { .Some(match a { .Top => .Top, .Middle => .Middle, .Bottom => .Bottom }) } else { .None }
+    let fit: Option<pptx_blood.Fit> = if f.fit is .Some(x) {
+        .Some(match x { .Overflow => .Overflow, .Shrink { letters, closer } => .Shrink { letters: percent_in(letters, "The size of the letters")?, closer: percent_in(closer, "The room between the lines")? }, .Grow => .Grow })
+    } else { .None }
+    let what = "The border of a frame"
+    pptx_blood.Frame { left: some_length(f.left, what)?, top: some_length(f.top, what)?, right: some_length(f.right, what)?, bottom: some_length(f.bottom, what)?, anchor, wraps: f.wraps, fit }
+}
+
+fn text_in(d: Option<view Desk>, t: Text) -> pptx_blood.Text fails { pptx_blood.ChangeRefusal, Wrong } {
+    let paragraphs: Vec<pptx_blood.Paragraph> = []
+    for p in t.paragraphs { paragraphs.push(paragraph_in(d, p)?) }
+    pptx_blood.Text { paragraphs, frame: frame_in(t.frame)? }
+}
+
+fn words_in(d: Option<view Desk>, t: OrText<Text>) -> pptx_blood.Text fails { pptx_blood.ChangeRefusal, Wrong } { match t { .Text(words) => pptx_blood.Text.plain(words), .Full(text) => text_in(d, text)? } }
+
+fn some_words(d: Option<view Desk>, t: Option<OrText<Text>>) -> Option<pptx_blood.Text> fails { pptx_blood.ChangeRefusal, Wrong } { if t is .Some(t) { .Some(words_in(d, t)?) } else { .None } }
+
+// ---- Shapes and slides
+
+fn chart_data_in(c: ChartData) -> pptx_blood.ChartData fails { pptx_blood.ChangeRefusal, Wrong } {
+    let series: Vec<pptx_blood.Series> = []
+    for s in c.series {
+        let values: Vec<Option<xlsx_blood.Finite>> = []
+        for v in s.values { values.push(some_finite(v)?) }
+        series.push(pptx_blood.Series { name: s.name.clone(), values, fill: some_color(s.fill)? })
+    }
+    pptx_blood.ChartData.of(c.categories, series)?
+}
+
+fn chart_in(c: NewChart) -> pptx_blood.NewChart fails { pptx_blood.ChangeRefusal, Wrong } {
+    let stacking: pptx_blood.Stacking = match c.stacking ?? .Beside { .Beside => .Beside, .Stacked => .Stacked, .Shares => .Shares }
+    if c.stacking.is_some() && (c.kind == .Lines || c.kind == .Pie) { fail wrong("Only columns and bars can have a \"stacking\".") }
+    let kind: pptx_blood.ChartKind = match c.kind { .Columns => .Columns(stacking), .Bars => .Bars(stacking), .Lines => .Lines, .Pie => .Pie }
+    let legend: Option<pptx_blood.LegendSide> = if c.legend is .Some(side) { .Some(match side { .Above => .Above, .Below => .Below, .Left => .Left, .Right => .Right }) } else { .None }
+    pptx_blood.NewChart {
+        kind, data: chart_data_in(c.data)?, format: c.format.clone(), has_labels: c.has_labels, legend, size: some_size(c.size)?,
+        scale: pptx_blood.AxisScale { min: some_finite(c.scale.min)?, max: some_finite(c.scale.max)?, step: some_finite(c.scale.step)? }, color: some_color(c.color)?, font: c.font.clone(), gridlines: some_color(c.gridlines)?,
+    }
+}
+
+fn stroke_in(s: Stroke) -> pptx_blood.Stroke fails { Wrong } {
+    let dash: Option<pptx_blood.Dash> = if s.dash is .Some(x) { .Some(match x { .Solid => .Solid, .Dash => .Dash, .Dot => .Dot, .DashDot => .DashDot }) } else { .None }
+    pptx_blood.Stroke { color: color_in(s.color)?, width: length_in(s.width, "The width of a line")?, dash }
+}
+
+fn table_in(d: Desk, columns: Vec<Column>, rows: Vec<Row>, has_header: bool) -> pptx_blood.Table fails { pptx_blood.ChangeRefusal, Wrong } {
+    let all: Vec<pptx_blood.Column> = []
+    for c in columns { all.push(pptx_blood.Column { width: length_in(c.width, "The width of a column")?, id: c.id }) }
+    let lines: Vec<pptx_blood.Row> = []
+    for row in rows {
+        let cells: Vec<pptx_blood.Cell> = []
+        for cell in row.cells {
+            cells.push(match cell { .Text(words) => pptx_blood.Cell { text: pptx_blood.Text.plain(words) }, .Full(Cell { text, fill }) => pptx_blood.Cell { text: words_in(.Some(d), text)?, fill: some_color(fill)? } })
+        }
+        lines.push(pptx_blood.Row { cells, height: length_in(row.height, "The height of a row")?, id: row.id })
+    }
+    pptx_blood.Table.of(all, lines, has_header)?
+}
+
+fn holds_in(d: Desk, layout: Option<pptx_blood.LayoutId>, h: NewHolds) -> pptx_blood.New fails { pptx_blood.ChangeRefusal, Wrong } {
+    match h {
+        .Text { text } => .Text(words_in(.Some(d), text)?),
+        .Preset { preset, fill, line, text } => {
+            let preset: pptx_blood.Preset = match preset { .Rectangle => .Rectangle, .RoundedRectangle => .RoundedRectangle, .Ellipse => .Ellipse, .Triangle => .Triangle, .Diamond => .Diamond, .RightArrow => .RightArrow, .Chevron => .Chevron }
+            .Preset { preset, fill: some_color(fill)?, line: if line is .Some(line) { .Some(stroke_in(line)?) } else { .None }, text: some_words(.Some(d), text)? }
+        },
+        .Line { line } => .Line(stroke_in(line)?),
+        .Picture { picture, crop } => {
+            let what = "What is cut off a picture"
+            let crop: Option<pptx_blood.Crop> = if crop is .Some(c) { .Some(pptx_blood.Crop { left: percent_in(c.left, what)?, top: percent_in(c.top, what)?, right: percent_in(c.right, what)?, bottom: percent_in(c.bottom, what)? }) } else { .None }
+            .Picture { picture: picture_in(d, picture)?, crop }
+        },
+        .Table { columns, rows, has_header } => .Table(table_in(d, columns, rows, has_header)?),
+        .Chart { chart } => .Chart(chart_in(chart)?),
+        .Group { shapes } => .Group(shapes_in(d, layout, shapes)?),
+    }
+}
+
+fn shapes_in(d: Desk, layout: Option<pptx_blood.LayoutId>, shapes: Vec<NewShape>) -> Vec<pptx_blood.NewShape> fails { pptx_blood.ChangeRefusal, Wrong } {
+    let out: Vec<pptx_blood.NewShape> = []
+    for s in shapes { out.push(new_shape_in(d, layout, s)?) }
+    out
+}
+
+fn new_shape_in(d: Desk, layout: Option<pptx_blood.LayoutId>, s: NewShape) -> pptx_blood.NewShape fails { pptx_blood.ChangeRefusal, Wrong } {
+    let description: pptx_blood.Description = match s.description { .Text(words) => .Says(words.clone()), .Full(.Decorative) => .Decorative, .Full(.Itself) => .Itself }
+    let angle: Option<pptx_blood.Angle> = if s.angle is .Some(n) { .Some(pptx_blood.Angle.degrees(n) ?? fail wrong("A shape can't be turned by $n degrees. An angle goes from 0 up to 360.")) } else { .None }
+    pptx_blood.NewShape {
+        name: s.name.clone(), description, area: if s.area is .Some(area) { .Some(area_in(area)?) } else { .None }, holds: holds_in(d, layout, s.holds)?,
+        place: if s.place is .Some(place) { .Some(place_in(d, layout, place)?) } else { .None }, angle, is_mirrored: s.is_mirrored, is_upside_down: s.is_upside_down, tags: tags_in(s.tags), id: uuid_in(s.id)?,
+    }
+}
+
+fn new_slide_in(d: Desk, s: NewSlide) -> pptx_blood.NewSlide fails { pptx_blood.ChangeRefusal, Wrong } {
+    let layout = layout_in(d, s.layout)?
+    let fills: Vec<(pptx_blood.PlaceId, pptx_blood.Text)> = []
+    for f in s.fills { fills.push((place_in(d, .Some(layout), f.place)?, words_in(.Some(d), f.text)?)) }
+    pptx_blood.NewSlide { layout, fills, shapes: shapes_in(d, .Some(layout), s.shapes)?, notes: some_words(.Some(d), s.notes)?, transition: transition_in(s.transition), tags: tags_in(s.tags) }
+}
+
+fn deck_look_in(l: DeckLook) -> pptx_blood.DeckLook fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal, Wrong } {
+    let c = l.colors
+    if c.accents.len() != 6 { fail wrong("A theme has six accents, and this one has ${c.accents.len()}.") }
+    let accents: Vec<pptx_blood.Rgb> = []
+    for a in c.accents { accents.push(rgb_in(a)?) }
+    let time: Option<std.time.Timestamp> = try std.time.parse_rfc3339(l.about.time)
+    let time = time ?? fail wrong("\"${opc.short(l.about.time)}\" is no time, such as 2026-12-24T12:00:00Z.")
+    let layouts: Vec<pptx_blood.NewLayout> = []
+    for layout in l.layouts {
+        let places: Vec<pptx_blood.NewPlace> = []
+        for p in layout.places { places.push(pptx_blood.NewPlace { kind: kind_in(p.kind), area: area_in(p.area)?, name: p.name.clone(), pattern: some_words(.None, p.pattern)? ?? pptx_blood.Text { paragraphs: [] } }) }
+        layouts.push(pptx_blood.NewLayout { name: layout.name.clone(), places })
+    }
+    pptx_blood.DeckLook {
+        name: l.name.clone(), width: length_in(l.width, "The width of a slide")?, height: length_in(l.height, "The height of a slide")?, title_font: l.title_font.clone(), body_font: l.body_font.clone(), layouts,
+        colors: pptx_blood.ThemeColors {
+            text1: rgb_in(c.text1)?, background1: rgb_in(c.background1)?, text2: rgb_in(c.text2)?, background2: rgb_in(c.background2)?, link: rgb_in(c.link)?, followed_link: rgb_in(c.followed_link)?,
+            accents: pptx_blood.Accents { one: accents[0], two: accents[1], three: accents[2], four: accents[3], five: accents[4], six: accents[5] },
+        },
+        about: pptx_blood.About { title: l.about.title.clone(), creator: l.about.creator.clone(), time, program: l.about.program.clone() }, has_notes: l.has_notes, packing: packing_in(l.packing),
+    }
+}

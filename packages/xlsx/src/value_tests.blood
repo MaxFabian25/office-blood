@@ -1,0 +1,47 @@
+namespace xlsx_blood
+
+fn number(value: f64) -> Finite {
+    if Finite.of(value) is .Some(n) { return n }
+    assert false
+    Finite.whole(0)
+}
+
+fn written(value: f64) -> str {
+    let out = std.bytes.Bytes.new()
+    push_number(mut out, number(value))
+    out.into_str_lossy()
+}
+
+test "a number is finite" {
+    assert Finite.of(std.f64.NAN).is_none() && Finite.of(std.f64.INFINITY).is_none() && Finite.of(std.f64.NEG_INFINITY).is_none()
+    assert Finite.whole(-7) == number(-7.0)
+}
+
+test "a number is written with the digits that give it back" {
+    for x in [
+        (0.0f64, "0"), (-0.0, "0"), (42.0, "42"), (-42.0, "-42"), (0.1, "0.1"), (46380.75, "46380.75"), (0.12345678901234568, "0.12345678901234568"),
+        (9007199254740991.0, "9007199254740991"), (1.0 / 3.0, "0.3333333333333333"),
+    ] { assert written(x.0) == x.1 }
+    for value in [1.7976931348623157e308f64, 5e-324, 1e21, 9007199254740992.0, -9007199254740992.0, 123456789012345680000.0, 1e-7, 2.5e-5] {
+        let again: Option<f64> = try std.num.parse_f64(written(value))
+        assert again == .Some(value)
+        // No plus sign in front, because Excel repairs such a file.
+        assert !written(value).starts_with("+")
+    }
+}
+
+test "every error has its text, in both directions" {
+    for e in [
+        ErrorCode.Null, .Div0, .Value, .Ref, .Name, .Num, .NotAvailable, .GettingData, .Busy,
+    ] { assert e.text().starts_with("#") && ErrorCode.parse(e.text()) == .Some(e) }
+    assert ErrorCode.parse("#Div/0!") == .Some(ErrorCode.Div0)
+    // Excel repairs a file that holds one of these as they are.
+    for text in ["#SPILL!", "#CALC!", "#FIELD!", "#BLOCKED!", "#CONNECT!", "#UNKNOWN!", "#MADEUP!", "", "#N/", "#N/A!"] { assert ErrorCode.parse(text).is_none() }
+}
+
+test "the numbers of the new errors are those of Excel" {
+    for x in [
+        (8u64, "#SPILL!"), (9, "#CONNECT!"), (10, "#BLOCKED!"), (11, "#UNKNOWN!"), (12, "#FIELD!"), (13, "#CALC!"),
+    ] { if new_error(x.0) is .Some(e) { assert e.text() == x.1 } else { assert false } }
+    assert new_error(7).is_none() && new_error(18).is_none()
+}

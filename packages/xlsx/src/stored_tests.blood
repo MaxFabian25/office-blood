@@ -1,0 +1,834 @@
+namespace xlsx_blood
+
+/// A workbook with four sheets, two tables, two names and links to two others.
+fn named_things() -> Made {
+    let m = Made {
+        sheets: [("Data", "<row/>"), ("My sheet", "<row/>"), ("S3", "<row/>"), ("It's", "<row/>")],
+        after: "<externalReferences><externalReference r:id=\"rId5\"/><externalReference r:id=\"rId6\"/></externalReferences><definedNames><definedName name=\"TaxRate\">Data!$$A$$1</definedName><definedName name=\"Q1.Sales\">1</definedName><definedName name=\"Outside\">[1]Data!$$B$$1</definedName></definedNames>",
+    }
+    for name in ["Prices.xlsx", "Bob's%20old%20prices.xlsx"] {
+        let part = "xl/externalLinks/externalLink${m.outside.len() + 1}.xml"
+        m = with(move m, Extra { from: "xl/workbook.xml", kind: "externalLink", name: part.clone(), content: "${SHEET_TYPE}externalLink+xml", xml: "<externalLink xmlns=\"$MAIN\"/>" })
+        m.outside.push((part, "externalLinkPath", "file:///C:/x/$name"))
+    }
+    with(with(move m, table_part(1, 1, "Orders", "C1:F9", ["Qty", "Two words", "a_b", "[x]"], "")), table_part(2, 2, "Prices", "C1:C9", ["Qty"], ""))
+}
+
+/// A workbook with these names besides, each with its formula as a file has it. One with `@` counts on the first sheet alone.
+fn naming_these(names: Vec<(str, str)>) -> Edit {
+    let m = named_things()
+    let list = std.text.join(["<definedName name=\"${x.0.replace("@", "")}\"${if x.0.contains("@") { " localSheetId=\"0\"" } else { "" }}>${x.1}</definedName>" for x in names], "")
+    m.after = m.after.replace("</definedNames>", "$list</definedNames>")
+    editor(m)
+}
+
+fn editor(m: Made) -> Edit {
+    let e: Option<Edit> = try Edit.of(open_made(m))
+    e ?? { assert false; editor(m) }
+}
+
+/// What the file holds for a formula in A1, or what is wrong with it.
+fn stored(text: str) -> str { stored_in(text, "A1") }
+
+fn stored_in(text: str, place: str) -> str {
+    let e = editor(named_things())
+    match to_file(text, at(place), id_of(e.book, 0), e.book, e.words, .Typed) { .Ok(out) => out, .Err(what) => "wrong: $what" }
+}
+
+/// A workbook with these names besides, each with its sheet (or `.None` for the whole workbook) and its formula as a file has it.
+fn naming_scoped(names: Vec<(str, Option<u32>, str)>) -> Edit {
+    let m = named_things()
+    let list = std.text.join(["<definedName name=\"${x.0}\"${if x.1 is .Some(id) { " localSheetId=\"$id\"" } else { "" }}>${x.2}</definedName>" for x in names], "")
+    m.after = m.after.replace("</definedNames>", "$list</definedNames>")
+    editor(m)
+}
+
+/// What the file holds for a formula in A1 of sheet `sheet`, or what is wrong with it.
+fn answer_on(e: Edit, sheet: u64, text: str) -> str { match to_file(text, at("A1"), id_of(e.book, sheet), e.book, e.words, .Typed) { .Ok(out) => out, .Err(what) => "wrong: $what" } }
+
+/// What the file holds for a formula in A1 of the first sheet, or what is wrong with it.
+fn answer(e: Edit, text: str) -> str { answer_on(e, 0, text) }
+
+/// Whether Excel has room for this many values with a plus sign between them.
+fn fits(value: str, count: u64) -> bool { !stored(row(value, "+", count)).contains(" inside Excel") }
+
+fn row(value: str, sign: str, count: u64) -> str { "${"$value$sign".repeat(count - 1)}$value" }
+
+fn nested(depth: u64) -> str { "${"ABS(".repeat(depth)}1${")".repeat(depth)}" }
+
+/// Excel wrote the second text of each pair when somebody typed the first.
+test "a formula goes into the file as Excel writes it" {
+    for x in [
+        ("=LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))(1)", "_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.x+_xlpm.y))(1)"),
+        ("=LET(f,LAMBDA(a,a+1),f(2))", "_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.a,_xlpm.a+1),_xlpm.f(2))"),
+        ("=MAP(B1:B3,LAMBDA(v,LET(w,v*2,w+v)))", "_xlfn.MAP(B1:B3,_xlfn.LAMBDA(_xlpm.v,_xlfn.LET(_xlpm.w,_xlpm.v*2,_xlpm.w+_xlpm.v)))"),
+        ("=BYROW(B1:C3,SUM)", "_xlfn.BYROW(B1:C3,_xleta.SUM)"), ("=GROUPBY(B1:B3,C1:C3,SUM)", "_xlfn.GROUPBY(B1:B3,C1:C3,_xleta.SUM)"),
+        ("=REDUCE(0,B1:B3,LAMBDA(a,b,a+b))", "_xlfn.REDUCE(0,B1:B3,_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlpm.a+_xlpm.b))"),
+        ("=\"a_x000A_b\"", "\"a_x005F_x000A_b\""), ("=\"a\nb\"", "\"a\nb\""), ("=B1#", "_xlfn.ANCHORARRAY(B1)"), ("=B1:B3 B2:C2", "B1:B3 B2:C2"),
+        ("=SUM(B1,,B2)", "SUM(B1,,B2)"), ("=IF(B1>1,\"x\",)", "IF(B1>1,\"x\",)"), ("=SUM(B1:.B9)", "SUM(_xlfn._TRO_TRAILING(B1:B9))"), ("=SUM(B:.B)", "SUM(_xlfn._TRO_TRAILING(B:B))"),
+        ("=-B1%", "-B1%"), ("={1,2;3,4}", "{1,2;3,4}"), ("={\"a\",\"b\"}", "{\"a\",\"b\"}"), ("=1=1", "1=1"), ("='S3'!A1", "'S3'!A1"), ("=SUM((B1,B2))", "SUM((B1,B2))"),
+        ("=INDEX(B1:C3,1,1):C3", "INDEX(B1:C3,1,1):C3"), ("=XLOOKUP(1,B1:B3,C1:C3,\"none\",0)", "_xlfn.XLOOKUP(1,B1:B3,C1:C3,\"none\",0)"),
+        ("=SORT(UNIQUE(A2:A9))", "_xlfn._xlws.SORT(_xlfn.UNIQUE(A2:A9))"), ("=ISO.CEILING(1.2)", "ISO.CEILING(1.2)"), ("=TRUE", "TRUE"),
+    ] { assert stored(x.0) == x.1 }
+}
+
+test "a function for macro sheets is refused, unless the formula makes it itself" {
+    for x in ["GET.CELL(1,A1)", "EVALUATE(\"1+1\")", "CALL(\"a\",\"b\",\"c\")", "get.workbook(1)", "1+ZOOM()", "SUM(A1,ABSREF(1))"] { assert stored(x).ends_with(" works only in a macro sheet, and Excel can't read it in a cell") }
+    assert stored("GET.CELL+1") == "GET.CELL+1" && stored("LET(copy,LAMBDA(x,x),copy(1))") == "_xlfn.LET(_xlpm.copy,_xlfn.LAMBDA(_xlpm.x,_xlpm.x),_xlpm.copy(1))" && stored("[1]!Run(1)") == "[1]!Run(1)"
+}
+
+test "a character that Excel reads in no name is refused, and any other goes through" {
+    for (text, code) in [("A2\u{a0}+A3", "00A0"), ("x\u{a3}", "00A3"), ("1+x\u{201a}y", "201A"), ("\u{2022}x(1)", "2022"), ("LET(a\u{ab},1,2)", "00AB"), ("BYROW(A1:B2,\u{2003}SUM)", "2003"), ("1+\u{301}a", "0301"), ("x\u{ffff}", "FFFF")] {
+        let why = stored(text)
+        assert why[why.find("character") ?? 0..why.len()] == "character that Excel can't read there, U+$code"
+    }
+    for text in ["Beløb+1", "Prüfen(A1)", "a\u{b7}b", "x\u{2026}", "合計", "\"\u{a0}\"", "A1.x\u{b7}", "x\u{2003}y", "(\u{2013}B1)", "e\u{301}", "\u{1f600}+1"] { assert !stored(text).starts_with("wrong: ") }
+    // A sheet can have any of them, because it gets quotes.
+    assert stored("Pris\u{a3}!A1") == "wrong: it names the sheet \"Pris\u{a3}\", which this workbook doesn't have"
+    // The list is in order, and its first and last characters count.
+    for i in 1..UNREAD.len() { assert UNREAD[i - 1].1 + 1 < UNREAD[i].0 && UNREAD[i].0 <= UNREAD[i].1 }
+    for i in 1..UNSTARTED.len() { assert UNSTARTED[i - 1].1 + 1 < UNSTARTED[i].0 && UNSTARTED[i].0 <= UNSTARTED[i].1 }
+    for (from, to) in UNREAD { assert is_unread(from, UNREAD) && is_unread(to, UNREAD) && !is_unread(to + 1, UNREAD) }
+}
+
+
+/// Excel wrote the second text of each pair when somebody typed the first. A variable, a name or a table may be called like a function.
+test "a function, a variable and a name of the same letters are told apart as in Excel" {
+    let e = editor(named_things())
+    for x in [
+        ("LET(year,YEAR(A1),year)", "_xlfn.LET(_xlpm.year,YEAR(A1),_xlpm.year)"), ("LET(rows,ROWS(A1:A9),SEQUENCE(rows))", "_xlfn.LET(_xlpm.rows,ROWS(A1:A9),_xlfn.SEQUENCE(_xlpm.rows))"),
+        ("LET(count,COUNT(A1:A9),sum,SUM(A1:A9),sum/count)", "_xlfn.LET(_xlpm.count,COUNT(A1:A9),_xlpm.sum,SUM(A1:A9),_xlpm.sum/_xlpm.count)"),
+        ("MAP(A1:A9,LAMBDA(text,TEXT(text,\"0\")))", "_xlfn.MAP(A1:A9,_xlfn.LAMBDA(_xlpm.text,TEXT(_xlpm.text,\"0\")))"),
+        ("LET(sum,LAMBDA(x,x+1),sum(3))", "_xlfn.LET(_xlpm.sum,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),SUM(3))"),
+        ("LET(filter,FILTER(A1:A9,A1:A9>1),filter)", "_xlfn.LET(_xlpm.filter,_xlfn._xlws.FILTER(A1:A9,A1:A9>1),_xlpm.filter)"),
+        ("LET(f,LAMBDA(x,x+1),f(3))", "_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1),_xlpm.f(3))"), ("LET(TaxRate,TaxRate*2,TaxRate)", "_xlfn.LET(_xlpm.TaxRate,TaxRate*2,_xlpm.TaxRate)"),
+        ("LET(a,a+1,a)", "_xlfn.LET(_xlpm.a,a+1,_xlpm.a)"), ("LET(a,1,b,a+1,b)", "_xlfn.LET(_xlpm.a,1,_xlpm.b,_xlpm.a+1,_xlpm.b)"), ("LET(Orders,1,Orders)", "_xlfn.LET(_xlpm.Orders,1,_xlpm.Orders)"),
+        ("LET(Orders,ROWS(Orders),Orders)", "_xlfn.LET(_xlpm.Orders,ROWS(Orders[]),_xlpm.Orders)"), ("LET(Orders,Orders[Qty],SUM(Orders))", "_xlfn.LET(_xlpm.Orders,Orders[Qty],SUM(_xlpm.Orders))"),
+        ("LET(x,1,LET(x,x+1,x))", "_xlfn.LET(_xlpm.x,1,_xlfn.LET(_xlpm.x,_xlpm.x+1,_xlpm.x))"), ("LET(x,1,LET(x,2,x)+x)", "_xlfn.LET(_xlpm.x,1,_xlfn.LET(_xlpm.x,2,_xlpm.x)+_xlpm.x)"), ("LAMBDA(x,LET(x,x+1,x))(2)", "_xlfn.LAMBDA(_xlpm.x,_xlfn.LET(_xlpm.x,_xlpm.x+1,_xlpm.x))(2)"),
+        ("LET(f,LAMBDA(n,IF(n<1,0,f(n-1))),f(3))", "_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.n,IF(_xlpm.n<1,0,f(_xlpm.n-1))),_xlpm.f(3))"),
+        ("LET(foo,LAMBDA(x,x),foo(1))", "_xlfn.LET(_xlpm.foo,_xlfn.LAMBDA(_xlpm.x,_xlpm.x),_xlpm.foo(1))"),
+        ("LET(sort,SORT(A1:A9),SORT(sort))", "_xlfn.LET(_xlpm.sort,_xlfn._xlws.SORT(A1:A9),_xlfn._xlws.SORT(_xlpm.sort))"), ("LET(sum,SUM,sum(A1:A9))", "_xlfn.LET(_xlpm.sum,_xleta.SUM,SUM(A1:A9))"),
+        ("LET(sum,5,BYROW(A1:B9,SUM))", "_xlfn.LET(_xlpm.sum,5,_xlfn.BYROW(A1:B9,_xlpm.sum))"), ("BYROW(A1:B9,LAMBDA(sum,SUM(sum)))", "_xlfn.BYROW(A1:B9,_xlfn.LAMBDA(_xlpm.sum,SUM(_xlpm.sum)))"),
+        ("LET(sum,1,LAMBDA(x,SUM(x,sum))(2))", "_xlfn.LET(_xlpm.sum,1,_xlfn.LAMBDA(_xlpm.x,SUM(_xlpm.x,_xlpm.sum))(2))"), ("LET(b,a,a,2,b)", "_xlfn.LET(_xlpm.b,a,_xlpm.a,2,_xlpm.b)"),
+        ("LET(nobody,LAMBDA(x,x),nobody(nobody(1)))", "_xlfn.LET(_xlpm.nobody,_xlfn.LAMBDA(_xlpm.x,_xlpm.x),_xlpm.nobody(_xlpm.nobody(1)))"),
+        ("LET(x,LET(y,x,y),x)", "_xlfn.LET(_xlpm.x,_xlfn.LET(_xlpm.y,x,_xlpm.y),_xlpm.x)"), ("LET(len,LEN(A1),len)", "_xlfn.LET(_xlpm.len,LEN(A1),_xlpm.len)"),
+        ("LET(v,A1:A3,SUM(v#))", "_xlfn.LET(_xlpm.v,A1:A3,SUM(_xlfn.ANCHORARRAY(_xlpm.v)))"), ("LET(if,IF(A1,1,2),if)", "_xlfn.LET(_xlpm.if,IF(A1,1,2),_xlpm.if)"),
+        ("LET(let,1,LET(q,let,q))", "_xlfn.LET(_xlpm.let,1,_xlfn.LET(_xlpm.q,_xlpm.let,_xlpm.q))"),
+        ("LAMBDA(sum,sum(1))(LAMBDA(x,x))", "_xlfn.LAMBDA(_xlpm.sum,SUM(1))(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))"),
+        ("LAMBDA(foo,foo(1))(LAMBDA(x,x))", "_xlfn.LAMBDA(_xlpm.foo,_xlpm.foo(1))(_xlfn.LAMBDA(_xlpm.x,_xlpm.x))"),
+        ("LAMBDA(sum,[max],IF(ISOMITTED(max),sum,MAX(sum,max)))(2)", "_xlfn.LAMBDA(_xlpm.sum,_xlop.max,IF(_xlfn.ISOMITTED(_xlpm.max),_xlpm.sum,MAX(_xlpm.sum,_xlpm.max)))(2)"),
+        ("LET(Data,2,Data+Data!A1)", "_xlfn.LET(_xlpm.Data,2,_xlpm.Data+Data!A1)"), ("LET(n,A1:A3,N(n))", "_xlfn.LET(_xlpm.n,A1:A3,N(_xlpm.n))"), ("LET(t,1,T(t))", "_xlfn.LET(_xlpm.t,1,T(_xlpm.t))"),
+        ("LET(x,1,y,x,LET(x,y,z,x,z))", "_xlfn.LET(_xlpm.x,1,_xlpm.y,_xlpm.x,_xlfn.LET(_xlpm.x,_xlpm.y,_xlpm.z,_xlpm.x,_xlpm.z))"),
+        ("GROUPBY(A2:A4,B2:B4,HSTACK(SUM,AVERAGE))", "_xlfn.GROUPBY(A2:A4,B2:B4,_xlfn.HSTACK(_xleta.SUM,_xleta.AVERAGE))"),
+        ("GROUPBY(A2:A4,B2:B4,VSTACK(HSTACK(\"a\",\"b\"),HSTACK(SUM,LEN)))", "_xlfn.GROUPBY(A2:A4,B2:B4,_xlfn.VSTACK(_xlfn.HSTACK(\"a\",\"b\"),_xlfn.HSTACK(_xleta.SUM,_xleta.LEN)))"),
+        ("MAP(A1:A9,LEN)", "_xlfn.MAP(A1:A9,_xleta.LEN)"), ("LET(f,SUM,f(A1:A9))", "_xlfn.LET(_xlpm.f,_xleta.SUM,_xlpm.f(A1:A9))"),
+        ("CHOOSE(2,SUM,AVERAGE)(A1:A9)", "CHOOSE(2,_xleta.SUM,_xleta.AVERAGE)(A1:A9)"), ("IF(TRUE,SUM,MAX)(A1:A3)", "IF(TRUE,_xleta.SUM,_xleta.MAX)(A1:A3)"), ("SUM", "_xleta.SUM"),
+        ("SUM+1", "_xleta.SUM+1"), ("-SUM", "-_xleta.SUM"), ("(SUM)", "(_xleta.SUM)"), ("INDEX(SUM,1)", "INDEX(_xleta.SUM,1)"), ("LET(sum,1,sum)", "_xlfn.LET(_xlpm.sum,1,_xlpm.sum)"),
+        ("XLOOKUP(1,A1:A3,HSTACK(SUM,MAX))", "_xlfn.XLOOKUP(1,A1:A3,_xlfn.HSTACK(_xleta.SUM,_xleta.MAX))"), ("BYROW(A1:B9,XLOOKUP)", "_xlfn.BYROW(A1:B9,_xleta.XLOOKUP)"),
+        ("BYROW(A1:B9,xlookup)", "_xlfn.BYROW(A1:B9,_xleta.XLOOKUP)"), ("BYROW(A1:B9,Sort)", "_xlfn.BYROW(A1:B9,_xleta.SORT)"), ("BYROW(A1:B9,NOBODY)", "_xlfn.BYROW(A1:B9,NOBODY)"),
+        ("BYROW(A1:B9,TaxRate)", "_xlfn.BYROW(A1:B9,TaxRate)"), ("BYROW(A1:B9,LAMBDA(r_,SUM))", "_xlfn.BYROW(A1:B9,_xlfn.LAMBDA(_xlpm.r_,_xleta.SUM))"),
+        ("LAMBDA(SUM)()(A1:A3)", "_xlfn.LAMBDA(_xleta.SUM)()(A1:A3)"), ("LET(g,LAMBDA(SUM),g()(A1:A3))", "_xlfn.LET(_xlpm.g,_xlfn.LAMBDA(_xleta.SUM),_xlpm.g()(A1:A3))"),
+        ("BYROW(A1:B9,IF)", "_xlfn.BYROW(A1:B9,_xleta.IF)"), ("BYROW(A1:B9,LET)", "_xlfn.BYROW(A1:B9,LET)"), ("BYROW(A1:B9,LAMBDA)", "_xlfn.BYROW(A1:B9,LAMBDA)"), ("SUM&\"\"", "_xleta.SUM&\"\""),
+        ("{1,2}+SUM", "{1,2}+_xleta.SUM"), ("@SUM", "_xlfn.SINGLE(_xleta.SUM)"), ("SUM%", "_xleta.SUM%"), ("BYROW(A1:B9,T)", "_xlfn.BYROW(A1:B9,_xleta.T)"),
+        ("BYROW(A1:B9,N)", "_xlfn.BYROW(A1:B9,_xleta.N)"), ("BYROW(A1:B9,PI)", "_xlfn.BYROW(A1:B9,_xleta.PI)"), ("BYROW(A1:B9,LOG10)", "_xlfn.BYROW(A1:B9,LOG10)"),
+        ("BYROW(A1:B9,T.TEST)", "_xlfn.BYROW(A1:B9,_xleta.T.TEST)"), ("SUM=SUM", "_xleta.SUM=_xleta.SUM"), ("Data!SUM", "Data!SUM"), ("MAP(A1:A3,(SUM))", "_xlfn.MAP(A1:A3,(_xleta.SUM))"),
+        ("REDUCE(0,A1:A3,SUM)", "_xlfn.REDUCE(0,A1:A3,_xleta.SUM)"), ("SCAN(0,A1:A3,MAX)", "_xlfn.SCAN(0,A1:A3,_xleta.MAX)"), ("MAKEARRAY(2,2,POWER)", "_xlfn.MAKEARRAY(2,2,_xleta.POWER)"),
+        ("LET(year,YEAR,year(A1))", "_xlfn.LET(_xlpm.year,_xleta.YEAR,YEAR(A1))"), ("BYROW(A1:B9,DATE.X)", "_xlfn.BYROW(A1:B9,DATE.X)"), ("BYROW(A1:B9,TRUE)", "_xlfn.BYROW(A1:B9,TRUE)"),
+        ("LET(t,1,BYROW(A1:B9,T.TEST))", "_xlfn.LET(_xlpm.t,1,_xlfn.BYROW(A1:B9,_FV(_xlpm.t,\"TEST\")))"), ("LET(x?,1,x?)", "_xlfn.LET(_xlpm.x?,1,_xlpm.x?)"),
+        ("LET(sum,A1,sum:B2)", "_xlfn.LET(_xlpm.sum,A1,_xlpm.sum:B2)"), ("LET(sum,A1:B2,(sum,A1))", "_xlfn.LET(_xlpm.sum,A1:B2,(_xlpm.sum,A1))"), ("LET(sum,A1:A3,sum#)", "_xlfn.LET(_xlpm.sum,A1:A3,_xlfn.ANCHORARRAY(_xlpm.sum))"),
+        ("sum(A1)", "SUM(A1)"), ("SUM.x", "SUM.x"), ("SUM^2", "_xleta.SUM^2"), ("IF(SUM,1,2)", "IF(_xleta.SUM,1,2)"), ("INDEX((SUM),1)", "INDEX((_xleta.SUM),1)"), ("LET(f,LEN,f(A1)):A1", "_xlfn.LET(_xlpm.f,_xleta.LEN,_xlpm.f(A1)):A1"),
+        ("IF(1,SUM):A1", "IF(1,_xleta.SUM):A1"), ("TaxRate(1)", "TaxRate(1)"), ("Orders(1)", "Orders(1)"), ("LET(Orders,LAMBDA(x,x),Orders(1))", "_xlfn.LET(_xlpm.Orders,_xlfn.LAMBDA(_xlpm.x,_xlpm.x),_xlpm.Orders(1))"),
+        ("LET(TaxRate,LAMBDA(x,x),TaxRate(1))", "_xlfn.LET(_xlpm.TaxRate,_xlfn.LAMBDA(_xlpm.x,_xlpm.x),_xlpm.TaxRate(1))"), ("LAMBDA(len,len)(1)", "_xlfn.LAMBDA(_xlpm.len,_xlpm.len)(1)"),
+        ("LAMBDA(a,b,LET(a,b,b,a,a+b))(1,2)", "_xlfn.LAMBDA(_xlpm.a,_xlpm.b,_xlfn.LET(_xlpm.a,_xlpm.b,_xlpm.b,_xlpm.a,_xlpm.a+_xlpm.b))(1,2)"),
+    ] {
+        assert stored(x.0) == x.1
+        // What Excel shows for that text goes back into the file as the same.
+        let shown = std.bytes.Bytes.new()
+        assert push_shown(mut shown, x.1, pieces(x.1), NO_MOVE, at("A1"), id_of(e.book, 0), e.book.tables, e.book.links, 1000)
+        assert stored(shown.into_str_lossy()) == x.1
+    }
+    // Its editor refuses these.
+    for x in ["(SUM,A1)", "(A1,SUM)", "A1:SUM", "A1 SUM", "A1:(SUM)", "(SUM):A1", "(SUM)#", "{SUM}", "SORT:A1", "Rate(1)", "LET(filter,LAMBDA(x,x),filter(3))", "LET(Rate,LAMBDA(x,x*2),Rate(3))", "LET(true,1,2)", "(SUM)(A1:A3)", "SUM:A1", "SUM A1", "SUM#"] { assert stored(x).starts_with("wrong: ") }
+    assert stored("SUM#") == "wrong: SUM without its bracket is a function and no cell, so nothing can be joined with it, and no bracket can follow it"
+}
+
+/// A workbook in which three tables and two names are called like columns and functions.
+fn misleading_things() -> Edit {
+    let m = named_things()
+    m.after = m.after.replace("</definedNames>", "<definedName name=\"Q\">Data!$$A$$2</definedName><definedName name=\"DAY\">Data!$$A$$2</definedName></definedNames>")
+    editor(with(with(with(move m, table_part(3, 3, "N", "A1:A3", ["Qty"], "")), table_part(3, 4, "ZZ", "C1:C3", ["Qty"], "")), table_part(3, 5, "ABS", "E1:E3", ["Qty"], "")))
+}
+
+/// Excel wrote the second text of each pair when somebody typed the first, in a workbook with the same tables and names.
+test "a column, a table, a name, a variable and a function of the same letters are told apart as in Excel" {
+    let e = misleading_things()
+    for x in [
+        ("SUM(N:N)", "SUM(N:N)"), ("SUM(N)", "SUM(N[])"), ("SUM(Data!N:N)", "SUM(Data!N:N)"), ("SUM(Data!N:Data!N)", "SUM(N[]:N[])"), ("SUM(Data!N)", "SUM(N[])"), ("Data!N", "N[]"), ("SUM(N : N)", "SUM(N[] : N[])"),
+        ("SUM(N :N)", "SUM(N[] :N[])"), ("SUM(A : N)", "SUM(A : N[])"), ("SUM(N:.N)", "SUM(_xlfn._TRO_TRAILING(N:N))"), ("SUM(N.:N)", "SUM(_xlfn._TRO_LEADING(N:N))"), ("SUM(N.:.N)", "SUM(_xlfn._TRO_ALL(N:N))"),
+        ("SUM(N:N:A1)", "SUM(N:N:A1)"), ("SUM(A1:N:N)", "SUM(A1:N:N)"), ("SUM(N:N:T:T)", "SUM(N:N:T:T)"), ("SUM(N:N N1:N9)", "SUM(N:N N1:N9)"), ("SUM(N:N,N)", "SUM(N:N,N[])"), ("SUM(N:N#)", "SUM(_xlfn.ANCHORARRAY(N:N))"),
+        ("SUM(N:M1)", "SUM(N[]:M1)"), ("SUM(M1:N)", "SUM(M1:N[])"), ("SUM(N:XFE)", "SUM(N[]:XFE)"), ("SUM(XFE:N)", "SUM(XFE:N[])"), ("SUM(R:R)", "SUM(R:R)"), ("SUM(N:INDEX(A1:B2,1))", "SUM(N[]:INDEX(A1:B2,1))"),
+        ("SUM(N:TaxRate)", "SUM(N[]:TaxRate)"), ("SUM(TaxRate:N)", "SUM(TaxRate:N[])"), ("SUM(N:Data!N)", "SUM(N[]:N[])"), ("SUM(N:N(1))", "SUM(N:N(1))"), ("SUM(N:N.Price)", "SUM(N[]:N.Price)"), ("MAP(N1:N2,N)", "_xlfn.MAP(N1:N2,N[])"),
+        ("SUM(N N:N)", "SUM(N[] N:N)"), ("SUM(N:N N)", "SUM(N:N N[])"), ("SUM(N:N1:N)", "SUM(N[]:N1:N[])"), ("SUM(XFE:XFE)", "SUM(XFE:XFE)"), ("N[Qty]", "N[Qty]"), ("SUM(Data!N[Qty])", "SUM(N[Qty])"), ("Data!N[@Qty]", "N[[#This Row],[Qty]]"),
+        ("LET(n,5,SUM(N:N)+n)", "_xlfn.LET(_xlpm.n,5,SUM(_xlpm.n:_xlpm.n)+_xlpm.n)"), ("LET(n,A1:A3,SUM(A:N))", "_xlfn.LET(_xlpm.n,A1:A3,SUM(A:N))"), ("LET(n,A1:A3,SUM(n:A))", "_xlfn.LET(_xlpm.n,A1:A3,SUM(_xlpm.n:A))"),
+        ("LET(n,A1:A3,SUM(n:B2))", "_xlfn.LET(_xlpm.n,A1:A3,SUM(_xlpm.n:B2))"), ("LET(n,A1:A3,SUM(B2:n))", "_xlfn.LET(_xlpm.n,A1:A3,SUM(B2:_xlpm.n))"), ("LET(ab,A1:A3,SUM(ab:ab))", "_xlfn.LET(_xlpm.ab,A1:A3,SUM(_xlpm.ab:_xlpm.ab))"),
+        ("LET(n,A1:A3,SUM(Data!N:N))", "_xlfn.LET(_xlpm.n,A1:A3,SUM(Data!N:N))"), ("LET(n,A1:A3,SUM(n : n))", "_xlfn.LET(_xlpm.n,A1:A3,SUM(_xlpm.n : _xlpm.n))"), ("LET(rate,A1:A3,SUM(rate:rate))", "_xlfn.LET(_xlpm.rate,A1:A3,SUM(_xlpm.rate:_xlpm.rate))"),
+        ("LAMBDA(n,SUM(n:N9))(A1:A3)", "_xlfn.LAMBDA(_xlpm.n,SUM(_xlpm.n:N9))(A1:A3)"), ("SUM(Q:Q)", "SUM(Q:Q)"), ("SUM(Q)", "SUM(Q)"), ("SUM(Q:A1)", "SUM(Q:A1)"), ("SUM(A1:Q)", "SUM(A1:Q)"), ("SUM(B:Q)", "SUM(B:Q)"), ("SUM(Data!Q:Q)", "SUM(Data!Q:Q)"),
+        ("SUM(ZZ:ZZ)", "SUM(ZZ:ZZ)"), ("SUM(ZZ)", "SUM(ZZ[])"), ("SUM(ZZ:A1)", "SUM(ZZ[]:A1)"), ("SUM(DAY)", "SUM(DAY)"), ("SUM(DAY:DAY)", "SUM(DAY:DAY)"), ("DAY(A1)", "DAY(A1)"), ("SUM(DAY:A1)", "SUM(DAY:A1)"), ("MAP(A1:A3,DAY)", "_xlfn.MAP(A1:A3,DAY)"),
+        ("MAP(A1:A3,ABS)", "_xlfn.MAP(A1:A3,ABS[])"), ("SUM(ABS)", "SUM(ABS[])"), ("SUM(ABS:ABS)", "SUM(ABS:ABS)"), ("SUM(ABS[Qty])", "SUM(ABS[Qty])"), ("SUM(Q.:Q)", "SUM(_xlfn._TRO_LEADING(Q:Q))"), ("SUM(Data!DAY:DAY)", "SUM(Data!DAY:DAY)"),
+        ("SUM([1]!Orders[Qty])", "SUM([1]!Orders[Qty])"), ("[1]Data!Orders[@Qty]", "[1]Data!Orders[[#This Row],[Qty]]"), ("[1]!Orders[@Jan:Dec]", "[1]!Orders[[#This Row],[Jan]:[Dec]]"), ("[1]!Orders[Jan:[Dec]]", "[1]!Orders[[Jan]:[Dec]]"), ("SUM([1]!Orders[[#Headers],[Qty]:[N]])", "SUM([1]!Orders[[#Headers],[Qty]:[N]])"), ("[1]!XLOOKUP(1,A1,A2)", "[1]!XLOOKUP(1,A1,A2)"),
+        ("SUM([1]Data!N:N)", "SUM([1]Data!N:N)"), ("[1]!T1.Rate", "[1]!T1.Rate"), ("Prices.xlsx!T1.Rate", "[1]!T1.Rate"), ("[1]Data!T1.Rate", "_FV([1]Data!T1,\"Rate\")"), ("[1]!Mine(1)", "[1]!Mine(1)"), ("Data!Nope(1)", "Data!Nope(1)"), ("Data!TRUE.Price", "Data!TRUE.Price"), ("Data!Nope.[a b]", "_FV(Data!Nope,\"a b\",TRUE)"),
+        ("SUM(N:N[Qty])", "SUM(N[]:N[Qty])"), ("N:B.[Qty]", "_FV(N[]:B,\"Qty\",TRUE)"), ("A : B.[Qty]", "_FV(A : B,\"Qty\",TRUE)"), ("A1:B.[Qty]", "_FV(A1:B,\"Qty\",TRUE)"), ("A:B.Qty", "A:B.Qty"), ("LET(b,A1,A:b.[Qty])", "_xlfn.LET(_xlpm.b,A1,_FV(A:_xlpm.b,\"Qty\",TRUE))"), ("SUM(XFE:N[Qty])", "SUM(XFE:N[Qty])"), ("SUM(2:9(1))", "SUM(2:9(1))"), ("SUM($$2:$$9(1))", "SUM($$2:$$9(1))"), ("LET(n,A1:A3,SUM(A:.N))", "_xlfn.LET(_xlpm.n,A1:A3,SUM(_xlfn._TRO_TRAILING(A:N)))"),
+    ] { assert "${x.0} is ${answer(e, x.0)}" == "${x.0} is ${x.1}" }
+    for x in [
+        "SUM(1 : 2)", "SUM(RATE:RATE)", "SUM(N:RATE)", "SUM(TRUE:TRUE)", "SUM(N:1)", "SUM(1:N)", "SUM($$N)", "SUM(1:2:3)", "SUM(Data!2:Data!3)", "SUM(A:B[Qty])", "SUM(A:N[Qty])", "A:B.[Qty]", "Data!A:B.[a b]*2", "SUM(A:Q.[Qty])", "Q:B.[Qty]", "A:B.[Qty].Price", "LET(n,A1:A3,SUM(n:.B3))", "LET(n,A1:A3,SUM(B3:.n))", "LET(n,A1:A3,SUM(n.:.n))", "LET(n,A1:A3,SUM(n:.n))",
+        "Data!ABS(1)", "Data!DAY(1)", "[1]!ABS(1)", "[1]!DAY(1)", "Data!TRUE", "Data!TRUE.[a b]", "[1]Data!false.[a b]", "[1]!TRUE.[a b]", "Data:S3!TRUE.[a b]", "[1]!Orders[[Qty]x]", "[1]!A1[Qty]", "[1]Data!TRUE[Qty]", "SUM(Data:S3!Nope[Qty])", "SUM(Data:S3!Orders[Nope])",
+    ] { let got = answer(e, x); assert "$x is ${if got.starts_with("wrong: ") { "wrong" } else { got.clone() }}" == "$x is wrong" }
+    // Excel leaves these as they are in a file.
+    for x in ["SUM('Data:S3'!Orders)", "1+'Data:S3'!Orders+1", "SUM('Data:S3'!Orders[Qty])", "SUM('Data:S3'!TaxRate)", "SUM('Data:S3'!N)"] {
+        assert to_file(x, at("A1"), id_of(e.book, 0), e.book, e.words, .InFile) is .Ok(same) && same == x
+        assert answer(e, x).starts_with("wrong: sheets from one to another, such as Jan:Mar!, have cells and areas alone, and ")
+    }
+    for text in ["Data!SORT(A1:A9)", "SUM([1]Data!Filter(A1:A9,A1:A9))", "Data!_xleta.SUM", "MAP(A1:A9,[1]!_xleta.SUM)"] { assert "$text is ${answer(e, text).starts_with("wrong: no sheet and no workbook has the function ")}" == "$text is true" }
+    assert answer(e, "[1]!sum(1)") == "wrong: no sheet and no workbook has the function SUM, which is one of Excel's own. Leave out what stands before it"
+}
+/// `#` belongs to the last cell or area in front of it, and a field to everything that `:` and spaces join. Excel wrote these too,
+/// besides those with a name that only this workbook has.
+test "a sign takes what it takes in Excel" {
+    for x in [
+        ("=@TaxRate", "_xlfn.SINGLE(TaxRate)"), ("taxrate*2", "TaxRate*2"), ("index(B1:B3,1):C2", "INDEX(B1:B3,1):C2"), ("A1:@(1)", "A1:_xlfn.SINGLE((1))"), ("A1:@SUM(1)", "A1:_xlfn.SINGLE(SUM(1))"), ("=@B1:B9 C1", "_xlfn.SINGLE(B1:B9 C1)"), ("=@B1,B2", "_xlfn.SINGLE(B1),B2"), ("=@B1^2", "_xlfn.SINGLE(B1)^2"),
+        ("=@-B1", "_xlfn.SINGLE(-B1)"), ("=@@B1", "_xlfn.SINGLE(_xlfn.SINGLE(B1))"), ("=@1", "_xlfn.SINGLE(1)"), ("=B1:@B2", "B1:_xlfn.SINGLE(B2)"),
+        ("=B1 @B2", "B1 _xlfn.SINGLE(B2)"), ("=B1:B2#", "_xlfn.ANCHORARRAY(B1:B2)"), ("=Data!B1:B2#", "_xlfn.ANCHORARRAY(Data!B1:B2)"),
+        ("=Data!B1:Data!B2#", "Data!B1:_xlfn.ANCHORARRAY(Data!B2)"), ("=B1:B2:C3#", "B1:B2:_xlfn.ANCHORARRAY(C3)"), ("=B1:B2:C3:D4#", "B1:B2:_xlfn.ANCHORARRAY(C3:D4)"),
+        ("=TaxRate:B1#", "TaxRate:_xlfn.ANCHORARRAY(B1)"), ("=B1:TaxRate#", "B1:_xlfn.ANCHORARRAY(TaxRate)"),
+        ("=INDEX(B1:B3,1):C2#", "INDEX(B1:B3,1):_xlfn.ANCHORARRAY(C2)"), ("=B1:INDEX(B1:B3,1)#", "B1:_xlfn.ANCHORARRAY(INDEX(B1:B3,1))"),
+        ("=Orders[Qty]:Orders[a_b]#", "Orders[Qty]:_xlfn.ANCHORARRAY(Orders[a_b])"), ("=B1 B2#", "B1 _xlfn.ANCHORARRAY(B2)"), ("=B1,B2#", "B1,_xlfn.ANCHORARRAY(B2)"),
+        ("=((B1))#", "_xlfn.ANCHORARRAY(((B1)))"), ("=B1:.B2#", "_xlfn.ANCHORARRAY(_xlfn._TRO_TRAILING(B1:B2))"), ("=#REF!#", "_xlfn.ANCHORARRAY(#REF!)"),
+        ("=LET(x,B1,x:B2#)", "_xlfn.LET(_xlpm.x,B1,_xlpm.x:_xlfn.ANCHORARRAY(B2))"), ("=LET(x,B1,x#)", "_xlfn.LET(_xlpm.x,B1,_xlfn.ANCHORARRAY(_xlpm.x))"),
+        ("=@B1.Price", "_FV(_xlfn.SINGLE(B1),\"Price\")"), ("=@Orders[Qty].Price", "_FV(_xlfn.SINGLE(Orders[Qty]),\"Price\")"),
+        ("=@INDEX(B1:B3,1).Price", "_FV(_xlfn.SINGLE(INDEX(B1:B3,1)),\"Price\")"), ("=@B1#.Price", "_FV(_xlfn.SINGLE(_xlfn.ANCHORARRAY(B1)),\"Price\")"),
+        ("SUM(@B1 : C2)", "SUM(_xlfn.SINGLE(B1 : C2))"), ("SUM(@B1 : C2#)", "SUM(_xlfn.SINGLE(_xlfn.ANCHORARRAY(B1 : C2)))"), ("SUM(@B1 #)", "SUM(_xlfn.SINGLE(_xlfn.ANCHORARRAY(B1 )))"), ("SUM(@@TaxRate : B1 : C2 ,C3)", "SUM(_xlfn.SINGLE(_xlfn.SINGLE(TaxRate : B1 : C2)) ,C3)"),
+        ("SUM(C3 : @B1 : C2)", "SUM(C3 : _xlfn.SINGLE(B1 : C2))"), ("SUM(@INDEX(B1:B3,1) : @C2)", "SUM(_xlfn.SINGLE(INDEX(B1:B3,1) : _xlfn.SINGLE(C2)))"), ("SUM((@B1) : C2)", "SUM((_xlfn.SINGLE(B1)) : C2)"), ("SUM(@B1 , C2)", "SUM(_xlfn.SINGLE(B1) , C2)"),
+        ("=B1:C2.Price", "_FV(B1:C2,\"Price\")"), ("=Data!B1:Data!B2.Price", "_FV(Data!B1:Data!B2,\"Price\")"),
+        ("=INDEX(B1:B3,1):C2.Price", "_FV(INDEX(B1:B3,1):C2,\"Price\")"), ("=Orders[Qty]:Orders[a_b].Price", "_FV(Orders[Qty]:Orders[a_b],\"Price\")"),
+        ("=B1#:B2.Price", "_FV(_xlfn.ANCHORARRAY(B1):B2,\"Price\")"), ("=B1 B2.Price", "_FV(B1 B2,\"Price\")"), ("=TaxRate:B1.Price", "_FV(TaxRate:B1,\"Price\")"), ("=TaxRate:B1#.Price", "_FV(TaxRate:_xlfn.ANCHORARRAY(B1),\"Price\")"),
+        ("=B1:TaxRate.[Price]", "_FV(B1:TaxRate,\"Price\",TRUE)"), ("=TaxRate.[Unit price]*2", "_FV(TaxRate,\"Unit price\",TRUE)*2"),
+        ("=@TaxRate.[Price]", "_FV(_xlfn.SINGLE(TaxRate),\"Price\",TRUE)"), ("=Orders.[Price]", "_FV(Orders[],\"Price\",TRUE)"),
+        ("=[1]!TaxRate.[Price]", "_FV([1]!TaxRate,\"Price\",TRUE)"), ("=(B1,B2).Price", "_FV((B1,B2),\"Price\")"), ("=(B1.Price)", "(_FV(B1,\"Price\"))"),
+        ("=SUM(B1,B2.Price)", "SUM(B1,_FV(B2,\"Price\"))"), ("=B1.Price.Name", "_FV(_FV(B1,\"Price\"),\"Name\")"), ("=B1.Price.[a b]", "_FV(_FV(B1,\"Price\"),\"a b\",TRUE)"),
+        ("=B1.[a']b'']", "_FV(B1,\"a]b'\",TRUE)"), ("=B1.a-b", "_FV(B1,\"a\")-b"), ("=TaxRate:[1]!Rate", "TaxRate:[1]!Rate"), ("=2:3:[1]!Rate", "2:3:[1]!Rate"), ("=B1.é", "_FV(B1,\"é\")"), ("=B1.B2", "_FV(B1,\"B2\")"),
+        ("=LET(x,B1,x:B2.Price)", "_xlfn.LET(_xlpm.x,B1,_FV(_xlpm.x:B2,\"Price\"))"), ("=LET(x,B1,@x.Price)", "_xlfn.LET(_xlpm.x,B1,_FV(_xlfn.SINGLE(_xlpm.x),\"Price\"))"),
+        ("=LAMBDA(x,x)(B1).Price", "_FV(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(B1),\"Price\")"),
+    ] { assert stored(x.0) == x.1 }
+    for text in ["a field such as A1.Price is a value and no cell, so nothing can be joined with it, and no bracket can follow it"] {
+        for x in ["(B1.Price)(1)", "((B1.Price))(1)", "B1.Price:B2", "(B1.Price):B2", "B2:(B1.Price)", "B1.Price#", "(B1.Price)#", "((B1.Price)) B2", "(B1.Price,B2)", "B2,(B1.Price)", "B1.Price B2"] { assert stored(x) == "wrong: $text" }
+    }
+}
+
+/// `Orders` is C1:F9 on the first sheet and `Prices` C1:C9 on the second one, and both have the column.
+/// Excel opened a file with each of these.
+test "a call belongs to the whole area in front of it, and what it gives can be cells" {
+    for x in [
+        ("N.:.Q(1)", "_xlfn._TRO_ALL(N:Q)(1)"), ("N.:.Q(1)#", "_xlfn.ANCHORARRAY(_xlfn._TRO_ALL(N:Q)(1))"), ("Data!Q.:$$N(1)#", "_xlfn.ANCHORARRAY(_xlfn._TRO_LEADING(Data!Q:$$N)(1))"), ("2:.9(1)", "_xlfn._TRO_TRAILING(2:9)(1)"),
+        ("A1.:.B9(1)#", "_xlfn.ANCHORARRAY(_xlfn._TRO_ALL(A1:B9)(1))"), ("N.:.Q(1)(2)#", "_xlfn.ANCHORARRAY(_xlfn._TRO_ALL(N:Q)(1)(2))"), ("N.:.Q(1):A3", "_xlfn._TRO_ALL(N:Q)(1):A3"), ("N.:.Q(1).Price", "_FV(_xlfn._TRO_ALL(N:Q)(1),\"Price\")"),
+        ("N:Q(1)#", "_xlfn.ANCHORARRAY(N:Q(1))"), ("N:Q(1) A1:A9", "N:Q(1) A1:A9"), ("SUM((N:Q(1),A3))", "SUM((N:Q(1),A3))"), ("LAMBDA(x,x)(2)#", "_xlfn.ANCHORARRAY(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(2))"), ("LAMBDA(x,x)(2):A3", "_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(2):A3"),
+        ("SUM(@N:Q(1))", "SUM(_xlfn.SINGLE(N:Q(1)))"), ("@N.:.Q(1)", "_xlfn.SINGLE(_xlfn._TRO_ALL(N:Q)(1))"), ("@INDEX(A1:A9,1)(2)+1", "_xlfn.SINGLE(INDEX(A1:A9,1)(2))+1"), ("@LAMBDA(x,x)(2)#", "_xlfn.SINGLE(_xlfn.ANCHORARRAY(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(2)))"),
+    ] { assert "${x.0} is ${stored(x.0)}" == "${x.0} is ${x.1}" }
+}
+
+/// Excel stored the second text of each pair when somebody typed the first into a workbook with these sheets.
+test "the name of a sheet can start with a digit" {
+    let e = editor(Made { sheets: [("Data", "<row/>"), ("2024Q1", "<row/>"), ("2024Q4", "<row/>"), ("2×Data", "<row/>"), ("1E3", "<row/>"), ("2024", "<row/>")] })
+    for x in [
+        ("2024Q1!A1", "'2024Q1'!A1"), ("1+2024q1!A:A", "1+'2024Q1'!A:A"), ("SUM(2024Q1:2024Q4!B2)", "SUM('2024Q1:2024Q4'!B2)"), ("Data:2024Q4!A1", "'Data:2024Q4'!A1"), ("2024Q1:Data!A1", "'Data:2024Q1'!A1"), ("2024Q1:2024!A1", "'2024Q1:2024'!A1"), ("Data:2024!A1", "'Data:2024'!A1"), ("A1:2024Q1!B2", "A1:'2024Q1'!B2"), ("A1 2024Q1!A1", "A1 '2024Q1'!A1"),
+        ("2×Data!A1", "'2×Data'!A1"), ("2024Q1:2×Data!A1", "'2024Q1:2×Data'!A1"), ("A1×Data!A1", "A1*Data!A1"), ("1 ×Data!A1", "1 *Data!A1"), ("1:2×Data!A1", "1:2*Data!A1"), ("$$1:$$2×Data!A1", "$$1:$$2*Data!A1"), ("2024!A1", "'2024'!A1"), ("1E3!A1", "'1E3'!A1"), ("1E3*A1", "1E3*A1"), ("2024×Data", "2024*Data"), ("1:2", "1:2"),
+        // Two numbers with one colon are rows, and so the second one starts no sheet.
+        ("1:2:Data!A1", "1:2:Data!A1"), ("$$1:2:Data!A1", "$$1:2:Data!A1"), ("1:2:'2024Q1'!A1", "1:2:'2024Q1'!A1"), ("1:2024Q1!A1", "wrong: no sign stands before \"Q1\""), ("$$1:2024Q1!A1", "wrong: no sign stands before \"Q1\""),
+        ("2×!A1", "wrong: it names the sheet \"2×\", which this workbook doesn't have"), ("1x!A1", "wrong: it names the sheet \"1x\", which this workbook doesn't have"), ("2024Q1", "wrong: no sign stands before \"Q1\""), ("2024 Q1!A1", "wrong: no sign stands before \"Q1\""),
+    ] { assert "${x.0} is ${answer(e, x.0)}" == "${x.0} is ${x.1}" }
+}
+
+/// Excel stored the second text of each pair when somebody typed the first into a workbook with these sheets, and reads the first in a file too.
+test "sheets that are called by years stand in a row without quotes" {
+    let e = editor(Made { sheets: [(name.clone(), "<row/>") for name in ["2022", "2023", "2024", "2025", "Data", "007", "1E3", "2.5", "2024Q1"]] })
+    for x in [
+        ("SUM(2022:2024!A1)", "SUM('2022:2024'!A1)"), ("SUM(2022:2024!A1:A9)", "SUM('2022:2024'!A1:A9)"), ("AVERAGE(2022:2025!A2)", "AVERAGE('2022:2025'!A2)"), ("SUM(2022:Data!A1)", "SUM('2022:Data'!A1)"), ("SUM(2022:2024!A:A)", "SUM('2022:2024'!A:A)"),
+        ("SUM(2022:2024!1:2)", "SUM('2022:2024'!1:2)"), ("SUM(2022:2024!$$A$$1)", "SUM('2022:2024'!$$A$$1)"), ("SUM(2022:2024!A1#)", "SUM(_xlfn.ANCHORARRAY('2022:2024'!A1))"), ("SUM(A1,2022:2024!A1)", "SUM(A1,'2022:2024'!A1)"), ("SUM(-2022:2024!A1)", "SUM(-'2022:2024'!A1)"),
+        ("SUM(@2022:2024!A1)", "SUM(_xlfn.SINGLE('2022:2024'!A1))"), ("SUM(A1:2022:2024!A1)", "SUM(A1:'2022:2024'!A1)"), ("SUM(1e3:2024!A1)", "SUM('2024:1E3'!A1)"), ("SUM(2.5:2024!A1)", "SUM('2024:2.5'!A1)"), ("SUM(2024Q1:Data!A1)", "SUM('Data:2024Q1'!A1)"),
+        // The sheets stand in the order of the workbook, and one alone is no row.
+        ("SUM(2024:2022!A1)", "SUM('2022:2024'!A1)"), ("SUM(007:2024!A1)", "SUM('2024:007'!A1)"), ("SUM('Data:2024'!A1)", "SUM('2024:Data'!A1)"), ("SUM(2022:2022!A1)", "SUM('2022'!A1)"), ("SUM(Data:Data!A1)", "SUM(Data!A1)"),
+        // Two numbers with one colon are rows where a third one follows.
+        ("SUM(1:2022:2024!A1)", "SUM(1:2022:'2024'!A1)"), ("SUM(2022:2023:2024!A1)", "SUM(2022:2023:'2024'!A1)"), ("SUM(2022:2024)", "SUM(2022:2024)"),
+        ("SUM(7:2024!A1)", "wrong: it names the sheet \"7\", which this workbook doesn't have"), ("SUM(2022:2030!A1)", "wrong: it names the sheet \"2030\", which this workbook doesn't have"), ("SUM(2022:2024!Rate)", "wrong: sheets from one to another, such as Jan:Mar!, have cells and areas alone, and \"Rate\" is none"),
+        ("SUM('2022:2023:2024'!A1)", "wrong: \"2022:2023:2024\" has more than one colon. A row of sheets goes from one to another, such as Jan:Mar!A1"),
+    ] { assert "${x.0} is ${answer(e, x.0)}" == "${x.0} is ${x.1}" }
+    assert match to_file("SUM(2022:2024!A1)", at("A1"), id_of(e.book, 0), e.book, e.words, .InFile) { .Ok(text) => text, .Err(what) => what } == "SUM('2022:2024'!A1)"
+}
+
+/// Excel repairs a workbook with such a name, so nobody misses the formula, and a file could make a short one cost what a megabyte does.
+test "a name that is longer than Excel allows goes into no formula" {
+    for (more, is_fine) in [(0u64, true), (1, false)] {
+        // The most that each can have is 31 for the sheet and 255 for the others.
+        let (long, sheet) = ("\u{ad}".repeat(254 + more), "S${"é".repeat(30 + more)}")
+        let names = "<definedNames><definedName name=\"n$long\">1</definedName></definedNames>"
+        let e = editor(with(Made { after: names, ..Made { sheets: [("Data", "<row/>"), (sheet.clone(), "<row/>")] } }, table_part(1, 1, "T$long", "C1:C9", ["b$long"], "")))
+        // Excel sees no soft hyphens when it looks for a name. The whole message has no more of it than an ordinary one.
+        for (text, stored, what) in [("n+1", "n$long+1", "name"), ("SUM(T)", "SUM(T$long[])", "table"), ("SUM(T.[Price])", "SUM(_FV(T$long[],\"Price\",TRUE))", "table"), ("'$sheet'!A1", "$sheet!A1", "sheet"), ("SUM('Data:$sheet'!A1)", "SUM('Data:$sheet'!A1)", "sheet")] {
+            let given = answer(e, text)
+            if is_fine { assert "$text is $given" == "$text is $stored" } else { assert given.starts_with("wrong: the $what \"") && given.ends_with(" that it means has a longer name than Excel allows, which is ${if what == "sheet" { "31" } else { "255" }} characters") && given.len() < 300 }
+        }
+    }
+    // The table's own name comes first, so a table with a short one shows the column.
+    for (more, is_fine) in [(0u64, true), (1, false)] {
+        let long = "b${"\u{ad}".repeat(254 + more)}"
+        let e = editor(with(one_sheet("<row/>"), table_part(1, 1, "T", "C1:D9", [long.clone(), "Qty"], "")))
+        for (text, stored) in [("SUM(T[b])", "SUM(T[$long])"), ("SUM(T[[#Data],[B]:[Qty]])", "SUM(T[[#Data],[$long]:[Qty]])")] {
+            let given = answer(e, text)
+            if is_fine { assert "$text is $given" == "$text is $stored" } else { assert given.starts_with("wrong: the column \"b") && given.ends_with(" has a longer name than Excel allows, which is 255 characters") }
+        }
+        assert answer(e, "SUM(T[Qty])") == "SUM(T[Qty])"
+    }
+    // Excel counts characters, and one can have three bytes.
+    let long = "あ".repeat(255)
+    assert answer(editor(with(one_sheet("<row/>"), table_part(1, 1, "T", "C1:D9", [long.clone(), "Qty"], ""))), "SUM(T[$long])") == "SUM(T[$long])"
+}
+
+/// Excel lost each of these from a file and repaired it, but for a sheet that is named twice before a table or a name.
+test "nothing but a sheet stands before a !, and only one of them" {
+    for text in ["Data!Data!A1", "SUM(Data!Data!A1)", "Data!'My sheet'!A1", "'My sheet'!Data!A1", "Data:S3!Data!A1", "[1]Data!Data!A1", "Data!Data!Orders[Qty]", "Data!Data!TaxRate"] { assert "$text is ${stored(text)}" == "$text is wrong: a sheet stands behind \"!\", where a cell or a name belongs" }
+    for text in ["1.:3!A1", "SUM(1:.3!A1)", "A1:.B2!A1", "A.:B!A1", "Orders[Qty]!A1", "SUM(Orders[Qty]!A1)", "(A1)!A1", "\"x\"!A1", "SUM(A1)!A1", "A1#!A1", "{1}!A1", "#REF!!A1", "5%!A1", "!A1", "SUM(!A1)", "Data !A1"] { assert "$text is ${stored(text)}" == "$text is wrong: no sheet stands before \"!\". Its name may need single quotes" }
+    for text in ["Data!A1", "'My sheet'!A1:B2", "Data!TaxRate", "[1]Data!A1", "Data!A1:Data!B2"] { assert stored(text) == text }
+    // Of the errors, only the one that was a cell before can stand behind it, and no row of sheets before that.
+    for x in [("Data!#N/A", "#N/A"), ("SUM(Data!#value!)", "#value!"), ("[1]Data!#NULL!", "#NULL!"), ("Data:S3!#REF!", "#REF!"), ("SUM('Data:S3'!#REF!)", "#REF!")] { assert "${x.0} is ${stored(x.0)}" == "${x.0} is wrong: \"${x.1}\" can't stand after \"!\" there" }
+    for text in ["Data!#REF!", "[1]Data!#REF!", "'My sheet'!#REF!"] { assert stored(text) == text }
+    assert stored("SUM(Data!3..Data:S3!A1)") == "wrong: no name starts as \"3..Data\" does"
+}
+
+/// Excel lost each formula of the first two lists from a file, and kept those of the last one. `arguments.test.ts` has all that it was asked.
+test "what is calculated can't stand where a function needs cells" {
+    for (text, number) in [
+        ("AGGREGATE(9,4,A1,A2,A3*1)", 5u32), ("AGGREGATE(9,4,A1,A2,A3,1)", 6), ("AGGREGATE(9,4,A1,A2,A3,A4,A5,1)", 8), ("AREAS(1)", 1), ("AVERAGEIF(YEAR(A1:A9),2024)", 1), ("AVERAGEIF(A1:A9,1,B1:B9*2)", 3), ("AVERAGEIFS(1,B1:B9,1)", 1), ("AVERAGEIFS(A1:A9,-B1:B9,1)", 2), ("AVERAGEIFS(A1:A9,B1:B9,1,{1,2},1)", 4), ("CELL(\"row\",1)", 2), ("COLUMN(1)", 1), ("COUNTBLANK(A1:A9&\"\")", 1), ("COUNTIF(UPPER(A1:A9),\"X\")", 1), ("COUNTIFS(YEAR(A1:A9),2024)", 1), ("COUNTIFS(A1:A9,1,TRUE,1)", 3), ("COUNTIFS(A1:A9,1,A1:A9,1,A1:A9,1,1,1)", 7), ("DAVERAGE(A1:B9*1,1,B1:B2)", 1), ("DCOUNT(A1:B9*1,1,B1:B2)", 1), ("DCOUNTA(A1:B9*1,1,B1:B2)", 1), ("DGET(A1:B9*1,1,B1:B2)", 1), ("DMAX(A1:B9*1,1,B1:B2)", 1), ("DMIN(A1:B9*1,1,B1:B2)", 1), ("DPRODUCT(A1:B9*1,1,B1:B2)", 1), ("DSTDEV(A1:B9*1,1,B1:B2)", 1), ("DSTDEVP(A1:B9*1,1,B1:B2)", 1), ("DSUM(A1:B9*1,1,B1:B2)", 1), ("DVAR(A1:B9*1,1,B1:B2)", 1), ("DVARP(A1:B9*1,1,B1:B2)", 1), ("FORMULATEXT(\"A1\")", 1), ("ISFORMULA(#N/A)", 1), ("MAXIFS(A1:A9%,B1:B9,1)", 1), ("MAXIFS(A1:A9,1,1)", 2), ("MINIFS(A1:A9=1,B1:B9,1)", 1), ("MINIFS(A1:A9,B1:B9,1,1,1)", 4), ("OFFSET(A1.Price,1,1)", 1), ("PHONETIC(A1&A2)", 1), ("RANK(1,{1,2,3})", 2), ("RANK.AVG(1,1)", 2), ("RANK.EQ(1,1,1)", 2), ("ROW(1)", 1), ("SUBTOTAL(9,A1:A9*1)", 2), ("SUBTOTAL(9,A1,1)", 3), ("SUBTOTAL(9,A1,A2,A3,1)", 5), ("SUMIF(YEAR(A1:A9),2024,B1:B9)", 1), ("SUMIF(A1:A9,2024,B1:B9*2)", 3), ("SUMIFS(A1:A9*2,B1:B9,1)", 1), ("SUMIFS(A1:A9,(B1:B9*1),1)", 2), ("SUMIFS(A1:A9,B1:B9,1,1,1)", 4),
+    ] {
+        let why = stored(text)
+        assert "$text is ${why[0..why.find(", such as") ?? 0]}" == "$text is wrong: ${text[0..text.find("(") ?? 0]} needs cells as argument $number"
+    }
+    for value in ["@A1*1", "@A1-1", "-@A1", "@-A1%", "@A1.Price", "(@A1*1)", "(@A1)*1", "(-A1)", "(A1.Price)", "((A1)*1)", "(A1).Price", "A1.[Unit price]", "A1#.Price", "A1:.A9.Price", "Data!A1.:A9.Price", "A1:.A9.[Unit price]", "Orders[Qty].Price", "TaxRate*2", "TaxRate.[a b]", "TaxRate(1).Price", "IF(1,A1)*1", "IF(1,A1).Price", "LAMBDA(x,x)(A1)*1", "#REF!*1", "SUM", "(SUM)", "{1,2}", "({1})", "(YEAR(A1))", "(A1,B1*1)", "\"x\"", "TRUE"] {
+        for text in ["COUNTIF($value,1)", "IF(ROW($value),1,2)", "SUBTOTAL(9,A1,$value)"] { assert "$text is ${stored(text).contains(" needs cells as argument ")}" == "$text is true" }
+    }
+    for value in ["@1", "@-A1", "@--A1", "(@-A1)", "@ -A1", "@{1,2}", "@SUM", "@(A1*1)", "@-(A1*1)", "@YEAR(A1)", "@(A1.Price)", "(A1)", "((A1))", "(A1,B1)", "A1:A9 A3:B4", "A1 ", "A1#", "#REF!", "Data!#REF!", "TaxRate", "TaxRate(1)", "TaxRate.Price", "Unknown", "Orders[Qty]", "[1]Data!A1", "Data:S3!A1", "IF(1,A1*1)", "INDEX(A1:A9,1):A9", "LAMBDA(x,x)", "LAMBDA(x,x)(1)", "LET(x,A1*1,x*1)", "A1:.A9", "1:1"] {
+        for text in ["COUNTIF($value,1)", "IF(ROW($value),1,2)", "SUBTOTAL(9,A1,$value)"] { assert "$text is ${stored(text).starts_with("wrong: ")}" == "$text is false" }
+    }
+    // Nothing is no cell either, but `ROW()` has no argument at all.
+    for text in ["COUNTIF(,1)", "SUBTOTAL(9,A1,)", "SUBTOTAL(9,,A1)", "COUNTIFS(A1:A9,1,,1)", "RANK(1,)"] { assert stored(text).ends_with(", such as A1:A9, and nothing stands there") }
+    // The other arguments can be anything, also behind one that is calculated.
+    for text in ["ROW()", "ROW( )", "COUNTIF(A1:A9,)", "COUNTIF(A1:A9,YEAR(B1))", "RANK(A1*1,A1:A9,1*1)", "OFFSET(A1,1*2,YEAR(A1))", "AGGREGATE(14,6,A1:A9/B1:B9,1)", "AGGREGATE(9,4,A1,A2*1)", "AVERAGEIF(A1:A9,1*1,B1:B9)", "SUMIFS(A1:A9,B1:B9,1*1,B1:B9,1*1)", "CELL(\"row\")", "DSUM(A1:B9,1,1)", "COUNTIF(A1:A9,1)*1", "SUMPRODUCT((YEAR(A1:A9)=2024)*B1:B9)"] { assert "$text is ${stored(text).starts_with("wrong: ")}" == "$text is false" }
+    assert stored("LET(ROW,1,ROW+1)") == "_xlfn.LET(_xlpm.ROW,1,_xlpm.ROW+1)"
+    // The sentence says what helps.
+    assert stored("countifs(YEAR(A1:A9),2024)") == "wrong: COUNTIFS needs cells as argument 1, such as A1:A9, and a value or a calculation stands there. Put it into cells of its own and name those, or use SUMPRODUCT, as in SUMPRODUCT((YEAR(A1:A9)=2024)*B1:B9)"
+    assert stored("ROW(1)").ends_with(" stands there. Put it into cells of its own and name those")
+}
+
+/// Excel reads `_xlfn.` before an older function as nothing, and loses the formula when the function can't take its arguments.
+test "the prefix of newer functions changes nothing before an older one" {
+    for (name, least, _, _, _) in FUNCTIONS {
+        if has_word("LET LAMBDA SINGLE ", name) { continue }
+        let enough = "$name(${if least == 0 { "" } else { "${"1:1,".repeat(least.to_u64() - 1)}1:1" }})"
+        assert "$enough ${stored(enough).starts_with("wrong: ")} ${stored("_xlfn.$enough")}" == "$enough false ${stored(enough)}"
+        if least > 1 {
+            let few = "$name(${"1:1,".repeat(least.to_u64() - 2)}1:1)"
+            assert "$few ${stored("_xlfn.$few")}" == "$few ${stored(few)}"
+        }
+    }
+    assert stored("_xlfn.COUNTIFS(YEAR(A1:A9),2024)").starts_with("wrong: COUNTIFS needs cells as argument 1")
+    assert stored("_xlfn._xlws.COUNTIF(1,1)").starts_with("wrong: COUNTIF needs cells as argument 1")
+    assert stored("_XLFN.IFERROR(A1)") == "wrong: IFERROR doesn't take 1 argument"
+    assert stored("_xlfn.COUNTIFS(A1:A9,2024)") == "COUNTIFS(A1:A9,2024)" && stored("_xlfn.NOSUCH(1)") == "_xlfn.NOSUCH(1)"
+}
+
+/// Excel's editor refuses each of the first list. From a file, it reads `A1. B1` as `A1:B1` and loses `A1. B1:B9`.
+test "a cell doesn't end with a point, and nothing in a field can be called" {
+    for text in ["A1.", "A1. B1", "SUM(A1. A1.)", "SUM(A1. 1:1)", "Data!A1. TaxRate", "A1.+1", "AB12.%"] { assert stored(text).ends_with(".\" has no name of a field behind it") }
+    for text in ["TaxRate.", "TaxRate. A1", "A."] { assert stored(text) == text }
+    assert stored("A1.:B2") == "_xlfn._TRO_LEADING(A1:B2)" && stored("A1.[Price]") == "_FV(A1,\"Price\",TRUE)"
+    // Excel makes `_FI(A1,"Price")(2)` of the first, and reads `A1.B2(1)` in a file as `A1:B2(1)`.
+    for (text, field) in [("A1.Price(2)", "A1.Price"), ("Data!A1.B2(1)", "A1.B2"), ("$$A$$1.Price(1)", "$$A$$1.Price"), ("SUM(A1:B2.Price(1))", "B2.Price"), ("LET(v,A1,v.Price(2))", "v.Price"), ("A1.E1.5(1)(1)", "A1.E1.5")] { assert "$text is ${stored(text)}" == "$text is wrong: \"$field\" is a field, and no bracket can follow it" }
+    for text in ["Q1.Sales(1)", "TaxRate.x(1)", "A.b(1)", "[1]!A1.x(1)"] { assert "$text is ${stored(text)}" == "$text is $text" }
+}
+
+test "an area without its empty cells goes on, and every value can have a field" {
+    for x in [
+        ("A1:.B9:C3", "_xlfn._TRO_TRAILING(A1:B9):C3"), ("A1.:.B9:C3:D4", "_xlfn._TRO_ALL(A1:B9):C3:D4"), ("A.:.B:C:D", "_xlfn._TRO_ALL(A:B):C:D"), ("1:.2:C3", "_xlfn._TRO_TRAILING(1:2):C3"), ("Data!A:.B:C3", "_xlfn._TRO_TRAILING(Data!A:B):C3"), ("A1:.B9 : C3", "_xlfn._TRO_TRAILING(A1:B9) : C3"), ("A1:.B9:INDEX(A:A,1)", "_xlfn._TRO_TRAILING(A1:B9):INDEX(A:A,1)"),
+        ("INDEX(A:A,1):A1:.B9", "INDEX(A:A,1):_xlfn._TRO_TRAILING(A1:B9)"), ("TaxRate:A1:.B9", "TaxRate:_xlfn._TRO_TRAILING(A1:B9)"), ("TaxRate:1:.2", "TaxRate:_xlfn._TRO_TRAILING(1:2)"), ("A1:.B9:A2:.B3", "_xlfn._TRO_TRAILING(A1:B9):_xlfn._TRO_TRAILING(A2:B3)"), ("A:B:A1:.B9", "A:B:_xlfn._TRO_TRAILING(A1:B9)"), ("A1:B2:A1:.B9", "A1:B2:_xlfn._TRO_TRAILING(A1:B9)"),
+        ("A1:B.:B", "A1:_xlfn._TRO_LEADING(B:B)"), ("Data!A1:1:.2", "Data!A1:_xlfn._TRO_TRAILING(1:2)"), ("$$A$$1 : $$B:.$$B", "$$A$$1 : _xlfn._TRO_TRAILING($$B:$$B)"), ("A1:Data!A1:.B9", "A1:_xlfn._TRO_TRAILING(Data!A1:B9)"), ("A1#:A1:.B9", "_xlfn.ANCHORARRAY(A1):_xlfn._TRO_TRAILING(A1:B9)"), ("(C3):A1:.B9", "(C3):_xlfn._TRO_TRAILING(A1:B9)"), ("A1:.B9:C3#", "_xlfn._TRO_TRAILING(A1:B9):_xlfn.ANCHORARRAY(C3)"), ("A1:.B9#:C3", "_xlfn.ANCHORARRAY(_xlfn._TRO_TRAILING(A1:B9)):C3"), ("A1:.B9:C3.Price", "_FV(_xlfn._TRO_TRAILING(A1:B9):C3,\"Price\")"), ("A1:.B9(1):C3", "_xlfn._TRO_TRAILING(A1:B9)(1):C3"),
+        ("A1:.B9.Price", "_FV(_xlfn._TRO_TRAILING(A1:B9),\"Price\")"), ("A1.:B9.Price", "_FV(_xlfn._TRO_LEADING(A1:B9),\"Price\")"), ("A1:.B9.x.[a b]", "_FV(_FV(_xlfn._TRO_TRAILING(A1:B9),\"x\"),\"a b\",TRUE)"), ("A1:.B9.[a b]*2", "_FV(_xlfn._TRO_TRAILING(A1:B9),\"a b\",TRUE)*2"), ("@A1:.B9.Price", "_FV(_xlfn.SINGLE(_xlfn._TRO_TRAILING(A1:B9)),\"Price\")"),
+        ("\"a\".Price", "_FV(\"a\",\"Price\")"), ("{1,2}.Price", "_FV({1,2},\"Price\")"), ("{1}.[a b]", "_FV({1},\"a b\",TRUE)"), ("#N/A.Price", "_FV(#N/A,\"Price\")"), ("#REF!.[a b]", "_FV(#REF!,\"a b\",TRUE)"), ("50%.Price", "_FV(50%,\"Price\")"), ("-A1%.Price", "-_FV(A1%,\"Price\")"), ("1+\"a\".x&1", "1+_FV(\"a\",\"x\")&1"),
+        ("nobody.[a b]", "_FV(nobody,\"a b\",TRUE)"), ("a.b.[c]", "_FV(a.b,\"c\",TRUE)"), ("SUM.[a b]", "_FV(_xleta.SUM,\"a b\",TRUE)"), ("t.test.[a b]", "_FV(_xleta.T.TEST,\"a b\",TRUE)"), ("TRUE.[a b].c", "_FV(_FV(_xleta.TRUE,\"a b\",TRUE),\"c\")"), ("(SUM).Price", "_FV((_xleta.SUM),\"Price\")"), ("A1.[Price]", "_FV(A1,\"Price\",TRUE)"), ("A1.[ ]", "_FV(A1,\" \",TRUE)"),
+        ("A1:@1", "A1:_xlfn.SINGLE(1)"), ("A1 @1", "A1 _xlfn.SINGLE(1)"), ("A1,@SUM(1)", "A1,_xlfn.SINGLE(SUM(1))"), ("@1,A1", "_xlfn.SINGLE(1),A1"), ("(@1):A1", "(_xlfn.SINGLE(1)):A1"), ("(@SUM(1))(1)", "(_xlfn.SINGLE(SUM(1)))(1)"), ("(@1)#", "_xlfn.ANCHORARRAY((_xlfn.SINGLE(1)))"), ("SUM((@1,A1))", "SUM((_xlfn.SINGLE(1),A1))"), ("A1,@3%", "A1,_xlfn.SINGLE(3)%"),
+        ("A:.B×2", "_xlfn._TRO_TRAILING(A:B)*2"), ("A.:.B×NOW", "_xlfn._TRO_ALL(A:B)*_xleta.NOW"), ("A1:.B9÷2", "_xlfn._TRO_TRAILING(A1:B9)/2"), ("1:.2×3", "_xlfn._TRO_TRAILING(1:2)*3"), ("A1..B2×2", "A1:B2*2"), ("1+A1..$$B$$2÷C1", "1+A1:$$B$$2/C1"), ("A1..B2.[a b]", "_FV(A1:B2,\"a b\",TRUE)"),
+        ("(A1)(SUM)#", "_xlfn.ANCHORARRAY((A1)(_xleta.SUM))"), ("LAMBDA(x,x)(SUM):B2", "_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(_xleta.SUM):B2"), ("LAMBDA(x,x)(SUM) A1", "_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(_xleta.SUM) A1"), ("(A1)(1,(SUM)):B2", "(A1)(1,(_xleta.SUM)):B2"), ("(A1)(A1.Price)#", "_xlfn.ANCHORARRAY((A1)(_FV(A1,\"Price\")))"),
+        ("A1 .Price", "_FV(A1,\"Price\")"), ("XFE\n.Price*2", "_FV(XFE,\"Price\")*2"), ("A1 .Price .[a b]", "_FV(_FV(A1,\"Price\"),\"a b\",TRUE)"), ("@A1 .Price", "_FV(_xlfn.SINGLE(A1),\"Price\")"), ("A1:B2 .Price & 1", "_FV(A1:B2,\"Price\") & 1"), ("A1 B2 .x", "_FV(A1 B2,\"x\")"), ("LET(x,A1,x .Price)", "_xlfn.LET(_xlpm.x,A1,_FV(_xlpm.x,\"Price\"))"),
+        ("A1 @B1", "A1 _xlfn.SINGLE(B1)"), ("@A1 @B1", "_xlfn.SINGLE(A1 _xlfn.SINGLE(B1))"), ("A1 @B1.Price", "_FV(A1 _xlfn.SINGLE(B1),\"Price\")"), ("@A1 @B1.x", "_FV(_xlfn.SINGLE(A1 _xlfn.SINGLE(B1)),\"x\")"), ("A1 @B1 C1", "A1 _xlfn.SINGLE(B1 C1)"), ("@A1:@B1", "_xlfn.SINGLE(A1:_xlfn.SINGLE(B1))"),
+        ("A1#(1)", "_xlfn.ANCHORARRAY(A1)(1)"), ("Orders[Qty](1)", "Orders[Qty](1)"), ("#REF!(A1):B2", "#REF!(A1):B2"), ("#REF!(1)(2)#", "_xlfn.ANCHORARRAY(#REF!(1)(2))"), ("Rx×2", "Rx×2"), ("R1×2", "R1*2"),
+        ("A:B×2", "A:B*2"), ("$$A:$$B÷2", "$$A:$$B/2"), ("$$1:$$2×2", "$$1:$$2*2"), ("1:$$2×A1", "1:$$2*A1"), ("B:a×b", "B:a*b"), ("A1:B×2", "A1:B×2"), ("B:A1×2", "B:A1*2"),
+        ("single(A1:A3):B2", "_xlfn.SINGLE(A1:A3):B2"), ("SINGLE(A1)#", "_xlfn.ANCHORARRAY(_xlfn.SINGLE(A1))"),
+    ] { assert "${x.0} is ${stored(x.0)}" == "${x.0} is ${x.1}" }
+    for x in ["A:.B:C", "1:.2:3", "A1:.B9:.C3", "A1:.B9:C", "A:.B.Price", "1.[a b]", "A1:.B9.Price:C3", "{1}.x:A1", "(SUM):A1", "(SUM)#", "SUM.[a b]#", "\"a\"..b", "Orders[Qty]..Price", "A1:.B9..x", "A1.Price.", "@1:A1", "@1 A1", "@1#", "@1(1)", "@SUM(1):A1", "@3%,A1", "@(1):A1", "@SUM:A1", "(@A1.Price)(1)", "R.[a b]", "RC.[a b]", "A1.[Prices.xlsx]!TaxRate", "A1:.B9.[Prices.xlsx]!TaxRate", "n..[Prices.xlsx]Data!A1", "Data:S3!A:.B", "B:a×", "#N/A(1)", "{1}(1)", "\"a\"(1)", "50%(1)", "A1:.B9[Qty]", "C:.C[Qty]", "LET(r,1,r×2)", "A1 .5", "A1. Price", "A1 . Price", "SUM(A1, .Price)"] { assert "$x ${stored(x).starts_with("wrong: ")}" == "$x true" }
+}
+
+test "[@Qty] means the table that is around the cell" {
+    // The file lists the lower one of the two on the last sheet first.
+    let e = editor(with(with(named_things(), table_part(4, 3, "Lower", "C20:C29", ["Qty"], "")), table_part(4, 4, "Upper", "C1:C9", ["Qty"], "")))
+    for (sheet, place, table) in [(3u64, "C2", "Upper"), (3, "C25", "Lower"), (3, "C15", ""), (0, "C2", "Orders"), (0, "F9", "Orders"), (1, "C9", "Prices"), (0, "C10", ""), (0, "B5", ""), (0, "G5", ""), (1, "B5", ""), (1, "D5", ""), (2, "C5", ""), (2, "A1", "")] {
+        let got = match to_file("[@Qty]", at(place), id_of(e.book, sheet), e.book, e.words, .Typed) { .Ok(out) => out, .Err(what) => what }
+        let wanted = if table.len() > 0 { "$table[[#This Row],[Qty]]" } else { "\"[@Qty]\" doesn't name its table, and the cell stands in none" }
+        assert "$sheet $place $got" == "$sheet $place $wanted"
+    }
+}
+
+/// Each sign stands around everything before it. Written one after the other, a formula of 8,192 characters took 16 ms.
+/// Excel wrote the second text of each pair when somebody typed the first, or read it from a file.
+test "a reference to a table has the names of the table in the file, as Excel writes them" {
+    let columns: Vec<str> = ["Qty", "Straße", "cafe\u{301}", " lead", "tail ", "a#b", "it's", "a@b", "#Data", "[x]", "a, b", "x:y"]
+    let e = editor(with(named_things(), table_part(3, 3, "Größen", "A1:L3", columns, "")))
+    for x in [
+        ("größen[QTY]", "[Qty]"), ("GRÖSSEN[strasse]", "[Straße]"), ("Gro\u{308}ßen[CAFÉ]", "[cafe\u{301}]"), ("Größen[Q\u{ad}ty]", "[Qty]"), ("Größen[ Qty ]", "[Qty]"), ("Größen[[Qty]]", "[Qty]"), ("Größen[ lead]", "[[ lead]]"), ("Größen[[tail ]]", "[[tail ]]"), ("Größen[@ lead]", "[[#This Row],[ lead]]"),
+        ("Größen[@Qty]", "[[#This Row],[Qty]]"), ("Größen[ @ [Qty] ]", "[[#This Row],[Qty]]"), ("Größen[@[Qty]:[tail ]]", "[[#This Row],[Qty]:[tail ]]"), ("Größen[a'#b]", "[a'#b]"), ("Größen[a#b]", "[a'#b]"), ("Größen[it''s]", "[it''s]"), ("Größen[a'@b]", "[a@b]"), ("Größen['#Data]", "['#Data]"), ("Größen[#data]", "[#Data]"), ("Größen['[x']]", "['[x']]"), ("Größen[a, b]", "[a, b]"),
+        ("Größen[[Qty] : [strasse]]", "[[Qty]:[Straße]]"), ("Größen[[Qty]\n:\t[Qty]]", "[[Qty]:[Qty]]"), ("Größen[ [#headers] , [Qty] ]", "[[#Headers],[Qty]]"), ("Größen[[Qty],[#Headers]]", "[[#Headers],[Qty]]"), ("Größen[[#data],[#totals],[Qty]:[a, b]]", "[[#Data],[#Totals],[Qty]:[a, b]]"), ("Größen[[#This Row]]", "[#This Row]"), ("Größen[ ]", "[]"), ("Größen", "[]"), ("Größen[@]", "[#This Row]"),
+        ("Größen[[#Headers],[#Headers]]", "[#Headers]"), ("Größen[[#Data],[#Headers],[#data],[Qty]]", "[[#Headers],[#Data],[Qty]]"), ("Größen[[#Totals],[#Data]]", "[[#Data],[#Totals]]"),
+        ("Größen[[Qty]:[a, b],[#Headers]]", "[[#Headers],[Qty]:[a, b]]"), ("Größen[[Qty]:[a@b],[#Totals],[#Data]]", "[[#Data],[#Totals],[Qty]:[a@b]]"), ("Größen[[#Data],[Qty],[#Totals]]", "[[#Data],[#Totals],[Qty]]"), ("Größen[[Qty]:[a@b],[#This Row]]", "[[#This Row],[Qty]:[a@b]]"),
+        ("Größen[@Qty:strasse]", "[[#This Row],[Qty]:[Straße]]"), ("Größen[@x:y]", "[[#This Row],[x:y]]"), ("Größen[[#data],qty]", "[[#Data],[Qty]]"), ("Größen[[#Data],[Qty]:strasse]", "[[#Data],[Qty]:[Straße]]"), ("Größen[@[#This Row],Qty]", "[[#This Row],[Qty]]"), ("Größen[[#Data],Qty,[#Totals]]", "[[#Data],[#Totals],[Qty]]"), ("Größen[[#Data],Qty:[a, b],[#Totals]]", "[[#Data],[#Totals],[Qty]:[a, b]]"), ("Größen[[#Totals] , [#Data] , strasse ]", "[[#Data],[#Totals],[Straße]]"), ("Größen[[#Headers],Qty:[a, b]]", "[[#Headers],[Qty]:[a, b]]"), ("Größen[[#Data],[#Totals],Qty:[a@b]]", "[[#Data],[#Totals],[Qty]:[a@b]]"), ("Größen[[x:y]:[Qty]]", "[[x:y]:[Qty]]"), ("Größen['[x']:[Qty]]", "[['[x']]:[Qty]]"), ("Größen[@Qty:[a, b]]", "[[#This Row],[Qty]:[a, b]]"), ("Größen[@[a, b]:Qty]", "[[#This Row],[a, b]:[Qty]]"), ("Größen[Qty : [it''s]]", "[[Qty]:[it''s]]"), ("Größen[[it''s]:Qty]", "[[it''s]:[Qty]]"), ("Größen[Qty,[#Headers]]", "[[#Headers],[Qty]]"), ("Größen[it''s:[Qty],[#Data]]", "[[#Data],[it''s]:[Qty]]"),
+    ] { assert "${x.0} is ${answer(e, x.0)}" == "${x.0} is Größen${x.1}" }
+    for x in ["Größen[lead]", "Größen[a'b]", "Größen[[Qty]:[#Headers]]", "Größen[[#All],[#Data]]", "Größen[[#Headers],[#Data],[#Totals]]", "Größen[[#Data],Qty:strasse]", "Größen[[#Data],#Headers]", "Größen[[#Data],@Qty]", "Größen[@[#Data],Qty]", "Größen[@[#Totals],[Qty]]", "Größen[[#Data],]", "Größen[[#Data]:Qty]", "Größen[[#Headers],[#Totals],Qty]", "Größen[[#Headers],[Qty],[Qty]]", "Größen[[Qty]:[Qty]:[Qty]]", "Größen[@[Qty],[Qty]]", "Größen[[[Qty]]]", "Größen[[Qty],]", "Größen[[Qty] [Qty]]", "Größen[@@]", "Größen[Qty:strasse]", "Größen[#Headers,[Qty]]", "Größen[[Qty],#Headers]", "Größen[[#Headers]:Qty]", "Größen[@Qty,[#Headers]]", "Größen[@Qty:#Data]", "Größen[[Qty],[#Headers]:[Qty]]", "Größen[[Qty]:[Qty],[Qty]]", "Größen[[Qty],[#Headers],[Qty]]", "Größen[[Qty],strasse]", "Größen[Qty:]", "Größen[@:Qty]"] { assert "$x ${answer(e, x).starts_with("wrong: ")}" == "$x true" }
+    for (written, is) in [("Größen[a@b]", "Größen[a'@b]"), ("Größen[[#This Row],[a@b]]", "Größen[@[a'@b]]"), ("Größen[[Qty]:[a@b]]", "Größen[[Qty]:[a'@b]]"), ("Größen[a'#b]", "Größen[a'#b]"), ("Größen[it''s]", "Größen[it''s]")] {
+        let shown = std.bytes.Bytes.new()
+        assert push_shown(mut shown, written, pieces(written), NO_MOVE, at("A9"), id_of(e.book, 0), e.book.tables, e.book.links, 1000) && shown.into_str_lossy() == is && answer(e, is) == written
+    }
+    let in_files: Vec<(str, str)> = [("Größen[ Qty ]", "a blank stands in its brackets where a file can't have one"), ("Größen[ ]", "a blank stands in its brackets where a file needs a column"), ("Größen[[Qty]:a, b]", "\"[Qty]:a, b\" isn't how columns of a table are named"), ("Größen[[Qty] :[Qty]]", "a blank stands beside the colon in its brackets"), ("Größen[[Qty]: [Qty]]", "a blank stands beside the colon in its brackets"), ("Größen[a'@b]", "Größen[a@b]"), ("Größen[a#b]", "the column \"a#b\" lacks an apostrophe before its #")]
+    for x in in_files { assert "${x.0} ${match to_file(x.0, at("A1"), id_of(e.book, 0), e.book, e.words, .InFile) { .Ok(out) => out, .Err(what) => what }}" == "${x.0} ${x.1}" }
+    for x in ["Größen[ lead]", "Größen[[Qty]:[tail ]]", "Größen[[#Headers] , [Qty]]"] { assert to_file(x, at("A1"), id_of(e.book, 0), e.book, e.words, .InFile) is .Ok(_) }
+}
+
+test "many signs behind one value are written from the inside out, and there are only as many as Excel takes" {
+    assert stored("B1${"#".repeat(65)}") == "${"_xlfn.ANCHORARRAY(".repeat(65)}B1${")".repeat(65)}"
+    assert stored("B1${"#".repeat(66)}") == "wrong: more than 64 functions stand inside one another"
+    assert stored("B1${"#".repeat(8000)}") == "wrong: it is far too long in the form of the file" && stored("(B1)${".a".repeat(4000)}") == "wrong: more than 64 functions stand inside one another"
+    assert stored("B1:${"@".repeat(8000)}B2") == "wrong: it is far too long in the form of the file"
+    assert stored("(@B1:B2#.Price).[a b]+@C1.x.y") == "_FV((_FV(_xlfn.SINGLE(_xlfn.ANCHORARRAY(B1:B2)),\"Price\")),\"a b\",TRUE)+_FV(_FV(_xlfn.SINGLE(C1),\"x\"),\"y\")"
+}
+
+test "a formula that was read goes back as it was" {
+    let e = editor(named_things())
+    for s in [
+        "SUM(A1:B2)*2", "Data!A1+'My sheet'!$$A1", "SUM(Data:'S3'!A1)", "[1]Data!A1", "'[2]My sheet'!A1", "[1]!Rate*2", "[2]!Rate", "[0]!TaxRate", "'It''s'!A1", "SUM(1:1,$$3:4)", "SUM('My sheet'!2:3)", "SUM(Data!B:C)",
+        "_xlfn.SINGLE(B1:B9)", "_xlfn.SINGLE(INDEX(B1:B9,2))+1", "_xlfn.SINGLE(_xlfn.ANCHORARRAY(B1))", "_xlfn.ANCHORARRAY('My sheet'!$$D$$1)*2", "SUM(_xlfn._TRO_LEADING(B1:B9))", "SUM(_xlfn._TRO_ALL(Data!B:B),A1:A2)", "SUM(_xlfn._TRO_ALL(1:9))",
+        "_FV(B1,\"Price\")", "_FV(B1,\"52 week high\",TRUE)&\"x\"", "_FV(_FV(Data!B1,\"a\"),\"b\")", "_FV(INDEX(A1:A2,1),\"a\"\"b\",TRUE)", "_FV(_xlfn.SINGLE(Orders[Qty]),\"Price\")*2", "_FV(_FV(Orders[[#This Row],[Qty]],\"a b\",TRUE),\"c\")", "_xlfn.LET(_xlpm.x,B1,_FV(_xlpm.x,\"Price\")&_FV(_xlpm.x,\"a.b\",TRUE))", "MYFUNC(1,2,3)", "[1]!Mine(1)",
+        "SUM(Orders[Qty])", "SUM(Prices[Qty])", "Orders[[#This Row],[Qty]]*2", "Orders[[#This Row],[Two words]]", "Orders[[#This Row],[Qty]:[Two words]]", "COUNTA(Orders[#This Row])", "SUM(Orders[])", "COUNTA(Orders[[#Headers],[Qty]])",
+        "COUNTA(Orders[[#Headers],[#Data],[Qty]:[a_b]])", "COUNTA(Orders[#All])", "SUM(Orders[[#All],['[x']]])", "SUM(Orders[[Qty]:[a_b]])", "Q1.Sales*TaxRate", "a?b+c\\d", "#REF!+Data!#REF!", "SUM(#REF!)", "{1,-2;\"a\",TRUE;#N/A,1.5E-3}",
+        "\"_x005F_x0041_\"&'S3'!A1", "_xlfn.LAMBDA(1)()", "IF(A1<=B1,A1<>B1,A1>=B1)", "SUM(  A1 , (B1:B2) )", "A1:B2 (B1,C1)", "--A1", "2^-1", "A1:_xlfn.SINGLE(B2)", "_xlfn.SINGLE(A1:B2 B1)", "_xlfn.SINGLE(N:Q(1))", "_xlfn.ANCHORARRAY(_xlfn._TRO_ALL(N:Q)(1))", "_xlfn.LAMBDA(1)():B2", "_FV(TaxRate,\"a\",TRUE)", "_FV(Orders[],\"a\",TRUE)", "_FV(A1:INDEX(B1:B2,1),\"a\")", "_FV((A1,B2),\"a\")", "A1:B2:_xlfn.ANCHORARRAY(C3:D4)", "A1,B1", "(A1,Data!B1:B2)", "COUNTA(Orders[[#Data],[#Totals],[Qty]])", "IF(A1=#GETTING_DATA,1)", "IF(1,_xlfn.LAMBDA(_xlpm.x,_xlpm.x))(1)", "(A1):OFFSET(A1,1,1)", "A1:mine(1)", "RC5", "_xlfn.MADEUP(1)", "_xludf.MINE(1)",
+    ] {
+        for place in ["A1", "D5"] {
+            let shown = std.bytes.Bytes.new()
+            assert push_shown(mut shown, unescaped(s), pieces(unescaped(s)), NO_MOVE, at(place), id_of(e.book, 0), e.book.tables, e.book.links, 1000)
+            assert stored_in(shown.into_str_lossy(), place) == s
+        }
+    }
+}
+
+test "a formula may be typed in more than one way" {
+    for x in [
+        (" = SUM(A1) \n", "SUM(A1)"), ("xlookup(1,A1:A2,B1:B2)", "_xlfn.XLOOKUP(1,A1:A2,B1:B2)"), ("_xlfn.XLOOKUP(1,A1:A2,B1:B2)", "_xlfn.XLOOKUP(1,A1:A2,B1:B2)"), ("_xlfn.SORT(A1:A2)", "_xlfn._xlws.SORT(A1:A2)"),
+        ("_xlfn.LET(_xlpm.x,1,_xlpm.x+1)", "_xlfn.LET(_xlpm.x,1,_xlpm.x+1)"), ("data!A1+S3!A1", "Data!A1+'S3'!A1"), ("[1]Data!A1", "[1]Data!A1"), ("'C:\\x\\[prices.xlsx]Data'!A1", "[1]Data!A1"), ("'Data:My sheet'!A1", "'Data:My sheet'!A1"),
+        ("Orders[@Qty]", "Orders[[#This Row],[Qty]]"), ("orders", "Orders[]"), ("LET(sum,1,sum)", "_xlfn.LET(_xlpm.sum,1,_xlpm.sum)"), ("LET(x, 1, y, x, x+y)+x", "_xlfn.LET(_xlpm.x, 1, _xlpm.y, _xlpm.x, _xlpm.x+_xlpm.y)+x"),
+        ("SORTBY(A1:A2,B1:B2)", "_xlfn.SORTBY(A1:A2,B1:B2)"), ("SORTBY(A1:A2,B1:B2,1)", "_xlfn.SORTBY(A1:A2,B1:B2,1)"),
+    ] { assert stored(x.0) == x.1 }
+    assert stored_in("=[@Qty]*[@[Two words]]", "D5") == "Orders[[#This Row],[Qty]]*Orders[[#This Row],[Two words]]" && stored_in("SUM([Qty])", "D5") == "SUM(Orders[Qty])"
+}
+
+/// Excel repairs a file with any of these, or gives an error for a name that isn't there.
+test "a formula that Excel can't read is refused" {
+    for x in [
+        ("", "it is empty"), ("=", "it is empty"), ("1+", "something is missing at its end"), ("*1", "something is missing before \"*\""), ("1=<2", "something is missing before \"<\""), ("1><2", "something is missing before \"<\""),
+        ("SUM(1", "a bracket isn't closed"), ("SUM(1))", "a bracket closes that wasn't opened"), ("({1)}", "its brackets close in the wrong order"), ("\"a", "the quote before \"a\" isn't closed"), ("Orders[Qty", "the bracket before \"Qty\" isn't closed"),
+        ("SUM(1 2)", "no sign stands before \"2\""), ("(1)(2)", "no sign stands before \"(\""), ("SUM(B1)B2", "no sign stands before \"B2\""), ("B1%B2", "no sign stands before \"B2\""), ("#REF!B1", "no sign stands before \"B1\""),
+        ("ABS()", "ABS doesn't take 0 arguments"), ("ABS(1,2)", "ABS doesn't take 2 arguments"), ("SUM()", "SUM doesn't take 0 arguments"), ("PI(1)", "PI doesn't take 1 argument"), ("XLOOKUP(1,B1:B3)", "XLOOKUP doesn't take 2 arguments"), ("IFS(1,2,3)", "IFS doesn't take 3 arguments"), ("SORTBY(A1,B1,1,B2)", "SORTBY doesn't take 4 arguments"),
+        ("SUM(1;2)", "it has a semicolon. Commas stand between arguments"), ("1,5", "a comma stands outside of a function. A number has a point"), ("A1,5", "a comma stands outside of a function. A number has a point"), ("SUM(-)", "something is missing before a bracket"), ("SUM(-,1)", "something is missing before a comma"), ("(A1,)", "a comma stands outside of a function. A number has a point"),
+        ("{1,B1}", "its braces hold something else than values in rows of the same length"), ("{1,2;3}", "its braces hold something else than values in rows of the same length"), ("{1,2;3;4}", "its braces hold something else than values in rows of the same length"), ("{}", "its braces hold something else than values in rows of the same length"), ("{1,}", "its braces hold something else than values in rows of the same length"),
+        ("'a'", "\"'a'\" stands in single quotes, which are for the names of sheets. A text needs double ones"), ("1.2.3", "\"1.2.3\" is no number"), ("$$x+1", "\"$$x\" is no cell"), ("B1:", "nothing that has cells stands after \":\""), ("5:B1", "nothing that has cells stands before \":\""),
+        ("!B1", "no sheet stands before \"!\". Its name may need single quotes"), ("Data!", "no cell and no name stands after \"!\""), ("\"a\"#", "no cell stands before \"#\""), ("A1~", "\"~\" means nothing in a formula"),
+        ("Nope!A1", "it names the sheet \"Nope\", which this workbook doesn't have"), ("PERSONAL.XLSB!MyMacro(A1)", "it names the workbook \"PERSONAL.XLSB\", and this one has no link to it. Make the link in Excel first"), ("SUM(Data:Nope!A1)", "it names the sheet \"Nope\", which this workbook doesn't have"), ("[Other.xlsx]Data!A1", "it names the workbook \"Other.xlsx\", and this one has no link to it. Make the link in Excel first"), ("[9]Data!A1", "it names the workbook \"9\", and this one has no link to it. Make the link in Excel first"),
+        ("Orders[Nope]", "the table \"Orders\" has no column \"Nope\""), ("Prices[a_b]", "the table \"Prices\" has no column \"a_b\""), ("Orders[#Nope]", "the table \"Orders\" has no column \"#Nope\""), ("Nope[Qty]", "it names the table \"Nope\", which this workbook doesn't have"), ("[@Qty]", "\"[@Qty]\" doesn't name its table, and the cell stands in none"),
+        ("Orders[@#Headers]", "\"@#Headers\" isn't how columns of a table are named"), ("Orders[[Qty],[a_b]]", "\"[Qty],[a_b]\" isn't how columns of a table are named"), ("Orders[[Qty]:[a_b]:[Qty]]", "\"[Qty]:[a_b]:[Qty]\" isn't how columns of a table are named"), ("Orders[[Qty]x]", "\"[Qty]x\" isn't how columns of a table are named"),
+        ("LET(A1,2,A1)", "LET has the name \"A1\", which is a cell. Call it \"A1_\" or the like"), ("LAMBDA(1,2)", "LAMBDA needs a name where \"1\" stands. A name has letters, digits and \"_\""), ("LET([x],1,x)", "LET needs a name where \"[x]\" stands. A name has letters, digits and \"_\""),
+        ("LET(x,1,X,2,x)", "LET has the name \"X\" twice"), ("LAMBDA(q,[z],Here,1)(1)", "LAMBDA has \"Here\" behind a name in brackets. What a caller can leave out comes last"), ("R1C1+1", "\"R1C1\" reads like a row or a column in another way of naming cells"), ("r", "\"r\" reads like a row or a column in another way of naming cells"),
+        ("A1:SUM(1)", "nothing that has cells stands after \":\""), ("SUM(1):A1", "nothing that has cells stands before \":\""), ("(A1+1)#", "no cell stands before \"#\""), ("(1+A1)#", "no cell stands before \"#\""), ("SUM(A1)(1)", "no sign stands before \"(\""), ("A1,SUM(1)", "a comma stands outside of a function. A number has a point"),
+        ("SUM (B1)", "a space stands between SUM and its bracket"), ("A1:.B9[Qty]", "no sign stands before \"[Qty]\""), ("A1.[1]Data!B1", "no sign stands before \"Data\""), ("IF(A1,#SPILL!)", "\"#SPILL!\" is an error that only Excel gives"), ("#BUSY!", "\"#BUSY!\" is an error that only Excel gives"),
+        ("COUNTA(Orders[[#Headers],[#Totals],[Qty]])", "\"[#Headers],[#Totals],[Qty]\" isn't how columns of a table are named"),
+        ("A1\u{b}+1", "it has a character that Excel can't read there, U+000B"), ("1+\u{7}", "it has a character that Excel can't read there, U+0007"),
+        ("_xlfn.SINGLE(A1,A2)", "\"_xlfn.SINGLE\" is how a file writes a sign. Write it as Excel shows it, such as A1#, @A1:A9, A1:.A9 or A1.Price"), ("_xlfn.anchorarray(1)", "\"_xlfn.anchorarray\" is how a file writes a sign. Write it as Excel shows it, such as A1#, @A1:A9, A1:.A9 or A1.Price"), ("_FV(1)", "\"_FV\" is how a file writes a sign. Write it as Excel shows it, such as A1#, @A1:A9, A1:.A9 or A1.Price"),
+        ("{1E308}", "\"1E308\" is too large or too small for Excel"), ("{#SPILL!}", "\"#SPILL!\" is an error that only Excel gives"), ("''!B1", "it names a sheet without a name"), ("C3:A1:.B9", "a cell and a colon stand before an area such as A1:.B9. Put brackets around the cell"), ("Data!C3 : A1.:B9", "a cell and a colon stand before an area such as A1:.B9. Put brackets around the cell"), ("A1:B2:.C3", "a cell and a colon stand before an area such as A1:.B9. Put brackets around the cell"), ("(A1)..Price", "a point in \"..Price\" has no name of a field behind it"), ("(A1).Price.", "a point in \".Price.\" has no name of a field behind it"), ("A1:.B9.x.", "a point in \".B9.x.\" has no name of a field behind it"), ("SUM.[a b]:B2", "a field such as A1.Price is a value and no cell, so nothing can be joined with it, and no bracket can follow it"),
+        ("1E308", "\"1E308\" is too large or too small for Excel"), ("1E-310", "\"1E-310\" is too large or too small for Excel"), ("0E400", "\"0E400\" is too large or too small for Excel"),
+        ("..", "no name starts as \"..\" does"), (".T", "no name starts as \".T\" does"), ("?x", "no name starts as \"?x\" does"), ("1+.%", "no name starts as \".\" does"),
+        ("Data!TRUE", "no cell and no name stands after \"!\""), ("Data!1.5", "no cell and no name stands after \"!\""), ("Data!R1C1", "\"R1C1\" reads like a row or a column in another way of naming cells"),
+    ] { assert stored(x.0) == "wrong: ${x.1}" }
+}
+
+/// Excel wrote the second text of each pair when somebody typed the first. It refused the names of the last list, and read them in a file.
+test "a variable has any name that is no cell, and one of a row or a column means the variable" {
+    for x in [
+        ("MAKEARRAY(3,3,LAMBDA(r,c,r*c))", "_xlfn.MAKEARRAY(3,3,_xlfn.LAMBDA(_xlpm.r,_xlpm.c,_xlpm.r*_xlpm.c))"), ("BYROW(A1:C3,LAMBDA(r,SUM(r)))", "_xlfn.BYROW(A1:C3,_xlfn.LAMBDA(_xlpm.r,SUM(_xlpm.r)))"),
+        ("LET(r,A5,SUM(r:A9))", "_xlfn.LET(_xlpm.r,A5,SUM(_xlpm.r:A9))"), ("LET(r,A5,SUM(A9:r))", "_xlfn.LET(_xlpm.r,A5,SUM(A9:_xlpm.r))"), ("LET(r,A5,SUM(r:r))", "_xlfn.LET(_xlpm.r,A5,SUM(_xlpm.r:_xlpm.r))"), ("LET(r,A5,c,A9,SUM(r:c))", "_xlfn.LET(_xlpm.r,A5,_xlpm.c,A9,SUM(_xlpm.r:_xlpm.c))"),
+        ("LET(r,A5,SUM(D:r))", "_xlfn.LET(_xlpm.r,A5,SUM(D:r))"), ("LET(r,A5,SUM(Data!r:r))", "_xlfn.LET(_xlpm.r,A5,SUM(Data!r:r))"), ("LET(r,A5,SUM(Data!A9:r))", "_xlfn.LET(_xlpm.r,A5,SUM(Data!A9:_xlpm.r))"), ("LET(c,A5,c#)", "_xlfn.LET(_xlpm.c,A5,_xlfn.ANCHORARRAY(_xlpm.c))"),
+        ("LET(rc,A5,@rc)", "_xlfn.LET(_xlpm.rc,A5,_xlfn.SINGLE(_xlpm.rc))"), ("LET(r1c1,LAMBDA(x,x),r1c1(1))", "_xlfn.LET(_xlpm.r1c1,_xlfn.LAMBDA(_xlpm.x,_xlpm.x),_xlpm.r1c1(1))"), ("LET(R,1,r+R)", "_xlfn.LET(_xlpm.R,1,_xlpm.R+_xlpm.R)"), ("LET(r,A5,r.Price)", "_xlfn.LET(_xlpm.r,A5,_FV(_xlpm.r,\"Price\"))"),
+        ("LAMBDA(r,[c],r+c)(1)", "_xlfn.LAMBDA(_xlpm.r,_xlop.c,_xlpm.r+_xlpm.c)(1)"), ("LET(r0,1,rc0,2,a0,3,xfe1,4,r0+rc0+a0+xfe1)", "_xlfn.LET(_xlpm.r0,1,_xlpm.rc0,2,_xlpm.a0,3,_xlpm.xfe1,4,_xlpm.r0+_xlpm.rc0+_xlpm.a0+_xlpm.xfe1)"), ("LET(\\,1,\\+1)", "_xlfn.LET(_xlpm.\\,1,_xlpm.\\+1)"),
+        ("LET(ς,1,Σ)", "_xlfn.LET(_xlpm.ς,1,_xlpm.ς)"), ("LET(ß,1,ss)", "_xlfn.LET(_xlpm.ß,1,ss)"), ("LET(æ,1,ae)", "_xlfn.LET(_xlpm.æ,1,ae)"), ("LET(${"å".repeat(249)},1,2)", "_xlfn.LET(_xlpm.${"å".repeat(249)},1,2)"),
+    ] { assert "${x.0} is ${stored(x.0)}" == "${x.0} is ${x.1}" }
+    for x in ["LET(r,A5,SUM(r:c))", "LET(r,A5,SUM($$r:A9))", "LET(r,A5,Data!r)", "LET(r,A5,SUM(r:1))", "LET(r,A5,SUM(r:.A9))", "LET(r,r,r)", "r+LET(r,1,r)", "LAMBDA(r,r)(r)", "LAMBDA(ß,ss,1)(1,2)", "LET(?a,1,2)", "LET(${"å".repeat(250)},1,2)", "LAMBDA([$$a],1)()", "LAMBDA([1x],1)()", "LAMBDA([?x],1)()", "LAMBDA([a\u{a0}],1)()"] { assert "$x ${stored(x).starts_with("wrong: ")}" == "$x true" }
+    for x in ["x1", "q1", "a01", "log10", "R1", "rc1", "fy2024"] {
+        assert stored("LET($x,1,$x+1)") == "wrong: LET has the name \"$x\", which is a cell. Call it \"${x}_\" or the like" && stored("LAMBDA([$x],1)()") == "wrong: LAMBDA has the name \"[$x]\", which is a cell. Call it \"${x}_\" or the like"
+        assert in_file("LET($x,1,$x+1)") == "_xlfn.LET(_xlpm.$x,1,_xlpm.$x+1)"
+    }
+    assert in_file("A1 .Price") == "wrong: no name starts as \".Price\" does"
+    for x in ["true", "a.b"] { assert stored("LET($x,1,$x+1)").starts_with("wrong: LET needs a name") && in_file("LET($x,1,$x+1)") == "_xlfn.LET(_xlpm.$x,1,_xlpm.$x+1)" }
+    for x in ["R0", "C0", "RC0", "R0C", "R00", "R1048577", "R1048577C1", "RCx", "R0(1)", "Data!R0"] { assert stored(x) == x }
+    for x in ["R", "c", "RC", "R1C", "R1C0", "R01C", "R1C16385", "R1048576C16384", "R(1)", "Data!RC"] { assert "$x ${stored(x).starts_with("wrong: ")}" == "$x true" }
+}
+
+/// What a formula in the file of a table would be, or what is wrong with it there.
+fn in_file(text: str) -> str { let e = editor(named_things()); match to_file(text, at("A1"), id_of(e.book, 0), e.book, e.words, .InFile) { .Ok(out) => out, .Err(what) => "wrong: $what" } }
+
+/// Excel throws a formula away that has a tab or a carriage return outside of quotes, and any character below U+0020 that isn't written as here.
+test "blanks go into the file as Excel can read them" {
+    for x in [
+        ("SUM(\u{d}\nA1)", "SUM(\nA1)"), ("SUM(\u{d}A1)", "SUM(\nA1)"), ("SUM(\u{d}\u{d}\n\n\tA1 )", "SUM(\n\n\n A1 )"), ("LET(\n\tx, 1,\u{d}\n\tx+1)", "_xlfn.LET(\n _xlpm.x, 1,\n _xlpm.x+1)"), ("A1:B2\tB1:B9", "A1:B2 B1:B9"),
+        ("\"a\tb\u{d}\nc\u{b}\u{ffff}\"", "\"a\tb_x000D_\nc_x000B__xFFFF_\""), ("\"_x000D_\u{1}\"", "\"_x005F_x000D__x0001_\""), ("Data! A1", "Data!A1"), ("'Data'!\n A1", "Data!A1"), ("Data! TaxRate", "Data!TaxRate"), ("Data! #REF!", "Data!#REF!"), ("Data! Orders[Qty]", "Orders[Qty]"), ("Data! 2:3", "Data!2:3"),
+    ] { assert "${x.0} is ${stored(x.0)}" == "${x.0} is ${x.1}" }
+    for x in ["Data !A1", "Data! SUM(A1)", "A1\u{b}", "A1+\u{c}1", "A1+\u{a0}1", "SUM (A1)"] { assert "$x ${stored(x).starts_with("wrong: ")}" == "$x true" }
+    assert in_file("1+\n1") == "1+\n1" && in_file("1+\t1") == "wrong: it has a blank that Excel can't read in a file, U+0009" && in_file("1+\u{d}\n1") == "wrong: it has a blank that Excel can't read in a file, U+000D"
+}
+
+/// Excel wrote the second text of each pair when somebody typed the first, and refused the last ones.
+test "old ways to write a sign are read as in Excel" {
+    for x in [
+        ("A1..B2", "A1:B2"), ("SUM($$A$$1..$$B$$2)", "SUM($$A$$1:$$B$$2)"), ("Data!A1..B2", "Data!A1:B2"), ("A1..B2.Price", "_FV(A1:B2,\"Price\")"), ("SUM(A1.. B2)", "SUM(A1: B2)"), ("SUM(A1 ..B2)", "SUM(A1 :B2)"), ("SUM(A1 .. B2)", "SUM(A1 : B2)"),
+        ("SUM(A..B)", "SUM(A..B)"), ("A1..B", "A1..B"), ("A1..Rate", "A1..Rate"), ("Rate..B2", "Rate..B2"), ("A1..", "A1.."), ("A1..B2x", "A1..B2x"),
+        ("2×3", "2*3"), ("2 ÷ 3 × 4", "2 / 3 * 4"), ("A1×B1×C1", "A1*B1*C1"), ("(A1)×2", "(A1)*2"), ("\"a\"×2", "\"a\"*2"), ("{1,2}×2", "{1,2}*2"), ("50%×2", "50%*2"), ("A1#×2", "_xlfn.ANCHORARRAY(A1)*2"), ("Orders[Qty]×2", "Orders[Qty]*2"), ("TaxRate × 2", "TaxRate * 2"), ("TaxRate ×2", "TaxRate *2"),
+        ("TaxRate×2", "TaxRate×2"), ("×2", "×2"), ("2××3", "2*×3"), ("LET(x,2,3×x)", "_xlfn.LET(_xlpm.x,2,3*_xlpm.x)"), ("A1×B1.Price", "A1*_FV(B1,\"Price\")"), ("Data!A1×2", "Data!A1*2"), ("2×-3", "2*-3"),
+    ] { assert "${x.0} is ${stored(x.0)}" == "${x.0} is ${x.1}" }
+    for x in ["1..2", "A1...B2", "A1..B2..C3", "A1..B2..", "Data!A1..Data!B2", "A1×", "2÷", "A1:..B2"] { assert "$x ${stored(x).starts_with("wrong: ")}" == "$x true" }
+}
+
+/// Excel wrote the second text of each pair when somebody typed the first, and refused the last ones.
+test "a bracket calls what other brackets hold, when that can be cells or a function" {
+    for x in [
+        ("(LAMBDA(a,a))(1)", "(_xlfn.LAMBDA(_xlpm.a,_xlpm.a))(1)"), ("(LAMBDA(a,a) )(1)(2)", "(_xlfn.LAMBDA(_xlpm.a,_xlpm.a) )(1)(2)"), ("LET(f,LAMBDA(a,a),(f)(1))", "_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.a,_xlpm.a),(_xlpm.f)(1))"), ("(IF(1,SUM))(A1)", "(IF(1,_xleta.SUM))(A1)"),
+        ("(@A1)(1)", "(_xlfn.SINGLE(A1))(1)"), ("single(A1)", "_xlfn.SINGLE(A1)"), ("(A1#)()", "(_xlfn.ANCHORARRAY(A1))()"), ("(Orders)(1)", "(Orders[])(1)"), ("(#REF!)(,)", "(#REF!)(,)"), ("((A1:B2))(1)#", "_xlfn.ANCHORARRAY(((A1:B2))(1))"), ("@(A1)(1)+1", "_xlfn.SINGLE((A1)(1))+1"),
+        ("(@A1):B2", "(_xlfn.SINGLE(A1)):B2"), ("(@A1)#", "_xlfn.ANCHORARRAY((_xlfn.SINGLE(A1)))"), ("(@A1) A1:B2", "(_xlfn.SINGLE(A1)) A1:B2"), ("SUM((@A1,B2))", "SUM((_xlfn.SINGLE(A1),B2))"),
+    ] { assert "${x.0} is ${stored(x.0)}" == "${x.0} is ${x.1}" }
+    for x in ["(A1:B2)(1)", "(A1,B2)(1)", "(TaxRate)(1)", "(Orders[Qty])(1)", "(INDEX(A1:B2,1))(1)", "(A1:B2 B1)(1)"] { assert stored(x) == x }
+    for x in ["(-A1)(1)", "(A1%)(1)", "(\"a\")(1)", "({1})(1)", "(TRUE)(1)", "(#N/A)(1)", "(SUM(1))(1)", "(SUM)(A1)", "((SUM))(A1)", "(LAMBDA(a,a)) (1)", "()(1)"] { assert "$x ${stored(x).starts_with("wrong: ")}" == "$x true" }
+    for x in ["LAMBDA(a,)(1)", "LAMBDA(a, )", "LAMBDA(a,b,)", "LAMBDA([a],)"] { assert stored(x) == "wrong: LAMBDA has nothing behind its last comma, where its calculation belongs" }
+    assert stored("LET(a,1,)") == "_xlfn.LET(_xlpm.a,1,)" && stored("LET(a,,1)") == "_xlfn.LET(_xlpm.a,,1)"
+}
+
+/// Excel lost each formula of the first list from a file and kept each of the second.
+test "some characters of names can't stand right behind a cell" {
+    for (x, code) in [("A1§", "00A7"), ("1+$$A$$1²", "00B2"), ("Data!A1:B2；", "FF1B"), ("A1\u{ad}b", "00AD"), ("SUM(A:A§)", "00A7"), ("R×2", "00D7"), ("-c÷a", "00F7"), ("RC²", "00B2"), ("R1C1§", "00A7"), ("Data!R×", "00D7"), ("A1、B2", "3001"), ("A1･b", "FF65")] { assert stored(x).ends_with(" starts like a cell, a row or a column, and Excel can't read what follows it, U+$code") }
+    for x in ["A1é", "A1\u{b7}b", "Rate§", "x²", "A§", "A1٠", "XFE1§", "SUM(A:TaxRate§)"] { assert stored(x) == x }
+    assert stored("A1.§") == "_FV(A1,\"§\")" && stored("LET(a1²,1,a1²)") == "_xlfn.LET(_xlpm.a1²,1,_xlpm.a1²)"
+    for i in 1..UNFOLLOWED.len() { assert UNFOLLOWED[i - 1].1 < UNFOLLOWED[i].0 && UNFOLLOWED[i].0 <= UNFOLLOWED[i].1 }
+}
+
+test "only cells can be joined" {
+    let (comma, brackets): (view str, view str) = ("a comma stands outside of a function. A number has a point", "a space, a colon or a comma stands before brackets that hold a value and no cells")
+    for x in [
+        ("TRUE,A1", comma), ("A1,false", comma), ("#N/A,A1", comma), ("A1,#N/A", comma), ("A1,SUM(1)", comma), ("SUM((A1,TRUE))", comma), ("SUM((A1,(1)))", brackets), ("A1:(TRUE)", brackets), ("A1 (A1+1)", brackets), ("A1:B2 (SUM(1))", brackets),
+        ("A1 TRUE", "no sign stands before \"TRUE\""), ("TRUE A1", "no sign stands before \"A1\""), ("A1:B2 SUM(1)", "no sign stands before \"SUM\""), ("(A1+1) A1", "no sign stands before \"A1\""), ("A1 #N/A", "no sign stands before \"#N/A\""), ("A1 1", "no sign stands before \"1\""),
+        ("A1:TRUE", "nothing that has cells stands after \":\""), ("(TRUE):A1", "nothing that has cells stands before \":\""), ("#N/A:A1", "nothing that has cells stands before \":\""), ("TRUE#", "no cell stands before \"#\""), ("#N/A#", "no cell stands before \"#\""),
+    ] { assert "${x.0} ${stored(x.0)}" == "${x.0} wrong: ${x.1}" }
+    for text in ["A1 #REF!", "#REF!:A1", "(#REF!,A1)", "A1 IF(1,A1)", "A1 (A1)", "A1:(B1)", "A1 -A1", "(A1),TaxRate", "A1 2:3"] { assert stored(text) == text }
+    assert stored("#REF!#") == "_xlfn.ANCHORARRAY(#REF!)" && stored("A1 @A1") == "A1 _xlfn.SINGLE(A1)" && stored("A1 LAMBDA(q,q)(A1)") == "A1 _xlfn.LAMBDA(_xlpm.q,_xlpm.q)(A1)"
+}
+
+test "a name that starts like R1C1 can't be read" {
+    for text in ["R1C1B", "R1x", "c1\\b", "RC01B", "R1C1.B1", "R1C0B", "R00001B", "R1048576B", "C16384_", "R1x(1)", "SUM(R1x)", "Data!C1B"] { assert stored(text).ends_with("starts like a row or a column in another way of naming cells") }
+    for text in ["RB", "RCB", "R1048577B", "C16385B", "RC16385B", "R0C1B", "RC0B", "XFD1B", "RC_", "R.1", "C.A", "R1000000000000B"] { assert stored(text) == text }
+    assert stored("LET(r1x,1,r1x)") == "_xlfn.LET(_xlpm.r1x,1,_xlpm.r1x)"
+}
+
+test "a row of sheets stands in the brackets of a function only" {
+    for text in ["('Data:S3'!A1)", "SUM(('Data:S3'!A1))", "(Data:S3!A1+1)", "('Data:My sheet'!A1)*2", "IF(1,(1+'Data:S3'!A1))"] { assert stored(text).ends_with(" stands in brackets that belong to no function, and Excel loses it there. Leave the brackets out") }
+    for text in ["SUM('Data:S3'!A1)", "'Data:S3'!A1+1", "(SUM('Data:S3'!A1))", "(1)+'Data:S3'!A1", "SUM((1),'Data:S3'!A1)", "('S3'!A1)", "('My sheet'!A1:B2)"] { assert stored(text) == text }
+    assert stored("SUM('S3:data'!A1)") == "SUM('Data:S3'!A1)" && stored("SUM(S3:data!A1)") == "SUM(S3:Data!A1)"
+}
+
+/// Excel's editor makes `Data[]:'S3'!A1` of `Data:S3!A1` when a table is called `Data`, and reads the sheets from Data to S3 in a file.
+test "a sheet with the name of a table gets quotes before other sheets" {
+    let e = editor(with(named_things(), table_part(3, 3, "data", "A1:A3", ["Qty"], "")))
+    for text in ["SUM(Data:S3!A1)", "DATA:S3!A1+1", "SUM(Data:S3!Orders)"] { assert answer(e, text).starts_with("wrong: ") }
+    assert answer(e, "SUM(Data:It!A1)+Data:Data!B2") == "wrong: Data is a sheet and also a table or a name, which Excel takes there. For the sheets, write 'Data:It'!"
+    for x in [
+        ("SUM('Data:S3'!A1)", "SUM('Data:S3'!A1)"), ("SUM('S3:Data'!A1)", "SUM('Data:S3'!A1)"), ("SUM(Data!A1:Data!B2)", "SUM(Data!A1:Data!B2)"), ("SUM(Data)", "SUM(data[])"),
+        ("SUM(Data:B2)", "SUM(data[]:B2)"), ("DATA:'S3'!A1", "data[]:'S3'!A1"), ("Data:'My sheet'!A1+1", "data[]:'My sheet'!A1+1"), ("SUM((Data):Data!B2)", "SUM((data[]):Data!B2)"), ("LET(data,A1,SUM(data:Data!B2))", "_xlfn.LET(_xlpm.data,A1,SUM(_xlpm.data:Data!B2))"),
+    ] { assert "${x.0} is ${answer(e, x.0)}" == "${x.0} is ${x.1}" }
+    // A file has the sheets there.
+    assert match to_file("SUM(Data:S3!A1)", at("A1"), id_of(e.book, 0), e.book, e.words, .InFile) { .Ok(text) => text, .Err(what) => what } == "SUM('Data:S3'!A1)"
+}
+
+/// With a name for B2 of the sheet 2024, Excel's editor adds up everything from there on.
+test "a sheet with the name of a range gets quotes before other sheets" {
+    let sheets: Vec<(str, str)> = [(name.clone(), "<row/>") for name in ["Start", "2024", "End"]]
+    let e = editor(Made { sheets, after: "<definedNames><definedName name=\"START\">'2024'!$$B$$2</definedName><definedName name=\"end\" localSheetId=\"0\">1</definedName></definedNames>" })
+    for (first, other) in [("Start", "2024"), ("start", "End"), ("End", "Start")] { assert answer(e, "SUM($first:$other!A1)") == "wrong: $first is a sheet and also a table or a name, which Excel takes there. For the sheets, write '$first:$other'!" }
+    // `end` belongs only to `Start`, so on `2024` `End:Start!A1` is unambiguous.
+    assert answer_on(e, 1, "SUM(End:Start!A1)") == "SUM('Start:End'!A1)" && answer_on(e, 1, "SUM(Start:2024!A1)").starts_with("wrong: ")
+    for x in [("SUM('Start:2024'!A1)", "SUM('Start:2024'!A1)"), ("SUM(2024:Start!A1)", "SUM('Start:2024'!A1)"), ("SUM(Start!A1)", "SUM(Start!A1)"), ("SUM(Start:'2024'!A1)", "SUM(START:'2024'!A1)")] { assert "${x.0} is ${answer(e, x.0)}" == "${x.0} is ${x.1}" }
+    // A file has the sheets there.
+    assert match to_file("SUM(Start:2024!A1)", at("A1"), id_of(e.book, 0), e.book, e.words, .InFile) { .Ok(text) => text, .Err(what) => what } == "SUM('Start:2024'!A1)"
+}
+
+test "a name that starts like a cell stands behind a cell and a colon in brackets" {
+    for text in ["SUM(C1:Q1.Sales)", "C1 : Q1.Sales", "Data!C1:Q1.Sales+1", "A1:C1:Q1.Sales"] { assert stored(text).ends_with("\"Q1.Sales\" behind C1: reads like a field of an area. Put the name in brackets") }
+    for text in ["SUM(C1:(Q1.Sales))", "Q1.Sales:C1", "Q1.Sales:Q1.Sales", "TaxRate:Q1.Sales", "INDEX(A1:B2,1):Q1.Sales", "B:Q1.Sales", "C1:TaxRate", "C1,Q1.Sales", "C1:Data!A1", "C1:a.b"] { assert stored(text) == text }
+}
+
+/// Excel lost each formula of the first list from a file and kept each of the second.
+test "whole columns don't go on with the row of a cell" {
+    for text in ["SUM(XFC:$$M1)", "XFC:M$$1", "Data!XFC:$$M$$1", "A1:XFC:$$M1", "XFC:$$M1:B2", "XFC:$$M1.Price", "'My sheet'!XFC:$$MM1"] { assert stored(text).ends_with(" starts like whole columns, and no row can follow those. Put XFC in brackets") }
+    for text in ["SUM(XFC:M1)", "(XFC):$$M1", "SUM(XFC : $$M1)", "XFC: $$M1", "XFE:$$M1", "TaxRate:M$$1", "$$M1:XFC", "SUM(XFC:$$M)", "A1:$$M1", "XFC:($$M1)"] { assert stored(text) == text }
+}
+
+test "a row has no + of its own" {
+    for text in ["+2:3", "(+2:3)", "SUM(+2:3)", "+2:2%", "1-+2:3"] { assert stored(text).ends_with("a + stands before the row 2. Leave it out") }
+    for text in ["-2:3", "1+2:3", "A1+2:3", "(1)+2:3", "+$$2:3", "+B:C", "+2", "2:3+1"] { assert stored(text) == text }
+}
+
+test "no LAMBDA hands on a cell of another workbook, because Excel ends on it" {
+    let cells = ["[1]Data!B1", "'[2]My sheet'!B1", "[1]!Rate", "([1]Data!B1)", "IF(1,[1]Data!B1)", "INDEX([1]Data!A1:B2,1,1)", "@[1]Data!B1", "LET(v,[1]Data!B1,v)", "CHOOSE(1,[1]Data!B1)", "[1]Data!B1:[1]Data!B1", "LAMBDA(q,[1]Data!B1)(1)", "Outside", " Outside "]
+    let wrong = "wrong: Excel ends when a function such as MAP gets a cell of another workbook from its LAMBDA. A + before the reference helps"
+    for x in cells {
+        assert stored("MAP(B1:B3,LAMBDA(w,$x))").starts_with(wrong)
+        assert !stored("MAP(B1:B3,LAMBDA(w,+$x))").starts_with("wrong") && !stored("MAP(B1:B3,LAMBDA(w,SUM($x)))").starts_with("wrong")
+        assert !stored("REDUCE(0,B1:B3,LAMBDA(v,w,$x))").starts_with("wrong") && !stored("LAMBDA(w,$x)(1)").starts_with("wrong")
+    }
+    for text in ["BYROW(B1:B3,LAMBDA(w,Outside))", "BYCOL(B1:B3,LAMBDA(w,Outside))", "SCAN(0,B1:B3,LAMBDA(v,w,Outside))", "MAKEARRAY(1,2,LAMBDA(v,w,Outside))", "LET(f,LAMBDA(w,Outside),MAP(B1:B3,f))"] { assert stored(text) == "$wrong, in the name Outside or a name that it uses" }
+    for text in ["MAP(B1:B3,LAMBDA(w,Data!B1))", "MAP(B1:B3,LAMBDA(w,TaxRate))", "MAP(B1:B3,LAMBDA(w,\"[1]Data!B1\"))", "MAP(B1:B3,LAMBDA(w,INDEX(A1:A3,w)))", "MAP(B1:B3,LAMBDA(w,INDEX(B1:B3,[1]Data!B1)))", "MAP(B1:B3,LAMBDA(w,IF([1]Data!B1>0,w,0)))", "MAP(B1:B3,LAMBDA(w,LET(v,SUM([1]Data!B1),v)))"] { assert "$text ${!stored(text).starts_with("wrong")}" == "$text true" }
+}
+
+/// Excel only ends when the cell comes out of the `LAMBDA` as it went in. All that is taken here works in 30 cells at once.
+test "no LAMBDA gives back a cell of another workbook that it got" {
+    let wrong = "wrong: Excel ends when a function such as MAP gets a cell of another workbook from its LAMBDA. A + before the reference helps"
+    for x in ["[1]Data!B1", "[1]Data!B1:B3", "([1]Data!B1)", "IF(1,[1]Data!B1)", "TAKE([1]Data!B1:B3,2)", "LET(v,[1]Data!B1,v)", "LAMBDA(q,q)([1]Data!B1)"] {
+        for text in ["MAP($x,LAMBDA(w,w))", "BYROW($x,LAMBDA(w,w))", "BYCOL($x,LAMBDA(w,w))", "SCAN(0,$x,LAMBDA(v,w,w))", "SCAN($x,B1:B3,LAMBDA(v,w,v))", "LET(r,$x,MAP(r,LAMBDA(w,w)))", "MAP($x,{1},INDEX)", "MAP(1,$x,CHOOSE)"] { assert "$text ${stored(text)}" == "$text $wrong" }
+        // What a `LAMBDA` gets counts as handed over, also when its own result is calculated afterwards.
+        if x.starts_with("LAMBDA") { continue }
+        for text in ["MAP($x+0,LAMBDA(w,w))", "MAP($x,LAMBDA(w,w*2))", "REDUCE(0,$x,LAMBDA(v,w,w))", "BYROW($x,SUM)", "MAP(FILTER($x,$x>0),LAMBDA(w,w))", "SUM($x)*MAP(B1:B3,LAMBDA(w,w))"] { assert "$text ${!stored(text).starts_with("wrong")}" == "$text true" }
+    }
+    for given in ["(w)", " w ", "INDEX(w,1)", "IF(TRUE,w,0)", "IF(w>0,0,w)", "IFS(w>5,w,TRUE,0)", "CHOOSE(1,w)", "SWITCH(1,1,w,0)", "XLOOKUP(1,B1:B3,B1:B3,w)", "OFFSET(w,0,0)", "@w", "LET(z,w,z)", "LET(y,w,z,y,z)", "LET(z,1,LET(z,w,z))", "LAMBDA(x,x)(w)", "REDUCE(w,B1:B3,LAMBDA(v,q,v+q))"] {
+        let text = "MAP([1]Data!B1:B3,LAMBDA(w,$given))"
+        assert "$text ${stored(text)}" == "$text $wrong"
+        assert !stored("MAP(B1:B3,LAMBDA(w,$given))").starts_with("wrong")
+    }
+    for given in ["+w", "-w", "w%", "w&\"\"", "IFERROR(w,0)", "IF(w>0,1,0)", "INDEX(B1:B3,w)", "XLOOKUP(w,B1:B3,B1:B3)", "SWITCH(w,1,2)", "LET(z,w*2,IF(z>5,z,0))", "LET(z,w,z*2)", "B1", "\"w\""] {
+        let text = "MAP([1]Data!B1:B3,LAMBDA(w,$given))"
+        assert "$text ${!stored(text).starts_with("wrong")}" == "$text true"
+    }
+    // Nested and sibling `LET` / `LAMBDA` bindings follow lexical scope, including optional `[x]` parameters.
+    for text in [
+        "MAP([1]Data!B1:B3,LAMBDA(w,LET(w,1,w)))", "MAP(B1:B3,LET(x,[1]Data!B1,LAMBDA(x,x)))", "MAP(B1:B3,LET(x,[1]Data!B1,LAMBDA([x],x)))",
+        "MAP(B1:B3,LAMBDA(w,LET(x,[1]Data!B1,LET(x,1,x))))", "MAP(B1:B3,LAMBDA(w,IF(LET(z,[1]Data!B1,z>0),LET(z,1,z),0)))",
+    ] { assert "$text ${!stored(text).starts_with("wrong")}" == "$text true" }
+    for text in [
+        "MAP(B1:B3,LAMBDA(w,LET(x,[1]Data!B1,LET(x,x,x))))", "MAP(B1:B3,LAMBDA(w,LET(x,[1]Data!B1,IF(LET(x,1,x>0),x,0))))",
+        "MAP([1]Data!B1:B3,LAMBDA(w,LET(x,w,LET(w,1,x))))", "MAP([1]Data!B1:B3,LAMBDA([w],w))", "MAP([1]Data!B1:B3,LET(x,1,LAMBDA([x],x)))", "MAP([1]Data!B1:B3,LET(x,1,LAMBDA(x,x)))",
+    ] { assert "$text ${stored(text)}" == "$text $wrong" }
+}
+
+test "a function that asks the web is called by its own name, because Excel ends otherwise" {
+    let wrong = "wrong: Excel ends when WEBSERVICE, TRANSLATE, DETECTLANGUAGE, IMPORTCSV or IMPORTTEXT is called by another name, such as a variable. Write the function itself before the bracket"
+    for f in ["WEBSERVICE", "TRANSLATE", "DETECTLANGUAGE", "IMPORTCSV", "IMPORTTEXT"] {
+        for text in ["LET(f,$f,f(\"x\"))", "LAMBDA(g,g(\"x\"))($f)", "LET(f,LAMBDA(g,g(\"x\")),f($f))", "IF(TRUE,$f,SUM)(\"x\")", "LAMBDA(x,x)(SUM(1,$f))", "LAMBDA(x,x)(MAP(A1:A9,1+$f))", "MAP($f,LAMBDA(g,g(\"x\")))", "LAMBDA(x,x)(($f))"] { assert "$text ${stored(text)}" == "$text $wrong" }
+        for text in ["$f(\"x\")", "LET(f,LAMBDA(x,$f(x)),f(\"x\"))", "MAP(A1:A9,$f)", "LET(f,$f,MAP(A1:A9,f))", "IF(TRUE,$f,1)"] { assert "$text ${!stored(text).starts_with("wrong")}" == "$text true" }
+    }
+    for text in ["MAP(A1:A9,TRANSLATE)", "MAP(A1:A9, TRANSLATE )", "REDUCE(0,A1:A9,TRANSLATE)", "SCAN(0,A1:A9,TRANSLATE)", "MAKEARRAY(1,2,TRANSLATE)", "BYROW(A1:A9,TRANSLATE)", "BYCOL(A1:A9,TRANSLATE)"] { assert "$text ${!stored("LAMBDA(x,x)($text)").starts_with("wrong")}" == "$text true" }
+    // A name of the workbook can stand for one of them, also through another name before or behind it.
+    let names = [("Before", "_xlfn.LAMBDA(_xlpm.x,First(_xlpm.x))"), ("Loop", "Loop(First)"), ("First", "Web"), ("Web", "_xleta.WEBSERVICE"), ("Last", "_xlfn.LAMBDA(_xlpm.x,First(_xlpm.x))"), ("Each", "_xlfn.LAMBDA(_xlpm.x,_xlfn.MAP(_xlpm.x,_xleta.TRANSLATE))"), ("Itself", "_xlfn.LAMBDA(_xlpm.x,_xlfn.WEBSERVICE(_xlpm.x))"), ("Variable", "_xlfn.LAMBDA(_xlpm.translate,_xlpm.translate+1)"), ("Beside", "_xlfn.LAMBDA(_xlpm.x,Web!A1+_xlpm.x)"), ("Total", "_xleta.SUM"), ("Asks", "_xlfn.LET(_xlpm.f,_xleta.WEBSERVICE,_xlpm.f(1))")]
+    let e = editor(Made { after: "<definedNames>${std.text.join(["<definedName name=\"${x.0}\">${x.1}</definedName>" for x in names], "")}</definedNames>", ..one_sheet("<row/>") })
+    for name in ["Before", "Loop", "First", "Web", "Last", "Asks"] {
+        for text in ["$name(\"x\")", "LET(f,$name,f(\"x\"))", "Data!$name(\"x\")", "$name", "SUM($name,1)"] { assert "$text ${answer(e, text)}" == "$text $wrong, in the name $name or a name that it uses" }
+        // Only a name for the function itself is like the function there.
+        for text in ["MAP(A1:A9,$name)", "LAMBDA(x,x)(MAP(A1:A9,$name))"] { assert "$text ${answer(e, text).starts_with(wrong)}" == "$text ${name != "Web"}" }
+    }
+    for text in ["WEB(\"x\")", "web", "LET(f,WEB,f(\"x\"))"] { assert "$text ${answer(e, text).starts_with(wrong)}" == "$text true" }
+    for name in ["Each", "Itself", "Variable", "Beside", "Total", "Nobody"] { assert "$name ${answer(e, "$name(\"x\")")}" == "$name $name(\"x\")" }
+}
+
+/// One cell with such a formula works, and the second one ends Excel. The formulas that are taken here work in 30 cells at once.
+test "INDIRECT is called by its own name, because Excel ends otherwise" {
+    let wrong = "wrong: Excel ends when two cells call INDIRECT by another name, such as a variable. Write LAMBDA(x,INDIRECT(x)) in place of INDIRECT"
+    for text in [
+        "LET(f,INDIRECT,f(\"A2\"))", "CHOOSE(1,INDIRECT)(\"A2\")", "LAMBDA(h,h(\"A2\"))(INDIRECT)", "indirect", "LET(f, INDIRECT ,f(\"A2\"))", "LET(indirect,INDIRECT,indirect(\"A2\"))",
+        // Nothing calls it here yet.
+        "LET(f,INDIRECT,1)", "IF(TRUE,INDIRECT,1)", "LET(f,INDIRECT,MAP(A2:A4,f))", "GROUPBY(A2:A4,B2:B4,INDIRECT)", "MAP(A2:A4,(INDIRECT))",
+    ] { assert "$text ${stored(text)}" == "$text $wrong" }
+    for text in [
+        "INDIRECT(\"A2\")", "INDIRECT(\"A\"&ROW(A2))", "SUM(INDIRECT(\"A1:A9\",TRUE))", "LAMBDA(x,INDIRECT(x))(\"A2\")", "LET(x,\"A2\",INDIRECT(x))", "LET(g,LAMBDA(x,INDIRECT(x)),g(\"A2\"))", "SUM(MAP(A2:A4,LAMBDA(x,INDIRECT(\"A\"&x+1))))",
+        "MAP(A2:A4,INDIRECT)", "SUM(MAP(A2:A4, INDIRECT ))", "LAMBDA(x,x)(MAP(A2:A4,INDIRECT))", "REDUCE(\"A2\",A2:A4,INDIRECT)", "SCAN(\"A2\",A2:A4,INDIRECT)", "MAKEARRAY(1,2,INDIRECT)", "BYROW(A2:A4,INDIRECT)", "BYCOL(A2:A4,INDIRECT)",
+        "LET(f,OFFSET,f(A2,1,0))", "\"INDIRECT\"", "LAMBDA(x,x)(\"INDIRECT\")", "LET(indirect,1,indirect+1)", "LAMBDA(indirect,indirect+1)(1)",
+    ] { assert "$text ${!stored(text).starts_with("wrong")}" == "$text true" }
+    // A name of the workbook can stand for it, also through another name. One that only has the word, or a sheet with it, doesn't.
+    let names = [("Before", "_xlfn.LAMBDA(_xlpm.x,Cells(_xlpm.x))"), ("Cells", "_xleta.INDIRECT"), ("Get", "_xlfn.LAMBDA(_xlpm.x,INDIRECT(_xlpm.x))"), ("Each", "_xlfn.LAMBDA(_xlpm.x,_xlfn.MAP(_xlpm.x,_xleta.INDIRECT))"), ("INDIRECT.Total", "Data!$$A$$1"), ("Web", "_xleta.WEBSERVICE")]
+    let e = editor(Made { sheets: [("Data", "<row/>"), ("INDIRECT", "<row/>")], after: "<definedNames>${std.text.join(["<definedName name=\"${x.0}\">${x.1}</definedName>" for x in names], "")}</definedNames>", ..one_sheet("<row/>") })
+    for text in ["Cells(\"A2\")", "cells(\"A2\")", "LET(f,Cells,f(\"A2\"))", "Before(\"A2\")", "Data!Cells(\"A2\")", "Cells", "Before", "MAP(A2:A4,Before)", "MAP(A2:A4,(Cells))"] { assert "$text ${answer(e, text).starts_with("$wrong, in the name ")}" == "$text true" }
+    for text in ["Get(\"A2\")", "Each(A2:A4)", "MAP(A2:A4,Cells)", "LAMBDA(x,x)(MAP(A2:A4,Cells))", "INDIRECT.Total", "LAMBDA(x,x)(INDIRECT.Total)", "INDIRECT!A1", "LAMBDA(x,x)(INDIRECT!A1)"] { assert "$text ${!answer(e, text).starts_with("wrong")}" == "$text true" }
+    assert answer(e, "Web(\"x\")").starts_with("wrong: Excel ends when WEBSERVICE")
+}
+
+/// Excel ends on 30 cells with each of these, whatever way leads to the call.
+test "a name counts as if its formula stood in its place" {
+    let call = "_xlfn.LET(_xlpm.f,_xleta.INDIRECT,_xlpm.f(&quot;A2&quot;))"
+    let e = naming_these([
+        ("First_cell", call.clone()), ("Two", "First_cell"), ("Three", "SUM(Two,1)"), ("Ring", "Round+1"), ("Round", "Ring+First_cell"), ("Første", call.clone()), ("_xlnm.Print_Area@", call.clone()), ("Paper", "Print_Area"),
+        ("Here@", call.clone()), ("Twice", "1"), ("Twice@", call.clone()), ("Get", "_xlfn.LAMBDA(_xlpm.x,_xlfn.LET(_xlpm.f,_xleta.INDIRECT,_xlpm.f(_xlpm.x)))"), ("Same", "Get"), ("Each", "_xlfn.LAMBDA(_xlpm.r,_xlfn.MAP(_xlpm.r,Get))"),
+        ("Part", "_xlfn._FV(First_cell,&quot;Price&quot;)"), ("Quoted", "&quot;First_cell&quot;"), ("Beside", "First_cell!$$A$$1"),
+    ])
+    for text in [
+        "First_cell", "SUM(First_cell,1)", "First_cell*2", "IF(FALSE,First_cell,1)", "Two", "Three", "Ring", "Round", "FIRST_cell", "FØRSTE", "Print_Area", "Paper", "Here", "Data!Here", "Twice", "Data!First_cell", "'My sheet'!First_cell", "@First_cell", "First_cell#",
+        "First_cell:A3", "[0]!First_cell", "Part", "MAP(A2:A4,Get)", "MAP(A2:A4,Same)", "MAP(A2:A4,First_cell)", "Each(A2:A4)", "MAP(A2:A4,LAMBDA(x,Get(x)))",
+    ] { assert "$text ${answer(e, text).contains("two cells call INDIRECT by another name")}" == "$text true" }
+    for text in ["LET(First_cell,1,First_cell+1)", "\"First_cell\"", "INDIRECT(\"First_cell\")", "Quoted", "TaxRate", "First_cells", "First_cell.Price"] { assert "$text ${!answer(e, text).starts_with("wrong")}" == "$text true" }
+}
+
+test "no name hands on a cell of another workbook" {
+    let e = naming_these([
+        ("Further", "Outside"), ("Give", "_xlfn.LAMBDA(_xlpm.w,[1]Data!$$B$$1)"), ("Given", "Give"), ("Named", "_xlfn.LAMBDA(_xlpm.w,Further)"), ("All", "SUM(_xlfn.MAP(Data!$$B$$1:$$B$$3,_xlfn.LAMBDA(_xlpm.w,[1]Data!$$B$$1)))"), ("Two", "All+1"),
+        ("Mapped", "_xlfn.LAMBDA(_xlpm.f,_xlpm.x,_xlfn.MAP(Data!$$B$$1:$$B$$3,_xlpm.f))"), ("Each", "_xlfn.LAMBDA(_xlpm.r,_xlfn.MAP(_xlpm.r,Give))"), ("Single", "_xlfn.SINGLE(Outside)"), ("Spilled", "_xlfn.ANCHORARRAY(Outside)"),
+        ("Double", "Outside*2"), ("Plus", "+Outside"), ("Later", "_xlfn.LET(_xlpm.r,Outside,_xlfn.LAMBDA(_xlpm.x,_xlpm.x*_xlpm.r))"), ("Rated", "_xlfn.LAMBDA(_xlpm.x,_xlpm.x*Outside)"), ("Every", "_xlfn.LAMBDA(_xlpm.r,_xlfn.MAP(_xlpm.r,_xlfn.LAMBDA(_xlpm.w,_xlpm.w*2)))"),
+        ("Same", "_xlfn.LAMBDA(_xlpm.w,_xlpm.w)"), ("Alike", "Same"), ("Pick", "_xleta.INDEX"), ("Through", "_xlfn.LAMBDA(_xlpm.w,_xlpm.w)([1]Data!$$B$$1)"), ("Called", "Same([1]Data!$$B$$1)"), ("Maker", "_xlfn.LAMBDA(_xlpm.q,_xlfn.LAMBDA(_xlpm.x,_xlpm.x*_xlpm.q))([1]Data!$$B$$1)"), ("Counted", "Rated([1]Data!$$B$$1)"), ("Handed", "SUM(_xlfn.MAP(Further,Alike))"), ("Listed", "_xlfn.LAMBDA(_xlpm.r,_xlfn.MAP(_xlpm.r,_xlfn.LAMBDA(_xlpm.w,_xlpm.w)))"),
+    ])
+    for text in [
+        "All", "Two", "MAP(B1:B3,Give)", "MAP(B1:B3,Given)", "MAP(B1:B3,Named)", "MAP(B1:B3,LAMBDA(w,Give(w)))", "MAP(B1:B3,LAMBDA(w,Further))", "MAP(B1:B3,LAMBDA(w,Single))", "MAP(B1:B3,LAMBDA(w,Spilled))", "Each(B1:B3)", "LET(g,Give,MAP(B1:B3,g))",
+        "REDUCE(LAMBDA(w,[Prices.xlsx]Data!B1),A1,Mapped)", "Mapped(Give,1)",
+        "SUM(MAP(B1:B3,LAMBDA(w,Further)))+SUM(MAP(Further,LAMBDA(w,w*2)))", "LET(r,Further,SUM(MAP(B1:B3,LAMBDA(w,r)))+SUM(MAP(r,LAMBDA(w,w*2))))", "MAP(Further,LAMBDA(w,w))", "MAP(Further,Same)", "MAP([1]Data!B1,Alike)", "MAP(Further,{1},Pick)", "MAP(Further,LAMBDA(w,Same(w)))", "MAP(B1:B3,LAMBDA(w,Same(Further)))", "MAP(B1:B3,LAMBDA(w,Pick(Further,1)))", "MAP(B1:B3,LAMBDA(w,Through))", "MAP(Through,LAMBDA(w,w))", "MAP(B1:B3,LAMBDA(w,Called))", "Handed", "Listed(Further)", "Listed([1]Data!B1)", "LET(f,Listed,f(Further))",
+    ] { assert "$text ${answer(e, text).starts_with("wrong: Excel ends when a function such as MAP gets a cell of another workbook from its LAMBDA. A + before the reference helps")}" == "$text true" }
+    for text in [
+        "Further", "Give(1)", "SUM(Give(1),Outside)", "MAP(B1:B3,LAMBDA(w,w*Further))", "MAP(B1:B3,LAMBDA(w,Double))", "MAP(B1:B3,LAMBDA(w,Plus))", "MAP(B1:B3,LAMBDA(w,Rated(w)))", "MAP(B1:B3,Rated)", "MAP(B1:B3,LAMBDA(w,Later(w)))", "MAP(B1:B3,LAMBDA(w,LET(f,Rated,f(w))))", "MAP(Further,LAMBDA(w,w*2))", "MAP(Further,LAMBDA(w,Rated(w)))", "MAP(Double,Same)", "MAP(B1:B3,Maker)", "MAP(B1:B3,LAMBDA(w,Maker(w)))", "MAP(B1:B3,LAMBDA(w,Counted))", "MAP(B1:B3,Same)", "Listed(B1:B3)", "Same(Further)", "Every(Outside)", "MAP(B1:B3,LAMBDA(w,SUM(Further)))", "REDUCE(0,B1:B3,LAMBDA(v,w,Further))",
+    ] { assert "$text ${!answer(e, text).starts_with("wrong")}" == "$text true" }
+}
+
+/// Sheet-local names count only on their sheet (or when qualified with it), and a parameter of a `LET`/`LAMBDA` in a defined name
+/// never stands for a workbook name of the same spelling.
+test "a name's sheet scope and a LAMBDA parameter are resolved as in Excel" {
+    let bad = "_xlfn.LET(_xlpm.f,_xleta.INDIRECT,_xlpm.f(&quot;A2&quot;))"
+    let web = "_xlfn.LET(_xlpm.f,_xleta.WEBSERVICE,_xlpm.f(&quot;x&quot;))"
+    let e = naming_scoped([
+        // Local hostile names on sheet 0 (`Data`) alone.
+        ("First_cell", .Some(0), bad.clone()), ("WebLocal", .Some(0), web), ("OutLocal", .Some(0), "[1]Data!$$B$$1"),
+        // Hostile global `Bad`, hidden on sheet 1 (`My sheet`) by a harmless local `Bad`.
+        ("Bad", .None, bad.clone()), ("Bad", .Some(1), "3"),
+        ("UseGlobalBad", .Some(1), "Bad"), ("UseLocalSafe", .Some(1), "'My sheet'!Bad"),
+        // Harmless global `Mixed`, hidden on sheet 0 (`Data`) by a hostile local `Mixed`.
+        ("Mixed", .None, "1"), ("Mixed", .Some(0), bad.clone()),
+        ("UseGlobalSafe", .Some(0), "Mixed"), ("UseLocalBad", .Some(0), "Data!Mixed"),
+        // No global `OnlyLocal`: hostile on sheet 0, harmless on sheet 1, referenced unqualified by names.
+        ("OnlyLocal", .Some(0), bad.clone()), ("OnlyLocal", .Some(1), "3"),
+        ("Outer", .None, "OnlyLocal*1"), ("OuterD", .Some(1), "OnlyLocal*1"),
+        // `[0]` quoted sheet qualifier inside a name.
+        ("UseQuotedZero", .None, "'[0]Data'!First_cell"),
+        // LAMBDA and LET parameters hiding workbook names (`Outside`, `Bad`, `Web`), analysed in file form.
+        ("Identity", .None, "_xlfn.LAMBDA(_xlpm.Outside,_xlpm.Outside)"),
+        ("OptId", .None, "_xlfn.LAMBDA(_xlop.Outside,_xlpm.Outside)"),
+        ("HideBad", .None, "_xlfn.LAMBDA(_xlpm.Bad,_xlpm.Bad+1)"),
+        ("HideLet", .None, "_xlfn.LET(_xlpm.Bad,1,_xlpm.Bad+1)"),
+        ("HideWeb", .None, "_xlfn.LAMBDA(_xlpm.Web,_xlpm.Web+1)"),
+        ("Web", .None, "_xleta.WEBSERVICE"),
+        ("ShadowOuter", .None, "_xlfn.LET(_xlpm.Outside,1,_xlfn.LAMBDA(_xlpm.w,_xlpm.Outside))"),
+        ("UseInVal", .None, "_xlfn.LET(_xlpm.Bad,Bad,_xlpm.Bad)"),
+        ("OuterVal", .None, "_xlfn.LET(_xlpm.x,Outside,_xlfn.LAMBDA(_xlpm.w,_xlpm.x))"),
+        ("ShadowLambda", .None, "_xlfn.LET(_xlpm.x,Outside,_xlfn.LAMBDA(_xlpm.x,_xlpm.x))"),
+        // Local names that change what a word means on sheet 1 (`My sheet`) alone.
+        ("DAY", .Some(1), "1"), ("A1.Price", .Some(1), "1"), ("taxrate", .Some(0), "1"),
+        // Even malformed defined names starting with `_xlpm.`, `_xlop.`, or `_xleta.` never match formula variables or eta functions.
+        ("_xlpm.Ghost", .None, bad.clone()), ("_xlop.Ghost", .None, bad.clone()), ("_xleta.SUM", .None, bad.clone()),
+    ])
+    // Hostile forms stay refused on the sheet where the hostile name resolves.
+    for (sheet, text) in [
+        (0u64, "First_cell"), (0, "Data!First_cell"), (0, "[0]!First_cell"), (1, "Data!First_cell"), (1, "SUM(A1:Data!First_cell)"), (1, "SUM(S3:Data!First_cell)"),
+        (0, "WebLocal"), (1, "Data!WebLocal"),
+        (0, "MAP(B1:B3,LAMBDA(w,OutLocal))"), (1, "MAP(B1:B3,LAMBDA(w,Data!OutLocal))"),
+        (0, "Bad"), (0, "Data!Bad"), (0, "[0]!Bad"), (1, "[0]!Bad"), (1, "Data!Bad"),
+        (0, "Mixed"), (0, "Data!Mixed"), (1, "Data!Mixed"),
+        (1, "UseGlobalBad"), (0, "UseLocalBad"), (0, "'My sheet'!OuterD"), (1, "UseQuotedZero"),
+        (0, "MAP(Outside,Identity)"), (0, "MAP([1]Data!B1:B3,Identity)"), (0, "MAP(Outside,OptId)"),
+        (0, "UseInVal"), (0, "MAP(B1:B3,OuterVal)"), (0, "MAP(Outside,ShadowLambda)"),
+    ] { assert "$sheet $text => ${answer_on(e, sheet, text)}" == "$sheet $text => ${if answer_on(e, sheet, text).starts_with("wrong: Excel ends ") { answer_on(e, sheet, text) } else { "EXPECTED REFUSAL" }}" }
+    // Harmless neighbours are accepted: other sheets, local shadowing global, global shadowing local in a name, parameters hiding names.
+    for (sheet, text) in [
+        (1u64, "First_cell"), (1, "'My sheet'!First_cell"), (1, "[0]!First_cell"), (1, "S3!First_cell"),
+        (1, "WebLocal"), (1, "MAP(B1:B3,LAMBDA(w,OutLocal))"),
+        (1, "Bad"), (0, "'My sheet'!Bad"), (0, "[1]!Bad"), (0, "[1]Data!Bad"), (0, "Prices.xlsx!Bad"),
+        (1, "Mixed"), (1, "'My sheet'!Mixed"), (0, "[0]!Mixed"),
+        (1, "UseLocalSafe"), (0, "UseGlobalSafe"),
+        (0, "MAP(B1:B3,Identity)"), (0, "MAP(B1:B3,OptId)"), (0, "HideBad(1)"), (0, "MAP(B1:B3,HideBad)"),
+        (0, "HideLet"), (0, "HideWeb(1)"), (0, "MAP(B1:B3,ShadowOuter)"), (0, "MAP(B1:B3,ShadowLambda)"),
+        (0, "LAMBDA(Ghost,Ghost)(1)"), (0, "LAMBDA([Ghost],1)()"), (0, "MAP(B1:B3,SUM)"),
+    ] { assert "$sheet $text => ${answer_on(e, sheet, text)}" == "$sheet $text => ${if !answer_on(e, sheet, text).starts_with("wrong:") { answer_on(e, sheet, text) } else { "EXPECTED ACCEPTED" }}" }
+    // Local names affect `v.names` lookup only on their own sheet (or when qualified with it).
+    assert answer_on(e, 0, "MAP(A1:A3,DAY)") == "_xlfn.MAP(A1:A3,_xleta.DAY)"
+    assert answer_on(e, 1, "MAP(A1:A3,DAY)") == "_xlfn.MAP(A1:A3,DAY)"
+    assert answer_on(e, 0, "'My sheet'!DAY") == "'My sheet'!DAY"
+    assert answer_on(e, 0, "A1.Price(2)") == "wrong: \"A1.Price\" is a field, and no bracket can follow it"
+    assert answer_on(e, 1, "A1.Price(2)") == "A1.Price(2)"
+    assert answer_on(e, 0, "'My sheet'!A1.Price(2)") == "'My sheet'!A1.Price(2)"
+    assert answer_on(e, 0, "TAXRATE") == "taxrate" && answer_on(e, 1, "TAXRATE") == "TaxRate"
+}
+
+/// Excel marks the first ones itself when somebody types them, and not the others.
+test "a LAMBDA and a call of anything but a function of Excel need the mark of a formula that fills cells" {
+    for text in ["SUM(_xlfn.MAP(A2:A3,_xlfn.LAMBDA(_xlpm.c,_xlpm.c)))", "Twice(A2)", "Data!Twice(A2)", "_xlfn.LET(_xlpm.f,_xleta.SUM,_xlpm.f(A2))", "CHOOSE(1,_xleta.SUM)(A2)", "_xlfn.ANCHORARRAY(A2)(1)", "A2#(1)", "#REF!(1)", "Orders[Qty](1)"] { assert "$text ${needs_mark(text)}" == "$text true" }
+    for text in ["SUM(A2)", "_xlfn.ANCHORARRAY(A2)", "_xlfn.SINGLE(A2:A9)", "SUM(_xlfn._TRO_ALL(A2:A9))", "_xlfn.MAP(A2,_xleta.LEN)", "_xlfn.MAP(A2,Twice)", "\"LAMBDA(x)\"", "Data!A2", "(A2+1)*(A3)"] { assert "$text ${needs_mark(text)}" == "$text false" }
+    // Behind a sheet, Excel reads the name of a newer function as a name of the workbook.
+    assert stored("Data!ACOT(A2)") == "Data!ACOT(A2)" && needs_mark("Data!ACOT(A2)") && !needs_mark("_xlfn.ACOT(A2)")
+}
+
+/// A text in a formula, with `quotes` quotation marks of its own.
+fn text_of(length: u64, quotes: u64) -> str { "\"${"\"\"".repeat(quotes)}${"x".repeat(length - quotes)}\"" }
+
+test "a text in a formula is as long as Excel can read" {
+    assert stored(text_of(4095, 1000)) == text_of(4095, 1000) && stored("{${text_of(255, 100)}}") == "{${text_of(255, 100)}}"
+    assert stored(text_of(4096, 0)) == "wrong: a text in it has 4,096 characters. Excel reads 4,095 there. Put the text into a cell of its own"
+    assert stored("{1,${text_of(256, 100)}}") == "wrong: a text in it has 256 characters. Excel reads 255 there. Put the text into a cell of its own"
+    assert stored("9.99999999999999E307+1E-307+0E307") == "9.99999999999999E307+1E-307+0E307"
+}
+
+test "a formula has a depth and names that Excel can read" {
+    assert stored(nested(65)) == nested(65) && stored(nested(66)) == "wrong: more than 64 functions stand inside one another"
+    // The signs are functions in the file.
+    assert stored("A1${"#".repeat(65)}").ends_with("A1${")".repeat(65)}") && stored("A1${"#".repeat(66)}") == "wrong: more than 64 functions stand inside one another"
+    assert stored("A1${"#".repeat(8000)}") == "wrong: it is far too long in the form of the file"
+    let brackets = "${"(".repeat(256)}1${")".repeat(256)}"
+    assert stored(brackets) == brackets && stored("($brackets)") == "wrong: more than 256 brackets stand inside one another"
+    // The formula has 8,192 characters in Excel and more in the file.
+    let long = "CONCAT(${"1,".repeat(200)}${"1+".repeat(3891)}1)"
+    assert long.len() == 8191 && stored(long) == "wrong: it has 8,197 characters in the form of the file, and Excel reads 8,192"
+    // Its own form inside Excel has room for 2,048 cells, 1,638 decimals or 1,258 areas with a sign between them.
+    assert fits("A1", 2048) && !fits("A1", 2049) && fits("1.5", 1638) && !fits("1.5", 1639) && fits("65535", 4096) && !fits("65535", 4097) && fits("65536", 1638) && !fits("65536", 1639)
+    assert stored(row("A1", "+", 2049)) == "wrong: it takes at least 16,391 bytes inside Excel, which has room for 16,384. Split it over several cells"
+    let areas = row("SUM(${row("B1:C2", ",", 250)})", "+", 5)
+    assert stored("$areas+SUM(${row("B1:C2", ",", 8)})").starts_with("SUM(") && stored("$areas+SUM(${row("B1:C2", ",", 9)})").starts_with("wrong: it takes at least 16,390 bytes")
+    let name = "x".repeat(255)
+    assert stored(name) == name && stored("${name}x").ends_with(" has more than 255 characters")
+}
+
+test "each function is found by its name, and nothing that is nearly one" {
+    for i in 0..FUNCTIONS.len() {
+        let name = FUNCTIONS[i].0
+        assert i == 0 || FUNCTIONS[i - 1].0 < name
+        assert function_in(FUNCTIONS, name) == .Some(i) && function_in(FUNCTIONS, folded_text(name)) == .Some(i) && !is_function("${name}?")
+    }
+    for name in ["XLOOKU", "A", "ZZ", ""] { assert !is_function(name) }
+    assert is_newer("XLOOKUP") && is_newer("stdev.s") && !is_newer("SUM") && !is_newer("MINE")
+}
+
+test "each function of macro sheets is found by its name, and none is a function of cells" {
+    for i in 0..MACROS.len() { assert (i == 0 || MACROS[i - 1] < MACROS[i]) && is_macro(MACROS[i]) && is_macro(folded_text(MACROS[i])) && !is_function(MACROS[i]) }
+    for name in ["GET.CEL", "A", "ZZZ", ""] { assert !is_macro(name) }
+}

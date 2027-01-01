@@ -1,0 +1,86 @@
+/// Reading the numbers of charts.
+namespace pptx_blood
+
+fn points(kind: str, values: str) -> str {
+    let out = ""
+    let words = values.split(",")
+    for i in 0..words.len() { if words[i].len() > 0 { out.push("<c:pt idx=\"$i\"><c:v>${words[i]}</c:v></c:pt>") } }
+    "<c:${kind}Ref><c:f>S!A1</c:f><c:${kind}Cache><c:ptCount val=\"${words.len()}\"/>$out</c:${kind}Cache></c:${kind}Ref>"
+}
+
+/// A series with its place in the order, its name, its categories and its values.
+fn ser(order: u64, name: str, categories: str, values: str) -> str {
+    let cat = if categories.len() == 0 { "" } else { "<c:cat>${points("str", categories)}</c:cat>" }
+    "<c:ser><c:idx val=\"$order\"/><c:order val=\"$order\"/><c:tx>${points("str", name)}</c:tx>$cat<c:val>${points("num", values)}</c:val></c:ser>"
+}
+
+fn chart_deck(plots: str) -> Vec<u8> { deck_file(Made { pages: [Page { shapes: chart_frame("rId2"), links: [("chart", "ppt/charts/chart1.xml")] }], parts: [chart_part("ppt/charts/chart1.xml", plots)] }) }
+
+/// The categories, and each series with its values.
+fn chart_text(plots: str) -> str {
+    let d = try { Deck.open(chart_deck(plots), Limits {})? } catch { FileRefusal { message, .. } => return message }
+    match first_slide(d).shapes[0].holds { .Chart(.Some(data)) => data_text(data), .Chart(.None) => "not read", _ => "no chart" }
+}
+
+fn data_text(data: ChartData) -> str {
+    let out = std.text.join(data.categories().to_vec(), ",")
+    for s in data.series() {
+        out.push(" ${s.name}=")
+        for i in 0..s.values.len() { if i > 0 { out.push(",") }; if s.values[i] is .Some(n) { out.push("${n.value()}".replace(".0", "")) } }
+    }
+    out
+}
+
+test "a chart gives its categories and the values of each series" {
+    assert chart_text("<c:barChart>${ser(0, "North", "Q1,Q2,Q3", "1,2.5,-3")}${ser(1, "South", "Q1,Q2,Q3", "4,,6e2")}</c:barChart>") == "Q1,Q2,Q3 North=1,2.5,-3 South=4,,600"
+}
+
+test "the series come in their order, and those of a second plot behind the first" {
+    assert chart_text("<c:barChart>${ser(1, "B", "x", "2")}${ser(0, "A", "x", "1")}</c:barChart><c:lineChart>${ser(0, "C", "x", "3")}</c:lineChart>") == "x A=1 B=2 C=3"
+    // Some programs count through all plots, and this one shows the first of them last.
+    assert chart_text("<c:areaChart>${ser(2, "C", "x", "3")}</c:areaChart><c:lineChart>${ser(1, "B", "x", "2")}${ser(0, "A", "x", "1")}</c:lineChart>") == "x C=3 A=1 B=2"
+}
+
+test "a chart without categories counts them, and a short series has no value at its end" {
+    assert chart_text("<c:lineChart>${ser(0, "A", "", "1,2,3")}${ser(1, "B", "", "4")}</c:lineChart>") == "1,2,3 A=1,2,3 B=4,,"
+}
+
+test "a category without a name has none, once another one has" {
+    assert chart_text("<c:barChart>${ser(0, "A", "x,,y", "1,2,3")}</c:barChart>") == "x,,y A=1,2,3"
+}
+
+test "of categories in levels it is the innermost, and what isn't a number is missing" {
+    let levels = "<c:cat><c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val=\"2\"/><c:lvl><c:pt idx=\"0\"><c:v>May</c:v></c:pt><c:pt idx=\"1\"><c:v>June</c:v></c:pt></c:lvl><c:lvl><c:pt idx=\"0\"><c:v>2026</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef></c:cat>"
+    let values = "<c:val><c:numLit><c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>#N/A</c:v></c:pt><c:pt idx=\"1\"><c:v>7</c:v></c:pt></c:numLit></c:val>"
+    assert chart_text("<c:pieChart><c:ser><c:tx><c:v>A</c:v></c:tx>$levels$values</c:ser></c:pieChart>") == "May,June A=,7"
+}
+
+test "a chart of points isn't read as one with categories" {
+    assert chart_text("<c:scatterChart>${ser(0, "A", "", "1")}</c:scatterChart>") == "not read"
+    assert chart_text("<c:barChart>${ser(0, "A", "", "1")}</c:barChart><c:bubbleChart/>") == "not read"
+}
+
+test "a chart that says it has a million rows is refused, and one at its limit is read" {
+    let long = chart_deck("<c:barChart>${ser(0, "A", "", "1").replace("ptCount val=\"1\"", "ptCount val=\"4294967296\"")}</c:barChart>")
+    assert whole(long, Limits {}).starts_with("TOO_LARGE: ppt/charts/chart1.xml is a chart with 1 series of 4,294,967,296 values")
+    let far = chart_deck("<c:barChart>${ser(0, "A", "", "1").replace("pt idx=\"0\"><c:v>1<", "pt idx=\"18446744073709551615\"><c:v>1<")}</c:barChart>")
+    assert whole(far, Limits {}).starts_with("TOO_LARGE")
+    // Two series of three values with a name each, and the categories.
+    let six = chart_deck("<c:barChart>${ser(0, "A", "", "1,2,3")}${ser(1, "B", "", "1,2,3")}</c:barChart>")
+    assert whole(six, Limits { chart_cells: 12, ..Limits {} }) == "read"
+    assert whole(six, Limits { chart_cells: 11, ..Limits {} }).starts_with("TOO_LARGE")
+}
+
+test "numbers for a chart need one value for each category" {
+    let one = xlsx_blood.Finite.of(1.0)
+    let data = ChartData.of(["a", "b"], [Series { name: "S", values: [one, .None] }])?
+    assert data_text(data) == "a,b S=1,"
+    let answer = try ChartData.of(["a", "b"], [Series { name: "S", values: [one] }])
+    if answer is .Err(refused) { assert refused.code == ChangeCode.SeriesLength && refused.message == "The series \"S\" has 1 values for 2 categories. Give it one for each, and .None where one is missing." } else { assert false }
+}
+
+test "every kind of chart with categories is read, also in three dimensions" {
+    for kind in ["barChart", "bar3DChart", "lineChart", "line3DChart", "pieChart", "pie3DChart", "ofPieChart", "doughnutChart", "areaChart", "area3DChart", "radarChart", "stockChart", "surfaceChart", "surface3DChart"] {
+        assert chart_text("<c:$kind>${ser(0, "A", "x,y", "1,2")}</c:$kind>") == "x,y A=1,2"
+    }
+}

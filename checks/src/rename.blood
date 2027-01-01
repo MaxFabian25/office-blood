@@ -1,0 +1,59 @@
+/// Renames the columns of tables in workbooks that somebody else made.
+namespace checks.rename
+
+/// What `both_ways` found. `columns` counts those that got another name, and `same` says whether the workbook reads as before once they have their old
+/// names again.
+@derive(std.Json)
+pub struct Renamed { file: str, refused: str, columns: u64, same: bool }
+
+/// Each column gets its old name with this behind it, which no public workbook has.
+const MARK: str = " \u{a4}'#"
+
+/// The new name of every column in all tables, and then the old one again. Gives the workbook as it was in between.
+pub fn both_ways(path: str, move file: Vec<u8>) -> (Vec<u8>, Renamed) {
+    let out = Renamed { file: path.clone(), refused: "", columns: 0, same: false }
+    let between: Vec<u8> = []
+    try {
+        let before = std.bytes.Bytes.new()
+        checks.xlsx.all(file.clone(), mut before)?
+        between = renamed(move file, true, mut out.columns)?
+        let (after, count) = (std.bytes.Bytes.new(), 0u64)
+        checks.xlsx.all(renamed(between.clone(), false, mut count)?, mut after)?
+        out.same = count == out.columns && std.bytes.eq(before.view_of(), after.view_of())
+    } catch {
+        xlsx_blood.FileRefusal { code, message, .. } => out.refused = "${code.name()}: $message",
+        xlsx_blood.ChangeRefusal { code, message, .. } => out.refused = "${code.name()}: $message",
+    }
+    (between, out)
+}
+
+fn renamed(move file: Vec<u8>, is_new: bool, mut columns: u64) -> Vec<u8> fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    let now = move file
+    let book = xlsx_blood.Book.open(now.clone(), xlsx_blood.Limits {})?
+    let tables = [(t.name.clone(), t.columns.clone()) for t in book.tables()?]
+    for (table, names) in tables {
+        let all: Vec<xlsx_blood.Rename> = [xlsx_blood.Rename { table: table.clone(), column: name.clone(), name: if is_new { "$name$MARK" } else { name[0..name.len() - MARK.len()].clone() } } for name in names]
+        columns += names.len()
+        now = xlsx_blood.Book.open(move now, xlsx_blood.Limits {})?.rename_columns(all, xlsx_blood.EditOptions { recalculate: .Leave, even_if_protected: true })?.file
+    }
+    now
+}
+
+/// Renames all columns of the first table. The answer is the refusal, or nothing, and a second one says which parts changed.
+pub fn rename_through(move file: Vec<u8>, limits: xlsx_blood.Limits) -> (str, str) {
+    try { ("", first_renamed(move file, limits)?) } catch {
+        xlsx_blood.FileRefusal { code, message, .. } => ("${code.name()}: $message", ""),
+        xlsx_blood.ChangeRefusal { code, message, .. } => ("${code.name()}: $message", ""),
+    }
+}
+
+fn first_renamed(move file: Vec<u8>, limits: xlsx_blood.Limits) -> str fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    let book = xlsx_blood.Book.open(move file, limits)?
+    let tables = [(t.name.clone(), t.columns.clone()) for t in book.tables()?]
+    if tables.len() == 0 { return "no table" }
+    let (table, names) = tables[0].clone()
+    let (all, i): (Vec<xlsx_blood.Rename>, u64) = ([], 0)
+    for name in names { i += 1; all.push(xlsx_blood.Rename { table: table.clone(), column: name.clone(), name: "Column number $i" }) }
+    let parts = book.rename_columns(all, xlsx_blood.EditOptions { even_if_protected: true, ..xlsx_blood.EditOptions {} })?.changed_parts
+    std.text.join(parts, " ")
+}

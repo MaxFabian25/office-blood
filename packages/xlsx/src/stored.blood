@@ -1,0 +1,1382 @@
+/// Formulas, from the text that a person writes to the text that a file holds. It undoes what `formula.blood` does, and
+/// refuses a formula that Excel can't read. Excel would drop it from the file and say that it repaired the workbook.
+namespace xlsx_blood
+
+/// The most characters of a formula, counted as Excel does.
+priv const MAX_TYPED: u64 = 8192
+
+/// The most characters of one text in the formula of a file. Excel's own editor allows 255, and so does a file inside of braces.
+priv const MAX_QUOTED: u64 = 4095
+priv const MAX_LISTED: u64 = 255
+
+/// The most characters of a name of the workbook, a table and a column, and of a sheet. Excel repairs every workbook with a longer one.
+priv const MAX_NAME: u64 = 255
+priv const MAX_SHEET_NAME: u64 = 31
+
+/// How many functions can stand inside one another in a file. Excel repairs one with more.
+priv const MAX_DEPTH: u64 = 65
+
+/// How many brackets of any kind can.
+priv const MAX_BRACKETS: u64 = 256
+
+/// The text for the file, or what is wrong with the formula, as the end of a sentence.
+priv fn to_file(text: str, place: Place, sheet: SheetId, b: Book, words: Vocabulary, from: Origin) -> Result<str, str> { let written: u64 = 0; to_file_counted(mut written, text, place, sheet, b, words, from) }
+
+/// The same. `written` gets the bytes that were written until the formula was done or refused, which can be far more than it has.
+priv fn to_file_counted(mut written: u64, text: str, place: Place, sheet: SheetId, b: Book, words: Vocabulary, from: Origin) -> Result<str, str> {
+    let given = trim(text)
+    if given.len > 0 && given[0] == '=' { given = trim(given[1..]) }
+    if given.len == 0 { return .Err("it is empty") }
+    let clean = match with_plain_signs(given, from) { .Ok(clean) => clean, .Err(what) => { return .Err(what) } }
+    let s = clean.view_of()
+    let all = pieces(s)
+    let partners = match partners_of(s, all) { .Ok(partners) => partners, .Err(what) => { return .Err(what) } }
+    let read = read_words(s, all, partners, place, sheet, b, words, from)
+    if check_order(s, all, partners, read) is .Some(what) { return .Err(what) }
+    if read.wrong.len() > 0 { return .Err(read.wrong) }
+    let c = Converted { out: std.bytes.Bytes.with_capacity(s.len + 64), before: [], added: 0, begin: 0, whole: 0, is_area: false, wrong: "" }
+    convert(mut c, s, all, partners, read, b, words)
+    written = c.out.len() + c.added
+    if c.wrong.len() > 0 { return .Err(c.wrong) }
+    let whole = whole_text(c)
+    let stored = whole.view_of()
+    if joins_value(stored) is .Some(what) { return .Err("$what, so nothing can be joined with it, and no bracket can follow it") }
+    if unreadable(stored) is .Some(what) { return .Err(what) }
+    if ends_excel(stored, sheet, b, words) is .Some(what) { return .Err(what) }
+    if depth_of(stored) > MAX_DEPTH { return .Err("more than ${MAX_DEPTH - 1} functions stand inside one another") }
+    // The names of newer functions are longer in the file.
+    let length = length_in_excel(stored)
+    let size = size_inside(stored)
+    if size > MAX_INSIDE { return .Err("it takes at least ${opc.grouped(size)} bytes inside Excel, which has room for ${opc.grouped(MAX_INSIDE)}. Split it over several cells") }
+    if length > MAX_TYPED { return .Err("it has ${opc.grouped(length)} characters in the form of the file, and Excel reads ${opc.grouped(MAX_TYPED)}") }
+    .Ok(with_escapes(as_text(stored)))
+}
+
+/// The formula with the blanks and the signs that Excel reads in a file, or what is wrong with it. It keeps no tab and no carriage return outside of
+/// quotes. `A1..B2` is an old way to write `A1:B2`, and `×` and `÷` are signs where one has to stand.
+priv fn with_plain_signs(s: [u8], from: Origin) -> Result<std.bytes.Bytes, str> {
+    let out = std.bytes.Bytes.with_capacity(s.len + 8)
+    // Whether a value stands in front, whether that is a cell, and whether a `!` does.
+    let (has_value, has_cell, after_sheet) = (false, false, false)
+    // Whether a word in front ends with a point, whether a colon stands behind that one, and the same for a column or a row.
+    let (has_point, is_second, has_line, in_lines) = (false, false, false, false)
+    let at: u64 = 0
+    while at < s.len {
+        let p = piece_at(s, at)
+        let text = s[p.from..p.to]
+        at = p.to
+        if p.part == .Space {
+            for i in 0..text.len {
+                if from == .InFile && (text[i] == 9 || text[i] == 13) { return .Err("it has a blank that Excel can't read in a file, U+${hex4(text[i].to_u32())}") }
+                if after_sheet || (text[i] == 13 && i + 1 < text.len && text[i + 1] == 10) { continue }
+                out.push_byte(match text[i] { 13 => 10, 9 => 32, _ => text[i] })
+            }
+            continue
+        }
+        after_sheet = p.part == .Sign && text[0] == '!'
+        if p.part == .Word {
+            // Where the cell ends that it starts with, or the one before it. In `A:.B×2`, `A:B×2` and `1:$2×2`, a column or a row can end there.
+            let end = if is_second || text[0] == '.' { trimmed_end(text) } else { cell_end(text) }
+            let last = if in_lines { trimmed_end(text) } else { end }
+            if (last > 0 || has_value) && last < text.len && old_sign(text[last..]) is .Some(sign) {
+                out.push_bytes(text[0..last])
+                out.push_byte(sign)
+                at = p.from + last + 2
+                has_value = false
+                has_cell = false
+                continue
+            }
+            if (end > 0 || has_cell) && text.len - end >= 2 && text[end] == '.' && text[end + 1] == '.' {
+                let next = if text.len > end + 2 { text[end + 2..] } else { word_after(s, p.to) }
+                let next_end = cell_end(next)
+                // A field can stand behind the second cell, also in brackets.
+                let has_field = next_end > 0 && next_end < next.len && next[next_end] == '.' && (if next_end + 1 < next.len { next[next_end + 1] != '.' } else { text.len > end + 2 && p.to < s.len && s[p.to] == '[' })
+                let is_whole = next_end > 0 && (next_end == next.len || has_field || old_sign(next[next_end..]).is_some())
+                if is_whole { out.push_bytes(text[0..end]); out.push_byte(':'); at = p.from + end + 2; has_value = false; has_cell = false; continue }
+                if next.len > 0 && (next[0] == '.' || (next_end > 0 && next[next_end] == '.')) { return .Err("${quoted_piece(s, p)} has two points where one area can't go on. Write a colon between two cells") }
+            }
+            has_cell = end == text.len
+        } else { has_cell = false }
+        let is_colon = p.part == .Sign && text[0] == ':'
+        is_second = has_point && is_colon
+        in_lines = has_line && is_colon
+        has_point = p.part == .Word && text[text.len - 1] == '.'
+        has_line = p.part != .Sign && is_line(text)
+        has_value = p.part != .Sign || text[0] == ')' || text[0] == '}' || text[0] == '%' || text[0] == '#'
+        out.push_bytes(text)
+    }
+    .Ok(out)
+}
+
+/// Where the cell ends that a word starts with, as in `A1×B1` and `A1.Price`, or 0.
+priv fn cell_end(text: [u8]) -> u64 {
+    let i: u64 = 0
+    if read_column(text, mut i).is_some() && read_row(text, mut i).is_some() && !(i < text.len && is_digit(text[i])) { i } else { 0 }
+}
+
+/// Where the second end of an area without its empty cells stops in a word that starts with one, or 0.
+priv fn trimmed_end(text: [u8]) -> u64 {
+    let from: u64 = if text[0] == '.' { 1 } else { 0 }
+    let i = from
+    let _ = read_column(text, mut i)
+    let _ = read_row(text, mut i)
+    if i == from || (i < text.len && is_digit(text[i])) { 0 } else { i }
+}
+
+/// The sign that a text starts with when that is `×` or `÷`.
+priv fn old_sign(s: [u8]) -> Option<u8> { if s.len < 2 || s[0] != 0xc3 { .None } else if s[1] == 0x97 { .Some('*') } else if s[1] == 0xb7 { .Some('/') } else { .None } }
+
+/// The word behind the blanks at `at`, or an empty one.
+priv fn word_after(s: [u8], at: u64) -> [u8] {
+    if at == s.len { return b"" }
+    let p = piece_at(s, at)
+    if p.part == .Space && p.to < s.len { p = piece_at(s, p.to) }
+    if p.part == .Word { s[p.from..p.to] } else { b"" }
+}
+
+/// Excel keeps a formula in its own form, and that has a limit too: 2,048 cells with a sign between them.
+priv const MAX_INSIDE: u64 = 16384
+
+/// How many bytes a formula takes inside Excel, at least. Cells, areas and numbers are counted exactly, and names, texts and
+/// newer functions with less than they take. No formula with those alone reaches the limit.
+priv fn size_inside(s: [u8]) -> u64 {
+    let all = pieces(s)
+    let size: u64 = 0
+    let i: u64 = 0
+    while i < all.len() {
+        let text = s[all[i].from..all[i].to]
+        match all[i].part {
+            .Number => size += if text.len <= 5 && whole(text) is .Some(n) && n < 65536 { 3 } else { 9 },
+            .Word => {
+                if is_sign(s, all, i + 1, '(') { size += 3 }
+                else if !is_cell(text) { size += 2 }
+                else if is_sign(s, all, i + 1, ':') && i + 2 < all.len() && is_cell(s[all[i + 2].from..all[i + 2].to]) { size += 13; i += 2 }
+                else { size += 7 }
+            },
+            .Sign => size += match text[0] { '+' | '-' | '*' | '/' | '^' | '&' | '%' | '=' | '<' | '>' => 1, _ => 0 },
+            _ => {},
+        }
+        i += 1
+    }
+    size
+}
+
+/// How many functions stand inside one another at most. Signs such as `#` are functions in the file.
+priv fn depth_of(s: [u8]) -> u64 {
+    let all = pieces(s)
+    let open: Vec<bool> = []
+    let (depth, most): (u64, u64) = (0, 0)
+    for i in 0..all.len() {
+        if is_sign(s, all, i, '(') { let is_call = i > 0 && all[i - 1].part == .Word; open.push(is_call); if is_call { depth += 1 } }
+        else if is_sign(s, all, i, ')') { if open.pop() ?? false { depth -= 1 } }
+        most = std.num.max(most, depth)
+    }
+    most
+}
+
+/// A piece that Excel can't read in the text of a file, wherever it stands, as the end of a sentence.
+priv fn unreadable(s: [u8]) -> Option<str> {
+    let all = pieces(s)
+    // Whether each open bracket belongs to no function.
+    let open: Vec<bool> = []
+    for i in 0..all.len() {
+        let p = all[i]
+        if is_sign(s, all, i, '(') || is_sign(s, all, i, '{') { open.push(s[p.from] == '(' && (i == 0 || (all[i - 1].part != .Word && !is_sign(s, all, i - 1, ')')))) }
+        if is_sign(s, all, i, ')') || is_sign(s, all, i, '}') { open.truncate(std.num.max(open.len(), 1) - 1) }
+        // Excel makes a link to a workbook without a name of it, also when it gets the formula typed.
+        if p.part == .Quoted && open.len() > 0 && open[open.len() - 1] && is_sign(s, all, i + 1, '!') && std.bytes.find_byte(s, p.from, p.to, ':') < p.to { return .Some("${quoted_piece(s, p)} stands in brackets that belong to no function, and Excel loses it there. Leave the brackets out") }
+        if p.part == .Word && starts_like_row(s[p.from..p.to]) { return .Some("${quoted_piece(s, p)} starts like a row or a column in another way of naming cells") }
+        // Excel reads `C1:Q1.Sales` as a field of an area, and can't read the rest.
+        let colon = last_before(all, i)
+        if p.part == .Word && is_sign(s, all, colon, ':') {
+            let (first, dot) = (all[last_before(all, colon)], std.bytes.find_byte(s, p.from, p.to, '.'))
+            if first.part == .Word && is_cell(s[first.from..first.to]) && dot < p.to && is_cell(s[p.from..dot]) { return .Some("${quoted_piece(s, p)} behind ${as_text(s[first.from..first.to])}: reads like a field of an area. Put the name in brackets") }
+        }
+        // It takes `A:N` for columns, also when `N` is a table and has its own brackets.
+        if is_sign(s, all, i + 1, ':') && i + 2 < all.len() && is_column(s[p.from..p.to]) {
+            let last = s[all[i + 2].from..all[i + 2].to]
+            if is_column(last) && i + 3 < all.len() && all[i + 3].part == .Brackets { return .Some("${as_text(s[p.from..all[i + 2].to])} reads like whole columns, and nothing in square brackets can follow those") }
+            // In `A:N1` it sees the cell, but not in `A:$N1`.
+            if is_cell(last) && std.bytes.find_byte(last, 0, last.len, '$') < last.len { return .Some("${as_text(s[p.from..all[i + 2].to])} starts like whole columns, and no row can follow those. Put ${as_text(s[p.from..p.to])} in brackets") }
+        }
+        // Excel takes `+2` for a number here, though not `-2`.
+        let is_first = i == 0 || (all[last_before(all, i)].part == .Sign && !is_sign(s, all, last_before(all, i), ')') && !is_sign(s, all, last_before(all, i), '%') && !is_sign(s, all, last_before(all, i), '}'))
+        if is_first && is_sign(s, all, i, '+') && i + 1 < all.len() && all[i + 1].part == .Number && area_at(s, all, i + 1).is_some() { return .Some("a + stands before the row ${as_text(s[all[i + 1].from..all[i + 1].to])}. Leave it out") }
+    }
+    .None
+}
+
+/// Whether Excel marks the formula of a file as one that can fill several cells, whoever asked for it: it has a `LAMBDA`, or it calls something
+/// that isn't a function of Excel, such as a name of the workbook. Without the mark, Excel reads it as Excel 2019 did, with an `@` before some of
+/// its parts. Then its cell can stay empty, and enough of them end Excel.
+priv fn needs_mark(s: [u8]) -> bool {
+    let all = pieces(s)
+    for i in 0..all.len() { if calls_other(s, all, i) || (is_sign(s, all, i + 1, '(') && is_same(plain_function(s[all[i].from..all[i].to]), "LAMBDA")) { return true } }
+    false
+}
+
+/// What a formula does that can end Excel, or a name of the workbook through its own formula or through the names in that one.
+///
+/// It can call a function that asks the web by another name. Excel ends on the first cell of a file that does.
+priv const CALLS_WEB: u32 = 1
+/// It is such a function itself, and nothing else. `MAP(A1:A9,Ask)` is fine with a name for that, but not with one whose formula calls it.
+priv const IS_WEB: u32 = 2
+/// It can call `INDIRECT` by another name. Excel ends on the second cell, also when somebody types them.
+priv const CALLS_INDIRECT: u32 = 4
+priv const IS_INDIRECT: u32 = 8
+/// It calls `MAP` or another function that ends Excel when its `LAMBDA` gives it a cell of another workbook.
+priv const MAPS: u32 = 16
+/// It has a `LAMBDA` that gives such a cell, and doesn't calculate with it.
+priv const GIVES_OUTER: u32 = 32
+/// It gives such a cell itself.
+priv const IS_OUTER: u32 = 64
+/// It has such a cell as an argument that a `LAMBDA` can get.
+priv const HANDS_OUTER: u32 = 128
+/// It has a `LAMBDA` that gives what it got, or a function of Excel that can do so, such as `INDEX`, as a value.
+priv const GIVES_BACK: u32 = 256
+
+/// How a piece stands in its formula: in what a `LAMBDA` gives, in what the whole formula gives, as the last argument of a function such as `MAP`,
+/// with a bracket that calls it, or in an argument that a `LAMBDA` can get. The last one is for a variable that its caller fills.
+priv const IN_LAMBDA: u32 = 1
+priv const IN_VALUE: u32 = 2
+priv const IS_LAST: u32 = 4
+priv const IS_CALLED: u32 = 8
+priv const IN_ARGUMENT: u32 = 16
+priv const IS_FILLED: u32 = 32
+
+/// What the formula of a file does by itself, without the names in it.
+priv fn reaches_in_file(s: [u8], all: Vec<Piece>, digest: [u8; 32]) -> u32 {
+    let (out, is_needed): (u32, bool) = (0, false)
+    if holds_one(s, all, "WEBSERVICE TRANSLATE DETECTLANGUAGE IMPORTCSV IMPORTTEXT ") { out |= if all.len() == 1 { IS_WEB } else { CALLS_WEB } }
+    if holds_one(s, all, "INDIRECT ") { out |= if all.len() == 1 { IS_INDIRECT } else { CALLS_INDIRECT } }
+    for i in 0..all.len() {
+        let text = s[all[i].from..all[i].to]
+        if is_sign(s, all, i + 1, '(') && has_word("MAP SCAN MAKEARRAY BYROW BYCOL ", as_text(plain_function(text))) { out |= MAPS }
+        if all[i].part == .Word && starts(text, "_xleta.") && can_give_cells(text[7..text.len]) { out |= GIVES_BACK }
+        if leads_out(s, all, i) || is_same(plain_function(text), "LAMBDA") { is_needed = true }
+    }
+    if !is_needed { return out }
+    let .Ok(partners) = partners_of(s, all) else { return out }
+    let stands = stands_in(s, all, partners, digest)
+    for i in 0..all.len() {
+        if leads_out(s, all, i) { out |= through_cell(stands[i]) } else if stands[i] & IS_FILLED > 0 && stands[i] & IN_LAMBDA > 0 { out |= GIVES_BACK }
+    }
+    out
+}
+
+/// What a formula does with a cell of another workbook that stands so.
+priv fn through_cell(stands: u32) -> u32 { (if stands & IN_LAMBDA > 0 { GIVES_OUTER } else { 0 }) | (if stands & IN_VALUE > 0 { IS_OUTER } else { 0 }) | (if stands & IN_ARGUMENT > 0 { HANDS_OUTER } else { 0 }) }
+
+/// Whether a formula of a file has one of these functions as a value that something else can call.
+priv fn holds_one(s: [u8], all: Vec<Piece>, functions: str) -> bool {
+    let found: Vec<u64> = []
+    for i in 0..all.len() {
+        let text = s[all[i].from..all[i].to]
+        if all[i].part == .Word && starts(text, "_xleta.") && has_word(functions, as_text(text[7..text.len])) { found.push(i) }
+    }
+    if found.len() == 0 { return false }
+    let .Ok(partners) = partners_of(s, all) else { return false }
+    for i in found { if !is_last(s, all, partners, i) { return true } }
+    false
+}
+
+/// Whether the piece at `i` is all of the last argument of a function such as `MAP`. Excel is fine with a function there, as in `MAP(A1:A9,TRANSLATE)`.
+priv fn is_last(s: [u8], all: Vec<Piece>, partners: Vec<u64>, i: u64) -> bool {
+    let end = after_space(all, i + 1)
+    let opener = if is_sign(s, all, end, ')') && is_sign(s, all, last_before(all, i), ',') { partners[end] } else { 0 }
+    opener > 0 && has_word("MAP REDUCE SCAN MAKEARRAY BYROW BYCOL ", as_text(plain_function(s[all[opener - 1].from..all[opener - 1].to])))
+}
+
+/// How each piece stands in its formula. Follows what each part of it gives, also through a `LET` and into the arguments that a function such as
+/// `IF` or `INDEX` can give as they are. What something calculates is no cell any more.
+priv fn stands_in(s: [u8], all: Vec<Piece>, partners: Vec<u64>, digest: [u8; 32]) -> Vec<u32> {
+    let out: Vec<u32> = [0u32 for _ in all]
+    let todo: Vec<(u64, u64, u32)> = [(0, all.len(), IN_VALUE)]
+    for i in 0..all.len() {
+        if is_last(s, all, partners, i) { out[i] |= IS_LAST }
+        if !is_sign(s, all, i + 1, '(') { continue }
+        out[i] |= IS_CALLED
+        let parts = arguments_of(s, all, partners, i + 1)
+        if is_lambda(s, all, partners, i) { let (from, to) = parts[parts.len() - 1]; todo.push((from, to, IN_LAMBDA)) }
+        if calls_other(s, all, i) || has_word("MAP REDUCE SCAN MAKEARRAY BYROW BYCOL ", as_text(plain_function(s[all[i].from..all[i].to]))) { for (from, to) in parts { todo.push((from, to, IN_ARGUMENT)) } }
+    }
+    let (targets, bound) = bound_in(s, all, partners, digest)
+    // What starts at a piece is followed once for each way to stand, so a formula that names its variables again and again comes to an end.
+    let done: Vec<u32> = [0u32 for _ in all]
+    loop {
+        let (from, to, how) = todo.pop() ?? return out
+        let k = after_space(all, from)
+        if k >= to || done[k] & how > 0 { continue }
+        done[k] |= how
+        if is_calculated(s, all, partners, k, to) { continue }
+        while k < to {
+            if is_sign(s, all, k, '{') { k = partners[k] + 1; continue }
+            if is_sign(s, all, k, '(') { for (a, b) in arguments_of(s, all, partners, k) { todo.push((a, b, how)) }; k = partners[k] + 1; continue }
+            out[k] |= how
+            let text = s[all[k].from..all[k].to]
+            if all[k].part == .Sign || !is_sign(s, all, k + 1, '(') {
+                if starts(text, "_xlpm.") && follow(mut todo, mut bound, targets[k], how) { out[k] |= IS_FILLED }
+                k += 1
+                continue
+            }
+            // What a name or a variable gives comes from its `LAMBDA`, and the arguments count as handed to that.
+            let parts = arguments_of(s, all, partners, k + 1)
+            let (first, last) = given_arguments(text, parts.len())
+            if !is_lambda(s, all, partners, k) { for a in first..last { todo.push((parts[a].0, parts[a].1, how)) } }
+            k = partners[k + 1] + 1
+            while k < to && is_sign(s, all, k, '(') {
+                if how == IN_VALUE { for (a, b) in arguments_of(s, all, partners, k) { todo.push((a, b, how)) } }
+                k = partners[k] + 1
+            }
+        }
+    }
+}
+
+/// The pieces of each argument between the bracket at `open` and its partner.
+priv fn arguments_of(s: [u8], all: Vec<Piece>, partners: Vec<u64>, open: u64) -> Vec<(u64, u64)> {
+    let (out, from, k): (Vec<(u64, u64)>, u64, u64) = ([], open + 1, open + 1)
+    while k < partners[open] {
+        if is_sign(s, all, k, '(') || is_sign(s, all, k, '{') { k = partners[k] } else if is_sign(s, all, k, ',') { out.push((from, k)); from = k + 1 }
+        k += 1
+    }
+    out.push((from, partners[open]))
+    out
+}
+
+/// Which arguments of a function can be what it gives, as the first of them and the one behind the last.
+priv fn given_arguments(written: [u8], count: u64) -> (u64, u64) {
+    let name = as_text(plain_function(written))
+    if has_word("LAMBDA LET ", name) { return (count - 1, count) }
+    if has_word("CHOOSE IF SWITCH ", name) { return (1, count) }
+    if has_word("XLOOKUP ", name) { return (2, count) }
+    if has_word("IFS ", name) { return (0, count) }
+    (0, if has_word(SIGNS, as_text(written)) || has_word("DROP INDEX OFFSET REDUCE TAKE TRIMRANGE ", name) { 1 } else { 0 })
+}
+
+/// Whether a sign outside of brackets calculates something new from the pieces from `from` to `to`.
+priv fn is_calculated(s: [u8], all: Vec<Piece>, partners: Vec<u64>, from: u64, to: u64) -> bool {
+    let k = from
+    while k < to {
+        if all[k].part == .Sign { match s[all[k].from] { '(' | '{' => k = partners[k], ',' | ':' | '!' => {}, _ => return true } }
+        k += 1
+    }
+    false
+}
+
+/// A variable of a formula in file form: the pieces of its value in a `LET`, or `to == 0` in a `LAMBDA`, whose caller fills it.
+/// It counts until `until`, hides an `outer` variable of the same name, and `followed` remembers which ways it was followed.
+priv struct Bound { key: str, from: u64, to: u64, until: u64, outer: Option<u32>, next_start: Option<u32>, followed: u32 = 0 }
+
+/// The variable name without `_xlpm.` or `_xlop.`.
+priv fn param_name(text: [u8]) -> [u8] { if starts(text, "_xlpm.") || starts(text, "_xlop.") { text[6..text.len] } else { text } }
+
+/// Resolves each `_xlpm.` use in a file formula to the exact `LET` or `LAMBDA` binding in scope at that piece.
+priv fn bound_in(s: [u8], all: Vec<Piece>, partners: Vec<u64>, digest: [u8; 32]) -> (Vec<Option<u32>>, Vec<Bound>) {
+    let targets: Vec<Option<u32>> = [.None for _ in all]
+    let out: Vec<Bound> = []
+    let (starts_at, made): (Vec<Option<u32>>, Vec<bool>) = ([], [])
+    let scopes = std.SecureMap.with_key<str, Option<u32>>(map_key(digest))
+    for i in 0..all.len() {
+        if starts_at.len() > 0 {
+            let act = starts_at[i]
+            while act is .Some(at) {
+                let key = out[at.to_u64()].key.clone()
+                out[at.to_u64()].outer = scopes.get_cloned_str(key) ?? .None
+                scopes.insert(key, .Some(at))
+                act = out[at.to_u64()].next_start
+            }
+        }
+        if all[i].part != .Word { continue }
+        let text = s[all[i].from..all[i].to]
+        if is_sign(s, all, i + 1, '(') {
+            let function = plain_function(text)
+            let is_let = is_same(function, "LET")
+            if is_let || is_same(function, "LAMBDA") {
+                let parts = arguments_of(s, all, partners, i + 1)
+                let until = partners[i + 1]
+                for a in 0..parts.len() - 1 {
+                    if is_let && (a % 2 == 1 || a + 2 >= parts.len()) { continue }
+                    let at = after_space(all, parts[a].0)
+                    if at >= parts[a].1 || all[at].part != .Word { continue }
+                    if starts_at.len() == 0 { starts_at = [.None for _ in all]; made = [false for _ in all] }
+                    let key = alike(as_text(param_name(s[all[at].from..all[at].to])))
+                    let (from, to): (u64, u64) = if is_let { parts[a + 1] } else { (0, 0) }
+                    let start = if is_let { parts[a + 2].0 } else { at }
+                    let id = out.len().to_u32()
+                    out.push(Bound { key, from, to, until, outer: .None, next_start: starts_at[start] })
+                    starts_at[start] = .Some(id)
+                    made[at] = true
+                }
+            }
+            continue
+        }
+        if starts_at.len() == 0 || made[i] || !starts(text, "_xlpm.") { continue }
+        let key = alike(as_text(param_name(text)))
+        let inner = scopes.get_cloned_str(key) ?? continue
+        let is_over = false
+        while inner is .Some(at) && out[at.to_u64()].until <= i { inner = out[at.to_u64()].outer; is_over = true }
+        if is_over { scopes.insert(key, inner) }
+        targets[i] = inner
+    }
+    (targets, out)
+}
+
+/// Goes on with what a variable stands for. Whether a caller fills it.
+priv fn follow(mut todo: Vec<(u64, u64, u32)>, mut bound: Vec<Bound>, target: Option<u32>, how: u32) -> bool {
+    let .Some(at) = target else { return true }
+    let i = at.to_u64()
+    if bound[i].to == 0 { return true }
+    if bound[i].followed & how > 0 { return false }
+    bound[i].followed |= how
+    todo.push((bound[i].from, bound[i].to, how))
+    false
+}
+
+/// Whether the bracket behind the piece at `i` calls anything but a function of Excel, such as a name of the workbook, a variable or what a function gives.
+priv fn calls_other(s: [u8], all: Vec<Piece>, i: u64) -> bool {
+    if !is_sign(s, all, i + 1, '(') { return false }
+    let text = s[all[i].from..all[i].to]
+    match all[i].part {
+        .Word => starts(text, "_xlpm.") || (i > 0 && is_sign(s, all, i - 1, '!')) || !(is_function(plain_function(text)) || has_word(SIGNS, as_text(text))),
+        // What a function gives is called, as in `LAMBDA(x,x)(1)`, or what cells hold.
+        .Sign => text[0] == ')' || text[0] == '#',
+        .Brackets | .Error => true,
+        _ => false,
+    }
+}
+
+/// Whether a `LAMBDA` starts at `i` that nothing calls right behind it.
+priv fn is_lambda(s: [u8], all: Vec<Piece>, partners: Vec<u64>, i: u64) -> bool { is_sign(s, all, i + 1, '(') && is_same(plain_function(s[all[i].from..all[i].to]), "LAMBDA") && !is_sign(s, all, partners[i + 1] + 1, '(') }
+
+/// Whether the piece at `i` names another workbook.
+priv fn leads_out(s: [u8], all: Vec<Piece>, i: u64) -> bool {
+    let text = s[all[i].from..all[i].to]
+    (all[i].part == .Quoted && std.bytes.find_byte(text, 0, text.len, '[') < text.len) || (all[i].part == .Brackets && (is_sign(s, all, i + 1, '!') || is_sign(s, all, i + 2, '!')))
+}
+
+/// A name of the workbook in a formula, under the scoped key that `reaches` has for it, and how it stands there.
+priv struct Use { key: str, at: u64, stands: u32 }
+
+/// The key in `names` that a word with `rk` at piece `i` resolves to, or `.None`.
+/// In a cell on `cell_sheet`, the sheet's own name hides the workbook's. Inside a defined name (`cell_sheet` is `.None`), an
+/// unqualified name resolves to the workbook's first, and only falls back to local names when the workbook has none.
+priv fn resolved_reach_key(s: [u8], all: Vec<Piece>, i: u64, cell_sheet: Option<u32>, b: Book, names: Names, any_local: Names, rk: str) -> Option<str> {
+    match name_scope_at(s, all, i, b) {
+        .Local => if cell_sheet is .Some(sheet_id) {
+            let local = scoped_key(sheet_id, rk)
+            if names.places.contains_str(local) { return .Some(local) }
+            let global = scoped_key(NEW, rk)
+            if names.places.contains_str(global) { .Some(global) } else { .None }
+        } else {
+            let global = scoped_key(NEW, rk)
+            if names.places.contains_str(global) { return .Some(global) }
+            if any_local.places.contains_str(rk) { .Some("any $rk") } else { .None }
+        },
+        .OnSheet(target) => {
+            let local = scoped_key(target, rk)
+            if names.places.contains_str(local) { return .Some(local) }
+            let global = scoped_key(NEW, rk)
+            if names.places.contains_str(global) { .Some(global) } else { .None }
+        },
+        .ThisWorkbook => {
+            let global = scoped_key(NEW, rk)
+            if names.places.contains_str(global) { return .Some(global) }
+            if cell_sheet is .Some(sheet_id) {
+                let local = scoped_key(sheet_id, rk)
+                if names.places.contains_str(local) { .Some(local) } else { .None }
+            } else if any_local.places.contains_str(rk) { .Some("any $rk") } else { .None }
+        },
+        .Elsewhere => .None,
+    }
+}
+
+/// Where a file formula uses one of these names. Variables (`_xlpm.`/`_xlop.`), eta functions (`_xleta.`), sheets before `!`, and
+/// names of other workbooks are never taken for names of this workbook.
+priv fn uses_in(s: [u8], all: Vec<Piece>, cell_sheet: Option<u32>, b: Book, names: Names, any_local: Names, digest: [u8; 32]) -> Vec<Use> {
+    let out: Vec<Use> = []
+    if names.places.len() == 0 { return out }
+    for i in 0..all.len() {
+        if all[i].part != .Word || is_sign(s, all, i + 1, '!') { continue }
+        let word = s[all[i].from..all[i].to]
+        if starts(word, "_xlpm.") || starts(word, "_xlop.") || starts(word, "_xleta.") { continue }
+        let .Some(key) = resolved_reach_key(s, all, i, cell_sheet, b, names, any_local, reach_key(word)) else { continue }
+        if cell_sheet.is_some() && (names.places.get_cloned_str(key) ?? 0) == 0 { continue }
+        out.push(Use { key, at: i, stands: 0 })
+    }
+    if out.len() == 0 { return out }
+    let .Ok(partners) = partners_of(s, all) else { return out }
+    let stands = stands_in(s, all, partners, digest)
+    for use in mut out { use.stands = stands[use.at] }
+    out
+}
+
+/// Excel's own names have a start in a file that a formula leaves out: `Print_Area` is `_xlnm.Print_Area`.
+priv fn reach_key(name: [u8]) -> str { alike(as_text(if starts(name, "_xlnm.") { name[6..name.len] } else { name })) }
+
+/// What a formula does through a name that does this, where the name stands so.
+priv fn passed_on(reaches: u32, stands: u32) -> u32 {
+    let out = reaches & (CALLS_WEB | CALLS_INDIRECT | MAPS | GIVES_OUTER | HANDS_OUTER | GIVES_BACK)
+    if stands & IS_LAST == 0 {
+        if reaches & IS_WEB > 0 { out |= CALLS_WEB }
+        if reaches & IS_INDIRECT > 0 { out |= CALLS_INDIRECT }
+    }
+    if reaches & IS_OUTER > 0 && stands & IS_CALLED == 0 { out |= through_cell(stands) }
+    out
+}
+
+/// Why Excel would end, without a word, when it opens this formula. A name of the workbook counts as if its formula stood in its place.
+priv fn ends_excel(s: [u8], sheet: SheetId, b: Book, words: Vocabulary) -> Option<str> {
+    let all = pieces(s)
+    let own = reaches_in_file(s, all, b.digest)
+    let (through, uses): (u32, Vec<(u64, u32)>) = (0, [])
+    for use in uses_in(s, all, .Some(sheet.id), b, words.reaches, words.reaches, b.digest) {
+        let passed = passed_on(words.reaches.places.get_cloned_str(use.key) ?? 0, use.stands)
+        through |= passed
+        uses.push((use.at, passed))
+    }
+    // Excel only ends on a function of the web here when something in this formula can call it.
+    if through & CALLS_WEB > 0 || (own & CALLS_WEB > 0 && needs_mark(s)) { return .Some("Excel ends when WEBSERVICE, TRANSLATE, DETECTLANGUAGE, IMPORTCSV or IMPORTTEXT is called by another name, such as a variable. Write the function itself before the bracket${in_a_name(s, all, uses, CALLS_WEB)}") }
+    // The second cell and the call can come later, so one cell alone is refused, and so is a value that nothing calls yet.
+    if (through | own) & (CALLS_INDIRECT | IS_INDIRECT) > 0 { return .Some("Excel ends when two cells call INDIRECT by another name, such as a variable. Write LAMBDA(x,INDIRECT(x)) in place of INDIRECT${in_a_name(s, all, uses, CALLS_INDIRECT)}") }
+    let does = through | own
+    if does & MAPS > 0 && (does & GIVES_OUTER > 0 || (does & HANDS_OUTER > 0 && does & GIVES_BACK > 0)) { return .Some("Excel ends when a function such as MAP gets a cell of another workbook from its LAMBDA. A + before the reference helps${in_a_name(s, all, uses, GIVES_OUTER | HANDS_OUTER)}") }
+    .None
+}
+
+/// Says which name does it, if one does.
+priv fn in_a_name(s: [u8], all: Vec<Piece>, uses: Vec<(u64, u32)>, what: u32) -> str {
+    for (at, passed) in uses { if passed & what > 0 { return ", in the name ${opc.short(as_text(s[all[at].from..all[at].to]))} or a name that it uses" } }
+    ""
+}
+
+/// What stands beside `:`, a space, a comma or `#` in the text of a file though it is no cell: a field, or a function that is handed over.
+priv fn joins_value(s: [u8]) -> Option<str> {
+    let all = pieces(s)
+    // For each bracket, the piece with its partner, and for each piece the bracket that it stands in, from 1 on.
+    let (partners, around, open): (Vec<u64>, Vec<u64>, Vec<u64>) = ([0u64 for _ in 0..all.len()], [0u64 for _ in 0..all.len()], [])
+    for i in 0..all.len() {
+        if is_sign(s, all, i, ')') { let from = open.pop() ?? 0; partners[from] = i }
+        around[i] = if open.len() > 0 { open[open.len() - 1] + 1 } else { 0 }
+        if is_sign(s, all, i, '(') { open.push(i) }
+    }
+    for i in 0..all.len() {
+        if all[i].part != .Word { continue }
+        let is_given = starts(s[all[i].from..all[i].to], "_xleta.")
+        if !is_given && !(is_sign(s, all, i + 1, '(') && has_word("_FV ", as_text(s[all[i].from..all[i].to]))) { continue }
+        let what = if is_given { "${as_text(s[all[i].from + 7..all[i].to])} without its bracket is a function and no cell" } else { "a field such as A1.Price is a value and no cell" }
+        let (from, to) = (i, if is_given { i } else { partners[i + 1] })
+        loop {
+            let (k, next) = (last_before(all, from), after_space(all, to + 1))
+            if (from > 0 && (is_sign(s, all, k, ':') || is_joined(s, all, from - 1))) || is_sign(s, all, next, ':') || is_joined(s, all, to + 1) || is_sign(s, all, to + 1, '(') { return .Some(what) }
+            // A call, an ordinary bracket, or none. `(A1)(SUM)` is a call too.
+            let is_call = around[from] > 1 && (all[around[from] - 2].part == .Word || is_sign(s, all, around[from] - 2, ')'))
+            if is_call && has_word("_xlfn.ANCHORARRAY ", as_text(s[all[around[from] - 2].from..all[around[from] - 2].to])) { return .Some(what) }
+            if !is_call && ((from > 0 && is_sign(s, all, k, ',')) || is_sign(s, all, next, ',')) { return .Some(what) }
+            if is_call || !(from > 0 && is_sign(s, all, k, '(') && is_sign(s, all, next, ')')) { break }
+            from = k
+            to = next
+        }
+    }
+    .None
+}
+
+/// Excel reads `_x0041_` in a file as `A`, in a formula too. A character that no file can hold is written so, which only what stands in quotes and
+/// in square brackets can have.
+priv fn with_escapes(text: str) -> str {
+    let s: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(s.len)
+    let i: u64 = 0
+    while i < s.len {
+        if needs_escape(s, i) {
+            let is_long = s[i] == 0xef
+            out.push_str("_x${if is_long { if s[i + 2] == 0xbe { "FFFE" } else { "FFFF" } } else { hex4(s[i].to_u32()) }}_")
+            i += if is_long { 3 } else { 1 }
+            continue
+        }
+        if s[i] == '_' && escape_at(s, i).is_some() { out.push_str("_x005F") }
+        out.push_byte(s[i])
+        i += 1
+    }
+    out.into_str_lossy()
+}
+
+// ---- What Excel can't read
+
+/// The piece at `i` in the words of a refusal.
+priv fn quoted_piece(s: [u8], p: Piece) -> str { "\"${opc.short(as_text(s[p.from..p.to]))}\"" }
+
+/// The first piece from `i` on that isn't a space, or the number of all pieces.
+priv fn after_space(all: Vec<Piece>, i: u64) -> u64 { if i < all.len() && all[i].part == .Space { i + 1 } else { i } }
+
+priv fn last_before(all: Vec<Piece>, i: u64) -> u64 { if i > 1 && all[i - 1].part == .Space { i - 2 } else if i > 0 { i - 1 } else { 0 } }
+
+/// Whether a cell that belongs to no area stands before the colon at `i`.
+priv fn is_lone_cell(s: [u8], all: Vec<Piece>, read: Reading, i: u64) -> bool {
+    let k = last_before(all, i)
+    let colon = last_before(all, k)
+    read.words[k].is == .Cell && read.words[k].to == all[k].to && !(k > 1 && is_sign(s, all, colon, ':') && are_ends(all, read, last_before(all, colon), k))
+}
+
+/// Whether what a quote or a bracket opened is closed.
+priv fn is_closed(s: [u8]) -> bool {
+    if s[0] == '[' {
+        let inside: u64 = 0
+        let i: u64 = 0
+        while i < s.len {
+            match s[i] { '\'' => i += 1, '[' => inside += 1, ']' => inside -= 1, _ => {} }
+            i += 1
+        }
+        return inside == 0
+    }
+    let quotes: u64 = 0
+    for i in 0..s.len { if s[i] == s[0] { quotes += 1 } }
+    quotes % 2 == 0
+}
+
+/// For each bracket, the piece that closes or opens it.
+priv fn partners_of(s: [u8], all: Vec<Piece>) -> Result<Vec<u64>, str> {
+    let out: Vec<u64> = [0u64 for _ in 0..all.len()]
+    let open: Vec<u64> = []
+    for i in 0..all.len() {
+        let p = all[i]
+        let b = s[p.from]
+        if p.part == .Text || p.part == .Quoted || p.part == .Brackets {
+            if !is_closed(s[p.from..p.to]) { return .Err("${if p.part == .Brackets { "the bracket" } else { "the quote" }} before ${quoted_piece(s, Piece { from: p.from + 1, ..p })} isn't closed") }
+            continue
+        }
+        if p.part != .Sign { continue }
+        if b == '(' || b == '{' { open.push(i) }
+        if b == ')' || b == '}' {
+            let from = open.pop() ?? return .Err("a bracket closes that wasn't opened")
+            if (s[all[from].from] == '(') != (b == ')') { return .Err("its brackets close in the wrong order") }
+            out[from] = i
+            out[i] = from
+        }
+    }
+    if open.len() > 0 { .Err("a bracket isn't closed") } else { .Ok(out) }
+}
+
+/// What can stand next: nothing but a sign after a value, a value or nothing between the commas of a call, or a value.
+@derive(Copy, Eq)
+priv enum Next { Sign, Anything, Value }
+
+/// A bracket that is open. `name` is the piece with the function's name, or the bracket itself.
+@derive(Copy)
+priv struct Call {
+    is_call: bool
+    name: u64
+    commas: u64 = 0
+    is_empty: bool = true
+    /// Whether it holds a sign such as `+`, or is a function that gives only values.
+    is_calculated: bool = false
+    /// Whether what it gives has to be cells, because of the `:`, the space or the comma before it.
+    needs_cells: bool = false
+    /// Whether an `@` stands before it.
+    is_single: bool = false
+    /// The same, also when signs stand between them, as in `@-(A1)`.
+    is_at: bool = false
+    /// Whether something else than cells stands in it since the last comma: a value, a sign or a field that no `@` belongs to.
+    has_other: bool = false
+    /// The place in `CELLS_ALONE` of a function that has one.
+    alone: Option<u64> = .None
+}
+
+/// What Excel can't read in the order of the pieces, or `.None`.
+priv fn check_order(s: [u8], all: Vec<Piece>, partners: Vec<u64>, read: Reading) -> Option<str> {
+    let open: Vec<Call> = []
+    let next: Next = .Value
+    // Whether the value in front can be cells, which `:`, `#` and a space can stand behind.
+    let is_cells = false
+    // Whether the value that comes next has to be cells.
+    let needs_cells = false
+    // Whether the value in front starts with an `@`. Excel takes `(@1):A1` and `@1,A1`, and not `@1:A1`.
+    let is_single = false
+    // Whether an `@` stands before the value that comes next, maybe with signs between them.
+    let is_at = false
+    let i: u64 = 0
+    while i < all.len() {
+        let p = all[i]
+        let b = s[p.from]
+        if p.part == .Space {
+            // Between two references, a space means the cells that both have.
+            if next == .Sign && is_cells && gives_cells(s, all, read, i + 1) && read.words[i + 1].is != .Field { next = .Value; needs_cells = true; is_single = false }
+            i += 1
+            continue
+        }
+        // `LAMBDA(x,x+1)(2)` calls what the call in front gives. Excel lets it give cells, whatever it does.
+        if read.words[i].is == .CallAgain && next == .Sign && is_cells { open.push(Call { is_call: true, name: i, is_single }); is_single = false; next = .Anything; i += 1; continue }
+        if read.words[i].is == .Field { note_other(mut open); i += if has_brackets(s, all, i) { 2 } else { 1 }; continue }
+        let starts_value = p.part != .Sign || b == '(' || b == '{' || b == '@'
+        if starts_value {
+            if next == .Sign { return .Some("no sign stands before ${quoted_piece(s, p)}") }
+            if open.len() > 0 { open[open.len() - 1].is_empty = false }
+        }
+        if p.part != .Sign {
+            if check_value(s, all, read, i, MAX_QUOTED) is .Some(what) { return .Some(what) }
+            if is_call(s, all, read, i) {
+                if read.words[i].is == .WrittenSign { return .Some("${quoted_piece(s, p)} is how a file writes a sign. Write it as Excel shows it, such as A1#, @A1:A9, A1:.A9 or A1.Price") }
+                if read.words[i].is == .Function && read.words[i].behind != .Nothing { return .Some("no sheet and no workbook has the function ${std.text.ascii_upper_str(as_text(plain_function(s[p.from..p.to])))}, which is one of Excel's own. Leave out what stands before it") }
+                let alone: Option<u64> = if read.words[i].is == .Function { with_cells_alone(plain_function(s[p.from..p.to])) } else { .None }
+                open.push(Call { is_call: true, name: i, is_calculated: !gives_cells(s, all, read, i), is_single, is_at, alone })
+                is_single = false
+                is_at = false
+                needs_cells = false
+                next = .Anything
+                i += 2
+                continue
+            }
+            is_cells = gives_cells(s, all, read, i)
+            needs_cells = false
+            if has_field(s, all, read, i) || (!is_at && (!is_cells || read.words[i].is == .HandedOver)) { note_other(mut open) }
+            is_at = false
+            // `Orders[Price]`, and `[Prices.xlsx]Data`, whose sheet belongs to the brackets. In `A1:.B9[Price]`, nothing goes before them.
+            if p.part == .Word && i + 1 < all.len() && all[i + 1].part == .Brackets && (read.words[i].is != .Trimmed || has_brackets(s, all, i)) { i += 1 }
+            else if p.part == .Brackets && i + 1 < all.len() && all[i + 1].part == .Word && is_sign(s, all, i + 2, '!') { i += 1 }
+            next = .Sign
+            i += 1
+            continue
+        }
+        let sign = quoted_piece(s, p)
+        match b {
+            '(' => { open.push(Call { is_call: false, name: i, needs_cells, is_single, is_at }); is_single = false; is_at = false; needs_cells = false; next = .Value },
+            ')' => {
+                let call = open.pop() ?? return .Some("a bracket closes that wasn't opened")
+                if next == .Value { return .Some("something is missing before a bracket") }
+                if call.is_call {
+                    let name = as_text(plain_function(s[all[call.name].from..all[call.name].to]))
+                    let count = if call.is_empty && call.commas == 0 { 0 } else { call.commas + 1 }
+                    if next == .Anything && call.commas > 0 && read.words[call.name].is == .Function && is_same(name, "LAMBDA") { return .Some("LAMBDA has nothing behind its last comma, where its calculation belongs") }
+                    if !takes(name, count) { return .Some("${opc.short(name)} doesn't take ${if count == 0 { "0 arguments" } else if count == 1 { "1 argument" } else { "$count arguments" }}") }
+                    if check_argument(call, next == .Anything && call.commas > 0) is .Some(what) { return .Some(what) }
+                }
+                if !call.is_at && (if call.is_call { call.is_calculated } else { call.has_other }) { note_other(mut open) }
+                next = .Sign
+                is_cells = !call.is_calculated && (call.is_call || is_cells || is_single)
+                is_single = call.is_single
+                if call.needs_cells && !is_cells { return .Some("a space, a colon or a comma stands before brackets that hold a value and no cells") }
+            },
+            ',' => {
+                if next == .Value { return .Some("something is missing before a comma") }
+                if open.len() > 0 && open[open.len() - 1].is_call {
+                    let top = open[open.len() - 1]
+                    if check_argument(top, next == .Anything) is .Some(what) { return .Some(what) }
+                    open[open.len() - 1] = Call { commas: top.commas + 1, has_other: false, ..top }
+                    next = .Anything
+                } else {
+                    // Outside of a call, a comma joins cells.
+                    if !(is_cells || is_single) || !gives_cells(s, all, read, after_space(all, i + 1)) { return .Some("a comma stands outside of a function. A number has a point") }
+                    next = .Value
+                    needs_cells = true
+                }
+                is_single = false
+            },
+            '+' | '-' => { next = .Value; is_single = false; note_sign(mut open, is_at) },
+            '@' => { next = .Value; is_single = true; is_at = true; needs_cells = false },
+            ':' => {
+                if next != .Sign || !is_cells { return .Some("nothing that has cells stands before ${sign}") }
+                if !gives_cells(s, all, read, after_space(all, i + 1)) { return .Some("nothing that has cells stands after $sign") }
+                // Excel takes the cell in `C3:A1:.B9` for one end of the area, and not in `C3:A:.B`.
+                let k = after_space(all, i + 1)
+                if k < all.len() && read.words[k].is == .Trimmed && cell_end(s[all[k].from..all[k].to]) > 0 && is_lone_cell(s, all, read, i) { return .Some("a cell and a colon stand before an area such as A1:.B9. Put brackets around the cell") }
+                next = .Value
+                needs_cells = true
+                is_single = false
+            },
+            '#' => if next != .Sign || !is_cells { return .Some("no cell stands before $sign") },
+            '%' => { if next != .Sign { return .Some("something is missing before $sign") }; is_cells = false; is_single = false; note_sign(mut open, false) },
+            '*' | '/' | '^' | '&' | '=' | '<' | '>' => {
+                if next != .Sign { return .Some("something is missing before $sign") }
+                if (b == '<' && (is_sign(s, all, i + 1, '=') || is_sign(s, all, i + 1, '>'))) || (b == '>' && is_sign(s, all, i + 1, '=')) { i += 1 }
+                next = .Value
+                is_single = false
+                note_sign(mut open, false)
+            },
+            '!' => {
+                if next != .Sign || i == 0 || !(all[i - 1].part == .Word || all[i - 1].part == .Number || all[i - 1].part == .Quoted || all[i - 1].part == .Brackets) || read.words[i - 1].is != .Sheet { return .Some("no sheet stands before $sign. Its name may need single quotes") }
+                // Excel keeps `Data!Data!Orders[Qty]` alone, and loses `Data!Data!A1` from the file.
+                if i + 1 < all.len() && read.words[i + 1].is == .Sheet { return .Some("a sheet stands behind $sign, where a cell or a name belongs") }
+                if i + 1 >= all.len() || !(all[i + 1].part == .Word || (all[i + 1].part == .Number && read.words[i + 1].is != .Other) || all[i + 1].part == .Error) || read.words[i + 1].is == .Truth { return .Some("no cell and no name stands after $sign") }
+                // Of the errors, only this one was a cell before.
+                if all[i + 1].part == .Error && (!is_same(s[all[i + 1].from..all[i + 1].to], "#REF!") || are_sheets(s, all, read, i)) { return .Some("${quoted_piece(s, all[i + 1])} can't stand after $sign there") }
+                next = .Value
+            },
+            '{' => {
+                if !is_list(s, all, i + 1, partners[i]) { return .Some("its braces hold something else than values in rows of the same length") }
+                for k in i + 1..partners[i] { if all[k].part != .Word && check_value(s, all, read, k, MAX_LISTED) is .Some(what) { return .Some(what) } }
+                i = partners[i]
+                next = .Sign
+                is_cells = false
+                if !is_at { note_other(mut open) }
+                is_at = false
+            },
+            ';' => { return .Some("it has a semicolon. Commas stand between arguments") },
+            _ => { return .Some(if b < 32 { "it has a character that Excel can't read there, U+${hex4(b.to_u32())}" } else { "$sign means nothing in a formula" }) },
+        }
+        if open.len() > MAX_BRACKETS { return .Some("more than $MAX_BRACKETS brackets stand inside one another") }
+        i += 1
+    }
+    if next == .Sign { .None } else { .Some("something is missing at its end") }
+}
+
+/// Keeps in mind that the innermost bracket calculates something, so that it can't give cells. In `@-A1`, the sign belongs to the `@`.
+priv fn note_sign(mut open: Vec<Call>, is_at: bool) {
+    if open.len() > 0 && !open[open.len() - 1].is_call { open[open.len() - 1].is_calculated = true }
+    if !is_at { note_other(mut open) }
+}
+
+/// Keeps in mind that something else than cells stands in the innermost bracket.
+priv fn note_other(mut open: Vec<Call>) { if open.len() > 0 { open[open.len() - 1].has_other = true } }
+
+/// What is wrong with the argument that ends here, if its function reads only cells there.
+priv fn check_argument(call: Call, is_empty: bool) -> Option<str> {
+    let at = call.alone ?? return .None
+    if !(call.has_other || is_empty) || !takes_cells_alone(at, call.commas + 1) { return .None }
+    let name = CELLS_ALONE[at].0
+    let start = "$name needs cells as argument ${call.commas + 1}, such as A1:A9"
+    if is_empty { return .Some("$start, and nothing stands there") }
+    let instead = if has_word("COUNTIF COUNTIFS SUMIF SUMIFS ", name) { ", or use SUMPRODUCT, as in SUMPRODUCT((YEAR(A1:A9)=2024)*B1:B9)" } else { "" }
+    .Some("$start, and a value or a calculation stands there. Put it into cells of its own and name those$instead")
+}
+
+/// Whether the value at `i` is a field, as in `A1.Price`, `A1:.A9.Price` and `TaxRate.[Unit price]`.
+priv fn has_field(s: [u8], all: Vec<Piece>, read: Reading, i: u64) -> bool {
+    all[i].part == .Word && (has_brackets(s, all, i) || ((read.words[i].is == .Cell || read.words[i].is == .Variable || read.words[i].is == .Trimmed) && read.words[i].to < all[i].to))
+}
+
+/// The functions of a file that are signs in Excel.
+priv const SIGNS: str = "_xlfn.ANCHORARRAY _xlfn.SINGLE _xlfn._TRO_LEADING _xlfn._TRO_TRAILING _xlfn._TRO_ALL _xlfn._FV _FV "
+
+/// Whether the piece at `i` is a field of what stands before it, as in `[@Company].Price` and `INDEX(A1:A9,2).[52 week high]`. A text and an error
+/// can have one too, which gives an error. Where somebody types it, a blank can stand before the point.
+priv fn is_field(s: [u8], all: Vec<Piece>, i: u64) -> bool {
+    if i == 0 || i >= all.len() || all[i].part != .Word || s[all[i].from] != '.' || is_sign(s, all, i + 1, '!') { return false }
+    let before = all[last_before(all, i)]
+    let ends_value = match before.part { .Brackets | .Text | .Error => true, .Word | .Number => all[i - 1].part == .Space, .Sign => { let b = s[before.from]; b == ')' || b == '}' || b == '#' || b == '%' }, _ => false }
+    (all[i].to - all[i].from > 1 || has_brackets(s, all, i)) && ends_value
+}
+
+/// Whether the word at `i` ends with a point and the name of a field stands in the brackets after it, and not that of a workbook.
+priv fn has_brackets(s: [u8], all: Vec<Piece>, i: u64) -> bool {
+    s[all[i].to - 1] == '.' && i + 1 < all.len() && all[i + 1].part == .Brackets && !is_sign(s, all, i + 2, '!')
+}
+
+/// What is wrong with one value, whatever stands around it. `most` is how long a text can be there.
+priv fn check_value(s: [u8], all: Vec<Piece>, read: Reading, i: u64, most: u64) -> Option<str> {
+    let p = all[i]
+    let is = read.words[i].is
+    let text = s[p.from..p.to]
+    match p.part {
+        .Text => if length_in_excel(unquoted(text)) > most { return .Some("a text in it has ${opc.grouped(length_in_excel(unquoted(text)))} characters. Excel reads ${opc.grouped(most)} there. Put the text into a cell of its own") },
+        .Quoted => if !is_sign(s, all, i + 1, '!') { return .Some("${quoted_piece(s, p)} stands in single quotes, which are for the names of sheets. A text needs double ones") },
+        .Number => if is == .Other {
+            if !is_number(text) { return .Some("${quoted_piece(s, p)} is no number") }
+            if !is_in_range(text) { return .Some("${quoted_piece(s, p)} is too large or too small for Excel") }
+        },
+        .Error => {
+            for x in NEW_ERRORS { if std.bytes.eq_ignore_ascii_case(text, 0, text.len, x.text()) { return .Some("${quoted_piece(s, p)} is an error that only Excel gives") } }
+            if ErrorCode.parse(text) is .Some(.Busy) { return .Some("${quoted_piece(s, p)} is an error that only Excel gives") }
+        },
+        // `$` stands in references alone.
+        .Word => {
+            if is == .Sheet && read.words[i].which.is_some() { return .Some("${as_text(text)} is a sheet and also a table or a name, which Excel takes there. For the sheets, write '${as_text(s[p.from..all[i + 2].to])}'!") }
+            if (text[0] == '.' || text[0] == '?' || is_digit(text[0])) && is != .Sheet && is != .Trimmed { return .Some("no name starts as ${quoted_piece(s, p)} does") }
+            // Excel loses `A1. B1:B9` from a file, and makes `A1:B1` of `A1. B1`.
+            if is == .Unknown && cell_end(text) > 0 && cell_end(text) + 1 == text.len && text[text.len - 1] == '.' { return .Some("a point in ${quoted_piece(s, p)} has no name of a field behind it") }
+            if is == .Call && read.words[i].to < p.to { return .Some("${quoted_piece(s, p)} is a field, and no bracket can follow it") }
+            // The name of a sheet gets its quotes, and a field stands in a text.
+            if is != .Sheet && unread_in(as_text(text)) is .Some(c) { return .Some("${quoted_piece(s, p)} has a character that Excel can't read there, U+${hex4(c)}") }
+            if is != .Sheet && is != .Variable && unfollowed_in(s, all, i) is .Some(c) { return .Some("${quoted_piece(s, p)} starts like a cell, a row or a column, and Excel can't read what follows it, U+${hex4(c)}") }
+            if length_in_excel(text) > MAX_NAME { return .Some("the name ${quoted_piece(s, p)} has more than $MAX_NAME characters") }
+            // Excel loses `Data!_xleta.SUM`, and ends when a file has `[1]!_xleta.SUM`.
+            if read.from == .Typed && read.words[i].behind != .Nothing && starts(text, "_xleta.") { return .Some("no sheet and no workbook has the function ${opc.short(as_text(text))}. Leave out what stands before it") }
+            let is_reference = is == .Cell || is_end(read.words[i])
+            if read.from == .Typed && read.words[i].behind == .Sheets && (!is_reference || is == .Trimmed) { return .Some("sheets from one to another, such as Jan:Mar!, have cells and areas alone, and ${quoted_piece(s, p)} is none") }
+            if !is_reference && is != .Sheet && is != .Variable && is_row_word(s[p.from..std.num.max(read.words[i].to, p.from + 1)]) { return .Some("${quoted_piece(s, p)} reads like a row or a column in another way of naming cells") }
+            if (is == .HandedOver || is == .Unknown || is == .Cell) && i + 2 < all.len() && all[i + 1].part == .Space && is_sign(s, all, i + 2, '(') && is_function(plain_function(text)) { return .Some("a space stands between ${as_text(text)} and its bracket") }
+            if !is_reference && std.bytes.find_byte(text, 0, text.len, '$') < text.len { return .Some("${quoted_piece(s, p)} is no cell") }
+            // Excel reads two names here, but a file would have the columns.
+            if i > 1 && has_brackets(s, all, i) && is_sign(s, all, i - 1, ':') && names_column(s, all, read, i - 2) && names_column(s, all, read, i) { return .Some("${as_text(s[all[i - 2].from..p.to - 1])} reads like whole columns, and nothing in square brackets can follow those") }
+        },
+        _ => {},
+    }
+    .None
+}
+
+/// Whether the word at `i` is a name, or none that the workbook knows, with the letters of a column.
+priv fn names_column(s: [u8], all: Vec<Piece>, read: Reading, i: u64) -> bool {
+    all[i].part == .Word && (read.words[i].is == .Name || read.words[i].is == .Unknown) && is_column(s[all[i].from..read.words[i].to])
+}
+
+/// The character behind the cell or the column that the word at `i` starts with, if Excel can't read it there. `R`, `C` and `RC` are such ones too,
+/// and end before a `×` as well.
+priv fn unfollowed_in(s: [u8], all: Vec<Piece>, i: u64) -> Option<u32> {
+    let text = s[all[i].from..all[i].to]
+    let end = cell_end(text)
+    // In `A:B§`, the second word starts with a column.
+    if end == 0 && i > 1 && is_sign(s, all, i - 1, ':') && all[i - 2].part == .Word && is_column(s[all[i - 2].from..all[i - 2].to]) { let _ = read_column(text, mut end) }
+    let row_end = row_word_end(text)
+    let is_row = row_end > end
+    if is_row { end = row_end }
+    if end == 0 || end == text.len || text[end] < 0x80 { return .None }
+    for c in as_text(text[end..]).chars() { return if is_unread(c, UNFOLLOWED) || (is_row && old_sign(text[end..]).is_some()) { .Some(c) } else { .None } }
+    .None
+}
+
+/// Where `R`, `C`, `RC` or `R1C1` ends that a word starts with, or 0.
+priv fn row_word_end(text: [u8]) -> u64 {
+    let i: u64 = 0
+    for letter in [114u8, 99] { if i < text.len && text[i] | 32 == letter { i += 1; while i < text.len && is_digit(text[i]) { i += 1 } } }
+    i
+}
+
+/// Whether digits with points are one number, as `1.5` is and `1.2.3` isn't.
+priv fn is_number(text: [u8]) -> bool {
+    let first = std.bytes.find_byte(text, 0, text.len, '.')
+    first == text.len || std.bytes.find_byte(text, first + 1, text.len, '.') == text.len
+}
+
+/// Whether Excel reads this number in a formula. It repairs a file with one from 1E+308 on, or below 1E-308.
+priv fn is_in_range(text: [u8]) -> bool {
+    let value = std.num.parse_f64_bytes(text) ?? return false
+    let power = std.num.min(std.bytes.find_byte(text, 0, text.len, 'e'), std.bytes.find_byte(text, 0, text.len, 'E'))
+    let digits = false
+    for i in 0..power { if text[i] >= '1' && text[i] <= '9' { digits = true } }
+    if digits { return value >= 2.2250738585072014e-308 && value <= 9.99999999999999e307 }
+    // Nor does it read a zero with such a power.
+    let from = std.num.min(if power + 1 < text.len && !is_digit(text[power + 1]) { power + 2 } else { power + 1 }, text.len)
+    power == text.len || (whole(text[from..text.len]) ?? 0xffffffff) < 308
+}
+
+/// Whether the pieces between two braces are values, such as `{1,"a";-2,TRUE}`.
+priv fn is_list(s: [u8], all: Vec<Piece>, from: u64, to: u64) -> bool {
+    let (width, first, has_value): (u64, u64, bool) = (0, 0, false)
+    for i in from..to {
+        let p = all[i]
+        let text = s[p.from..p.to]
+        match p.part {
+            .Space => {},
+            .Number | .Text | .Error | .Word => {
+                let is_value = match p.part { .Number => is_number(text), .Word => is_truth(text), _ => true }
+                if has_value || !is_value { return false }
+                has_value = true
+            },
+            .Quoted | .Brackets => { return false },
+            .Sign => {
+                if text[0] == '-' || text[0] == '+' { if has_value || !(i + 1 < to && all[i + 1].part == .Number) { return false }; continue }
+                if !has_value || !(text[0] == ',' || text[0] == ';') { return false }
+                has_value = false
+                width += 1
+                if text[0] == ';' { if first != 0 && width != first { return false }; first = width; width = 0 }
+            },
+        }
+    }
+    has_value && (first == 0 || width + 1 == first)
+}
+
+priv fn is_truth(text: [u8]) -> bool { is_same(text, "TRUE") || is_same(text, "FALSE") }
+
+// ---- Writing it
+
+/// What is written so far, and what was wrong.
+priv struct Converted {
+    out: std.bytes.Bytes
+    /// What belongs in front of a value that is written already, with the place in `out` where the value begins, and how many bytes all of it
+    /// has. It goes in at the end, so nothing moves however many signs stand behind one value, as in `A1####`.
+    before: Vec<(u64, str)>
+    added: u64
+    /// Where the last value begins, which a `#` belongs to: the cell or an area such as `A1:B2`, which `is_area` tells.
+    begin: u64
+    /// Where everything begins that `:` and spaces join with it, which a field belongs to.
+    whole: u64
+    is_area: bool
+    wrong: str
+}
+
+/// Puts `before` in front of what begins at `from`, and `after` behind it. It is one value then.
+priv fn wrap(mut c: Converted, from: u64, before: str, after: str) {
+    c.before.push((from, before.clone()))
+    c.added += before.len()
+    c.out.push_str(after)
+    c.begin = from
+}
+
+/// All of it in its order. Of two that belong in front of one place, the later one is further out.
+priv fn whole_text(c: Converted) -> std.bytes.Bytes {
+    let order: Vec<(u64, u64)> = [(c.before[i].0, c.before.len() - i) for i in 0..c.before.len()]
+    order.sort_by_key { x => (x.0, x.1) }
+    let (out, copied): (std.bytes.Bytes, u64) = (std.bytes.Bytes.with_capacity(c.out.len() + c.added), 0)
+    for x in order {
+        out.push_bytes(c.out.view_range(copied, x.0))
+        out.push_str(c.before[c.before.len() - x.1].1)
+        copied = x.0
+    }
+    out.push_bytes(c.out.view_range(copied, c.out.len()))
+    out
+}
+
+/// Notes that a value begins here, at piece `i`.
+priv fn note_value(mut c: Converted, s: [u8], all: Vec<Piece>, read: Reading, i: u64) {
+    let k = last_before(all, i)
+    let is_second = i > 0 && is_sign(s, all, k, ':')
+    c.is_area = is_second && !c.is_area && are_ends(all, read, last_before(all, k), i)
+    if !c.is_area { c.begin = c.out.len() }
+    if !(is_second || (i > 0 && is_joined(s, all, i - 1))) { c.whole = c.begin }
+}
+
+/// Whether the piece at `i` is the space in `A1:C1 B1:B9` or `A1:C1 @B1`, which means the cells that both have.
+priv fn is_joined(s: [u8], all: Vec<Piece>, i: u64) -> bool {
+    if i == 0 || i + 1 >= all.len() || all[i].part != .Space { return false }
+    let is_end = all[i - 1].part != .Sign || is_sign(s, all, i - 1, ')') || is_sign(s, all, i - 1, '#')
+    is_end && (all[i + 1].part != .Sign || is_sign(s, all, i + 1, '(') || is_sign(s, all, i + 1, '@')) && !is_field(s, all, i + 1)
+}
+
+priv fn convert(mut c: Converted, s: [u8], all: Vec<Piece>, partners: Vec<u64>, read: Reading, b: Book, words: Vocabulary) {
+    // For each open bracket, where its value began, and for each `@` the same, with the number of brackets that it stands in.
+    let (open, single): (Vec<(u64, u64)>, Vec<(u64, u64, u64)>) = ([], [])
+    let after_sheet = false
+    let i: u64 = 0
+    while i < all.len() {
+        // A character has three bytes at most for each one that Excel counts.
+        if c.out.len() + c.added > MAX_TYPED * 3 { c.wrong = "it is far too long in the form of the file"; return }
+        let p = all[i]
+        let text = s[p.from..p.to]
+        let w = read.words[i]
+        if p.part != .Space && p.part != .Sign && !after_sheet && w.is != .Field { note_value(mut c, s, all, read, i) }
+        after_sheet = false
+        match p.part {
+            .Word | .Number => {
+                if is_call(s, all, read, i) {
+                    if w.is == .Macro { c.wrong = "${std.text.ascii_upper_str(as_text(text))} works only in a macro sheet, and Excel can't read it in a cell"; return }
+                    if w.is == .Variable { push_variable(mut c.out, read, w) } else { push_function(mut c.out, text, w) }
+                    c.out.push_byte('(')
+                    open.push((c.begin, c.whole))
+                    i += 2
+                    continue
+                }
+                let value = s[p.from..w.to]
+                match w.is {
+                    .Sheet => if is_sign(s, all, i + 1, ':') { push_sheet(mut c, "", "${as_text(text)}:${as_text(s[all[i + 2].from..all[i + 2].to])}", b, words); i += 2 } else { push_sheet(mut c, "", as_text(text), b, words) },
+                    .Trimmed => { push_trimmed(mut c, text, s[all[i + 2].from..read.words[i + 2].to]); i += 2 },
+                    .Variable => push_variable(mut c.out, read, w),
+                    .Table => {
+                        let has_columns = w.to == p.to && i + 1 < all.len() && all[i + 1].part == .Brackets
+                        let brackets: [u8] = if has_columns { s[all[i + 1].from..all[i + 1].to] } else { b"[]" }
+                        // Behind a row of sheets, Excel takes a table alone for a name.
+                        if w.behind == .Sheets && !has_columns { c.out.push_bytes(value) } else { push_table(mut c, value, brackets, w, b, words, read.from) }
+                        if has_columns { i += 1 }
+                    },
+                    .HandedOver => { c.out.push_str("_xleta."); c.out.push_str(std.text.ascii_upper_str(as_text(plain_name(value)))) },
+                    // Excel writes a name as the workbook does.
+                    .Name => if w.which is .Some(at) && at != TWICE {
+                        let name = b.names[at.to_u64()].name
+                        if bad_length("name", name, MAX_NAME) is .Some(what) { c.wrong = what; return }
+                        c.out.push_str(name)
+                    } else { c.out.push_bytes(value) },
+                    _ => c.out.push_bytes(value),
+                }
+                // An area has its field at the second end.
+                let (last, end) = (all[i], read.words[i].to)
+                if w.is == .Field || end < last.to {
+                    if w.is != .Field { close_single(mut c, mut single, open.len()) }
+                    let names = as_text(s[end + 1..last.to]).split(".")
+                    // The point before a bracket ends the piece.
+                    let count = if has_brackets(s, all, i) { names.len() - 1 } else { names.len() }
+                    for k in 0..count {
+                        if names[k].len() == 0 { c.wrong = "a point in ${quoted_piece(s, last)} has no name of a field behind it"; return }
+                        push_field_name(mut c, names[k], "")
+                    }
+                    if has_brackets(s, all, i) { i += 1; push_field_name(mut c, without_escapes(s[all[i].from + 1..all[i].to - 1]), ",TRUE") }
+                }
+            },
+            .Brackets => {
+                let has_sheet = i + 1 < all.len() && all[i + 1].part == .Word && is_sign(s, all, i + 2, '!')
+                if has_sheet || is_sign(s, all, i + 1, '!') {
+                    push_sheet(mut c, as_text(text[1..text.len - 1]), if has_sheet { as_text(s[all[i + 1].from..all[i + 1].to]) } else { "" }, b, words)
+                    if has_sheet { i += 1 }
+                }
+                else if w.is == .Variable { c.out.push_str("_xlop."); c.out.push_bytes(trim(text[1..text.len - 1])) }
+                else { push_table(mut c, b"", text, w, b, words, read.from) }
+            },
+            .Quoted => {
+                let name = unquoted(text)
+                let (from, to) = (name.find("[") ?? name.len(), name.find("]") ?? 0)
+                if from < to { push_sheet(mut c, name[from + 1..to].clone(), name[to + 1..name.len()].clone(), b, words) } else { push_sheet(mut c, "", name, b, words) }
+            },
+            .Space => if !is_field(s, all, i + 1) { c.out.push_bytes(text) },
+            .Text | .Error => c.out.push_bytes(text),
+            .Sign => match text[0] {
+                '(' => {
+                    if w.is != .CallAgain { note_value(mut c, s, all, read, i) }
+                    open.push((c.begin, c.whole))
+                    c.out.push_byte('(')
+                },
+                ')' => { c.out.push_byte(')'); let from = open.pop() ?? (0, 0); c.begin = from.0; c.whole = from.1; c.is_area = false },
+                '#' => wrap(mut c, c.begin, "_xlfn.ANCHORARRAY(", ")"),
+                '@' => { note_value(mut c, s, all, read, i); single.push((open.len(), c.begin, c.whole)); c.out.push_str("_xlfn.SINGLE(") },
+                '{' => { note_value(mut c, s, all, read, i); c.out.push_bytes(s[p.from..all[partners[i]].to]); i = partners[i] },
+                '!' => { c.out.push_byte('!'); after_sheet = true },
+                _ => c.out.push_bytes(text),
+            },
+        }
+        i += 1
+        // An `@` takes the whole reference behind it with all that it calls, as in `@LAMBDA(x,x)(2)`, but not a field of that.
+        let next = after_space(all, i)
+        let goes_on = is_sign(s, all, next, ':') || is_sign(s, all, next, '#') || is_sign(s, all, i, '!') || is_joined(s, all, i) || (i < all.len() && read.words[i].is == .CallAgain)
+        let is_whole = p.part != .Space && (p.part != .Sign || text[0] == ')' || text[0] == '#' || text[0] == '{')
+        if is_whole && !goes_on { close_single(mut c, mut single, open.len()) }
+    }
+}
+
+/// Closes each `@` that is open in this many brackets, behind the value that it takes.
+priv fn close_single(mut c: Converted, mut single: Vec<(u64, u64, u64)>, depth: u64) {
+    while single.len() > 0 && single[single.len() - 1].0 == depth {
+        let from = single.pop() ?? return
+        c.out.push_byte(')')
+        c.begin = from.1
+        c.whole = from.2
+    }
+}
+
+/// The name of a field or a column without the apostrophes that stand before `[`, `]` and the like.
+priv fn without_escapes(written: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(written.len)
+    let i: u64 = 0
+    while i < written.len { if written[i] == '\'' && i + 1 < written.len { i += 1 }; out.push_byte(written[i]); i += 1 }
+    out.into_str_lossy()
+}
+
+priv fn is_cell(text: [u8]) -> bool { let n = named(text); n.column.is_some() && n.row.is_some() }
+
+/// Whether a text is a column or a row, such as `$A` and `1`.
+priv fn is_line(text: [u8]) -> bool { let n = named(text); n.column.is_some() != n.row.is_some() }
+
+priv fn is_column(text: [u8]) -> bool { let n = named(text); n.column.is_some() && n.row.is_none() }
+
+/// Whether two ends of an area leave out empty cells, as `B1:.B9` and `B.:.B` do.
+priv fn is_trimmed(a: [u8], b: [u8]) -> bool {
+    if a[a.len - 1] != '.' && b[0] != '.' { return false }
+    let x = named(if a[a.len - 1] == '.' { a[0..a.len - 1] } else { a })
+    let y = named(if b[0] == '.' { b[1..b.len] } else { b })
+    (x.column.is_some() || x.row.is_some()) && x.column.is_some() == y.column.is_some() && x.row.is_some() == y.row.is_some()
+}
+
+/// Whether the piece at `i` and the one behind the colon after it are two such ends.
+priv fn starts_trimmed(s: [u8], all: Vec<Piece>, i: u64) -> bool { is_sign(s, all, i + 1, ':') && i + 2 < all.len() && is_trimmed(s[all[i].from..all[i].to], s[all[i + 2].from..trimmed_to(s, all, i + 2)]) }
+
+/// Where the second of two such ends stops in the piece at `i`. The last cell can have a field, as in `A1:.B9.Price`.
+priv fn trimmed_to(s: [u8], all: Vec<Piece>, i: u64) -> u64 {
+    let (from, to) = (if s[all[i].from] == '.' { all[i].from + 1 } else { all[i].from }, all[i].to)
+    let dot = std.bytes.find_byte(s, from, to, '.')
+    if is_cell(s[from..dot]) && (dot + 1 < to || has_brackets(s, all, i)) { dot } else { to }
+}
+
+/// Writes an area without its empty cells, whose ends still have their points.
+priv fn push_trimmed(mut c: Converted, first: [u8], last: [u8]) {
+    let (before, after) = (first[first.len - 1] == '.', last[0] == '.')
+    c.out.push_bytes(if before { first[0..first.len - 1] } else { first })
+    c.out.push_byte(':')
+    c.out.push_bytes(if after { last[1..last.len] } else { last })
+    wrap(mut c, c.begin, if before && after { "_xlfn._TRO_ALL(" } else if before { "_xlfn._TRO_LEADING(" } else { "_xlfn._TRO_TRAILING(" }, ")")
+}
+
+/// Writes the name of a function, with the prefix that the file wants. Somebody may have written the prefix already.
+priv fn push_function(mut out: std.bytes.Bytes, written: [u8], w: Word) {
+    let name = plain_function(written)
+    if w.is != .Function { out.push_bytes(name); return }
+    if is_newer(name) { out.push_str(if is_of_sheets(name) { "_xlfn._xlws." } else { "_xlfn." }) }
+    out.push_str(std.text.ascii_upper_str(as_text(name)))
+}
+
+priv fn push_variable(mut out: std.bytes.Bytes, read: Reading, w: Word) { if w.which is .Some(at) { out.push_str("_xlpm."); out.push_str(read.variables[at.to_u64()].name) } }
+
+/// Turns the value in front into one of its fields. `after` says to Excel whether the name stood in brackets.
+priv fn push_field_name(mut c: Converted, field: [u8], after: str) {
+    let name = std.bytes.Bytes.new()
+    for i in 0..field.len { if field[i] == '"' { name.push_byte('"') }; name.push_byte(field[i]) }
+    wrap(mut c, c.whole, "_FV(", ",\"${name.into_str_lossy()}\"$after)")
+}
+
+/// What is wrong with a name of the file that Excel couldn't have written. A formula can reach it with a shorter one, because Excel sees no soft hyphens
+/// and the like when it looks for a name. `cut_name` has cut it, but it's still too long, so everything that puts a name of the file into a formula asks
+/// this first.
+priv fn bad_length(what: str, name: str, most: u64) -> Option<str> {
+    if is_short_enough(name, most) { return .None }
+    .Some("the $what \"${opc.short(name)}\" that it means has a longer name than Excel allows, which is $most characters")
+}
+
+/// Writes the name of a sheet without the sign after it, and with the number of its workbook when that is another one.
+/// `sheet` can be two with a colon between them, as in `Jan:Mar!A1`, which means all sheets from one to the other.
+priv fn push_sheet(mut c: Converted, book: str, sheet: str, b: Book, words: Vocabulary) {
+    if book.len() == 0 && sheet.len() == 0 { c.wrong = "it names a sheet without a name"; return }
+    // `Prices.xlsx!TaxRate` is a name in another workbook.
+    let is_name_there = book.len() == 0 && is_workbook(sheet, b, words)
+    let other = if is_name_there { sheet } else { book }
+    let link = find_name(words.links, other)
+    if link is .Some(TWICE) { c.wrong = "this workbook has links to two others that are called \"${opc.short(other)}\". Write the number of the link in its place, such as [1]"; return }
+    let number = if link is .Some(at) { "[${at + 1}]" } else if small(book) is .Some(n) && n.to_u64() <= b.links.len() { "[$n]" } else { "" }
+    if book.len() > 0 && number.len() == 0 { c.wrong = "it names the workbook \"${opc.short(book)}\", and this one has no link to it. Make the link in Excel first"; return }
+    if sheet.len() == 0 || is_name_there { c.out.push_str(number); return }
+    // Excel writes a row of sheets without quotes too. With them, it can't be taken for an area that starts at a name.
+    let (names, places): (Vec<str>, Vec<u64>) = ([one.clone() for one in sheet.split(":")], [])
+    if number.len() == 0 {
+        for one in names {
+            let at = find_name(b.sheet_names, one) ?? {
+                c.wrong = if is_file_name(one) { "it names the workbook \"${opc.short(one)}\", and this one has no link to it. Make the link in Excel first" } else { "it names the sheet \"${opc.short(one)}\", which this workbook doesn't have" }
+                return
+            }
+            if at == TWICE { c.wrong = "it names the sheet \"${opc.short(one)}\", and this workbook has two of that name"; return }
+            if bad_length("sheet", b.sheets[at.to_u64()].name, MAX_SHEET_NAME) is .Some(what) { c.wrong = what; return }
+            places.push(at.to_u64())
+        }
+        // Excel writes the first one of the workbook first, and one alone when both are the same.
+        if places.len() == 2 { places = if places[0] == places[1] { [places[0]] } else { [std.num.min(places[0], places[1]), std.num.max(places[0], places[1])] } }
+        names = [b.sheets[at].name.clone() for at in places]
+    }
+    if names.len() > 2 { c.wrong = "\"${opc.short(sheet)}\" has more than one colon. A row of sheets goes from one to another, such as Jan:Mar!A1"; return }
+    let has_quotes = names.len() > 1
+    for one in names { if quoted_sheet(one).len() != one.len() { has_quotes = true } }
+    let all_of_it = std.text.join(names, ":")
+    c.out.push_str(if has_quotes { "'$number${all_of_it.replace("'", "''")}'" } else { "$number$all_of_it" })
+}
+
+/// Whether a name before `!` is that of another workbook, as in `PERSONAL.XLSB!MyMacro(A1)`.
+priv fn is_file_name(name: str) -> bool {
+    for ending in [".xlsx", ".xlsm", ".xlsb", ".xls", ".xlam", ".xla"] { if std.text.ascii_lower_str(name).ends_with(ending) { return true } }
+    false
+}
+
+priv fn two_tables(name: str) -> str { "it names the table \"${opc.short(name)}\", and this workbook has two of that name" }
+
+/// Writes a reference to a table in full. Without a name, it is the one around the cell.
+priv fn push_table(mut c: Converted, name: [u8], brackets: [u8], w: Word, b: Book, words: Vocabulary, from: Origin) {
+    if w.which is .Some(TWICE) { c.wrong = two_tables(as_text(name)); return }
+    if is_elsewhere(w.behind) && (is_cell(name) || is_row_column(name) || is_truth(name)) { c.wrong = "it names the table \"${opc.short(as_text(name))}\", and no table can be called that"; return }
+    if w.which.is_none() && !is_elsewhere(w.behind) {
+        c.wrong = if name.len > 0 { "it names the table \"${opc.short(as_text(name))}\", which this workbook doesn't have" } else { "\"${opc.short(as_text(brackets))}\" doesn't name its table, and the cell stands in none" }
+        return
+    }
+    // Excel writes the table alone, because a workbook has it only once.
+    if w.behind == .Sheet { c.out.truncate(c.begin) }
+    if w.which is .Some(at) {
+        let found = b.tables.list[at.to_u64()].name
+        if bad_length("table", found, MAX_NAME) is .Some(what) { c.wrong = what; return }
+        c.out.push_str(found)
+    } else { c.out.push_bytes(name) }
+    match file_brackets(brackets[1..brackets.len - 1], w.which, b, words, from) { .Ok(text) => c.out.push_str(text), .Err(what) => c.wrong = what }
+}
+
+/// The parts of a table that stand in brackets in front of its columns, as Excel writes them and in its order.
+priv const ITEMS: [str; 5] = ["#All", "#Headers", "#Data", "#Totals", "#This Row"]
+
+/// The brackets of a reference to a table with what stands `inside` of them, such as `Qty`, `@Qty` or `[#Headers],[Qty]:[Price]`, in the form of a
+/// file. Its columns get the names that the table gives them, or it says what is wrong. Nobody knows the columns of a table in another workbook, which is no
+/// `table` here.
+priv fn file_brackets(inside: [u8], table: Option<u32>, b: Book, words: Vocabulary, from: Origin) -> Result<str, str> {
+    let rest = trim(inside)
+    if rest.len == 0 { return if from == .InFile && inside.len > 0 { .Err("a blank stands in its brackets where a file needs a column") } else { .Ok("[]") } }
+    let items: Vec<str> = []
+    let columns: Vec<str> = []
+    if rest[0] == '@' { items.push("#This Row"); rest = trim(rest[1..]) }
+    let bracketed = ""
+    if from == .Typed && rest.len > 0 && (rest[0] == '[' || table.is_none() || is_new_column(rest, table, words)) { bracketed = with_all_brackets(rest, items.len() > 0) }
+    let all_of_it: [u8] = bracketed
+    if all_of_it.len > 0 { rest = all_of_it }
+    if rest.len > 0 && rest[0] != '[' {
+        // One alone, which can start or end with a blank.
+        let whole = if items.len() > 0 { inside[std.bytes.find_byte(inside, 0, inside.len, '@') + 1..] } else { inside }
+        if from == .InFile && whole.len > rest.len && (rest[0] == '#' || is_new_column(whole, table, words)) { return .Err("a blank stands in its brackets where a file can't have one") }
+        match file_part(whole, table, b, words, from) { .Ok(part) => if is_item(part) { items.push(part) } else { columns.push(part) }, .Err(what) => { return .Err(what) } }
+        rest = b""
+    }
+    let wrong = "\"${opc.short(as_text(trim(inside)))}\" isn't how columns of a table are named"
+    // Whether a colon stands in front, so that this is the second of two columns.
+    let is_second = false
+    while rest.len > 0 {
+        let end = brackets_end(rest, 0)
+        let part = match file_part(rest[1..end - 1], table, b, words, from) { .Ok(part) => part, .Err(what) => { return .Err(what) } }
+        let is_column = !is_item(part)
+        if is_second && !is_column { return .Err(wrong) }
+        if is_column { columns.push(part) } else { items.push(part) }
+        let next = trim(rest[end..])
+        if next.len == 0 { break }
+        let is_colon = next[0] == ':'
+        let after = trim(next[1..])
+        // Excel's editor drops these blanks, and a file can't have them.
+        if from == .InFile && is_colon && (next.len < rest.len - end || after.len < next.len - 1) { return .Err("a blank stands beside the colon in its brackets") }
+        // A colon joins two columns, and a comma stands between all others. The columns can stand first.
+        if !(is_colon || next[0] == ',') || after.len == 0 || after[0] != '[' || (is_colon && (is_second || !is_column)) || (!is_colon && columns.len() > 0 && !starts_item(after)) { return .Err(wrong) }
+        is_second = is_colon
+        rest = after
+    }
+    // Excel leaves out what stands there again. Only the data goes together with its headers or its totals.
+    let given = items
+    items = []
+    for x in ITEMS { if given.contains(x) { items.push(x.clone()) } }
+    let is_pair = items.len() == 2 && items.contains("#Data") && (items.contains("#Headers") || items.contains("#Totals"))
+    if items.len() > 2 || (items.len() == 2 && !is_pair) { return .Err(wrong) }
+    if items.len() + columns.len() == 1 {
+        let one = if items.len() == 1 { items[0] } else { columns[0] }
+        if trim(one).len == one.len() { return .Ok("[$one]") }
+    }
+    let out = "["
+    for i in 0..items.len() { out.push("${if i > 0 { "," } else { "" }}[${items[i]}]") }
+    for i in 0..columns.len() { out.push("${if i > 0 { ":" } else if items.len() > 0 { "," } else { "" }}[${columns[i]}]") }
+    out.push("]")
+    .Ok(out)
+}
+
+/// The parts between the brackets of a table with brackets around each, or an empty text when none is missing. Somebody can leave them out around a
+/// column beside another part that has them, as in `Jan:[Dec]` and `[#Data],Jan`, and around both columns of the same row, as in `@Jan:Dec`.
+priv fn with_all_brackets(all: [u8], in_row: bool) -> str {
+    // Parts such as `[#Data]` in front of the columns have theirs.
+    let start: u64 = 0
+    while start < all.len && all[start] == '[' && starts_item(all[start..]) {
+        start = brackets_end(all, start)
+        while start < all.len && is_space(all[start]) { start += 1 }
+        if start == all.len || all[start] != ',' { return "" }
+        start += 1
+        while start < all.len && is_space(all[start]) { start += 1 }
+    }
+    let (items, rest) = (as_text(all[0..start]), all[start..])
+    let i: u64 = 0
+    while i < rest.len && rest[i] != ':' && rest[i] != ',' { i = if rest[i] == '\'' { i + 2 } else if rest[i] == '[' { brackets_end(rest, i) } else { i + 1 } }
+    if i >= rest.len { return if start == 0 || rest.len == 0 || rest[0] == '[' || rest[0] == '#' || rest[0] == '@' { "" } else { "$items[${as_text(rest)}]" } }
+    let (first, second) = (trim(rest[0..i]), trim(rest[i + 1..]))
+    if first.len == 0 || second.len == 0 || first[0] == '#' || second[0] == '#' { return "" }
+    let (has_first, has_second) = (first[0] == '[', second[0] == '[')
+    if has_first == has_second && (has_first || !in_row) { return "" }
+    "$items${if has_first { as_text(first) } else { "[${as_text(first)}]" }}${as_text(rest[i..i + 1])}${if has_second { as_text(second) } else { "[${as_text(second)}]" }}"
+}
+
+/// Whether a name has a `#` without an apostrophe before it.
+priv fn has_bare_sign(written: [u8]) -> bool {
+    let i: u64 = 0
+    while i < written.len { if written[i] == '#' { return true }; i += if written[i] == '\'' { 2 } else { 1 } }
+    false
+}
+
+priv fn is_item(part: str) -> bool { part.starts_with("#") }
+
+priv fn starts_item(brackets: [u8]) -> bool { let inside = trim(brackets[1..]); inside.len > 0 && inside[0] == '#' }
+
+/// Whether a table has a column only without the blanks around its name.
+priv fn is_new_column(written: [u8], table: Option<u32>, words: Vocabulary) -> bool { table is .Some(at) && find_column(words, at, without_escapes(written)).is_none() }
+
+/// One part without its brackets: `#Headers` and the like as Excel writes it, or the name of a column with an apostrophe before each sign that needs one.
+priv fn file_part(written: [u8], table: Option<u32>, b: Book, words: Vocabulary, from: Origin) -> Result<str, str> {
+    let bare = trim(written)
+    if bare.len > 0 && bare[0] == '#' { for x in ITEMS { if std.text.eq_ignore_ascii_case(x, as_text(bare)) { return .Ok(x.clone()) } } }
+    let name = without_escapes(written)
+    if table is .Some(at) {
+        let t = b.tables.list[at.to_u64()]
+        let place = find_column(words, at, name) ?? find_column(words, at, without_escapes(bare)) ?? return .Err("the table \"${opc.short(t.name)}\" has no column \"${opc.short(without_escapes(bare))}\"")
+        if place == TWICE { return .Err("it names the column \"${opc.short(without_escapes(bare))}\", and the table \"${opc.short(t.name)}\" has two of that name") }
+        if bad_length("column", t.columns[place.to_u64()], MAX_NAME) is .Some(what) { return .Err(what) }
+        name = t.columns[place.to_u64()].clone()
+    }
+    if name.len() == 0 { return .Err("it names a column without a name") }
+    let part = in_brackets(name)
+    // In a file, Excel can't read a `#` without its apostrophe.
+    if from == .InFile && has_bare_sign(written) { return .Err("the column \"${opc.short(name)}\" lacks an apostrophe before its #") }
+    .Ok(part)
+}

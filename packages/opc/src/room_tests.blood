@@ -1,0 +1,474 @@
+/// Every limit that `Package.open` or reading a list enforces is checked when a change is made, so `Change.finish` always gives a file that
+/// opens again with the same limits.
+namespace opc.tests
+
+/// Opens `file` and reads every list of relations in it under `limits`, failing if any reader limit refuses it.
+fn reopen_all(move file: Vec<u8>, limits: opc.Limits) fails { opc.Refused } {
+    let p = opc.Package.open(move file, limits)?
+    let _ = p.relations(opc.PartName.root())?
+    for part in p.parts() { let _ = p.relations(part)? }
+}
+
+/// A small stored package with one main XML part (`xl/workbook.xml`) and one data part (`xl/data.bin`).
+fn stored_book(main_xml: str, rels_body: str, data: str) -> Vec<u8> {
+    let items: Vec<Item> = [
+        stored(LIST_NAME, TYPES),
+        stored("_rels/.rels", relations(relation("rId1", "officeDocument", "xl/workbook.xml"))),
+        stored("xl/workbook.xml", main_xml),
+        stored("xl/_rels/workbook.xml.rels", relations(rels_body)),
+        stored("xl/data.bin", data),
+    ]
+    archive_with(items, false, "")
+}
+
+test "copied relation lists are refused when they would take the file past relation_bytes" {
+    let none = std.BTreeMap.new<opc.PartName, opc.PartName>()
+    let rels = ""
+    for i in 0..8 { rels.push(relation("rId${i + 1}", "hyperlink", "https://example.com/path/${"a".repeat(60)}/$i")) }
+    let file = stored_book("<w/>", rels, "")
+    let p = open(file.clone())?
+    let base_rels = p.size(named("_rels/.rels"))? + p.size(named("xl/_rels/workbook.xml.rels"))?
+    // Find exact size of one copied relation list.
+    let probe = opc.Change.of(open(file.clone())?)
+    let copy1 = named("xl/copy1.xml")
+    probe.add(copy1, "a/b", b"", .Stored)?
+    probe.copy_relations(named("xl/workbook.xml"), copy1, none, [])?
+    let one_copy = open(probe.finish()?)?.size(named("xl/_rels/copy1.xml.rels"))?
+    // At exact limit for one copy: accepted, finishes, and reopens with the same limits.
+    let at_limit = opc.Limits { relation_bytes: base_rels + one_copy, ..opc.Limits {} }
+    let ok = opc.Change.of(opc.Package.open(file.clone(), at_limit)?)
+    ok.add(copy1, "a/b", b"", .Stored)?
+    ok.copy_relations(named("xl/workbook.xml"), copy1, none, [])?
+    let copy2 = named("xl/copy2.xml")
+    ok.add(copy2, "a/b", b"", .Stored)?
+    // Second copy pushes past relation_bytes and is refused immediately, leaving the change valid.
+    assert refusal_of(try ok.copy_relations(named("xl/workbook.xml"), copy2, none, [])).contains("The lists of relations in this file unpack to more than")
+    let out = ok.finish()?
+    reopen_all(move out, at_limit)?
+    // One byte below the limit for one copy: first copy is refused immediately.
+    let under = opc.Limits { relation_bytes: base_rels + one_copy - 1, ..opc.Limits {} }
+    let bad = opc.Change.of(opc.Package.open(file, under)?)
+    bad.add(copy1, "a/b", b"", .Stored)?
+    assert refusal_of(try bad.copy_relations(named("xl/workbook.xml"), copy1, none, [])).contains("The lists of relations in this file unpack to more than")
+    reopen_all(bad.finish()?, under)?
+}
+
+test "long folder names in copied or new relation lists count against 4 times relation_bytes" {
+    let none = std.BTreeMap.new<opc.PartName, opc.PartName>()
+    let file = stored_book("<w/>", relation("rId1", "hyperlink", "https://example.com/a"), "")
+    let folder = "f".repeat(500)
+    let deep = named("xl/$folder/copy.xml")
+    let probe = opc.Change.of(open(file.clone())?)
+    probe.add(deep, "a/b", b"", .Stored)?
+    probe.copy_relations(named("xl/workbook.xml"), deep, none, [])?
+    let after = open(probe.finish()?)?
+    let names: u64 = 0
+    for part in after.parts() { if part.extension() == "rels" { names += after.size(part)? / 26 * part.text().len() } }
+    let at = opc.Limits { relation_bytes: names / 4, ..opc.Limits {} }
+    let ok = opc.Change.of(opc.Package.open(file.clone(), at)?)
+    ok.add(deep, "a/b", b"", .Stored)?
+    ok.copy_relations(named("xl/workbook.xml"), deep, none, [])?
+    reopen_all(ok.finish()?, at)?
+    let under = opc.Limits { relation_bytes: names / 4 - 1, ..opc.Limits {} }
+    let bad = opc.Change.of(opc.Package.open(file, under)?)
+    bad.add(deep, "a/b", b"", .Stored)?
+    assert refusal_of(try bad.copy_relations(named("xl/workbook.xml"), deep, none, [])).contains("The folders in this file have such long names")
+    reopen_all(bad.finish()?, under)?
+}
+
+test "a relation list that grows past list_bytes, relations or token_bytes is refused when made" {
+    let file = stored_book("<w/>", relation("rId1", "image", "data.bin"), "")
+    let main = named("xl/workbook.xml")
+    let target = "https://example.com/${"x".repeat(400)}"
+    let probe = opc.Change.of(open(file.clone())?)
+    let _ = probe.relate_outside(main, "hyperlink", target)?
+    let list_size = open(probe.finish()?)?.size(named("xl/_rels/workbook.xml.rels"))?
+    // list_bytes: exact passes and reopens; one below refuses immediately and still reopens.
+    let at_list = opc.Limits { list_bytes: list_size, ..opc.Limits {} }
+    let ok = opc.Change.of(opc.Package.open(file.clone(), at_list)?)
+    let _ = ok.relate_outside(main, "hyperlink", target)?
+    reopen_all(ok.finish()?, at_list)?
+    let under_list = opc.Limits { list_bytes: list_size - 1, ..opc.Limits {} }
+    let bad = opc.Change.of(opc.Package.open(file.clone(), under_list)?)
+    assert refusal_of(try bad.relate_outside(main, "hyperlink", target)).contains("can have more than ${opc.grouped(list_size - 1)} bytes then, the limit for one list.")
+    reopen_all(bad.finish()?, under_list)?
+
+    // relations count: exact 2 passes; 3rd refuses immediately.
+    let two_rels = opc.Limits { relations: 2, ..opc.Limits {} }
+    let c = opc.Change.of(opc.Package.open(file.clone(), two_rels)?)
+    let id = c.relate_outside(main, "hyperlink", "https://example.com/1")?
+    assert refusal_of(try c.relate_outside(main, "hyperlink", "https://example.com/2")).contains("has more than 2 relations then, the limit for one part.")
+    // Unrelating reclaims room.
+    c.unrelate(main, id)?
+    let _ = c.relate_outside(main, "hyperlink", "https://example.com/2")?
+    reopen_all(c.finish()?, two_rels)?
+
+    // token_bytes: exact length of new <Relationship .../> tag passes; one below refuses immediately.
+    let tag_len = "<Relationship Id=\"rId2\" Type=\"$OFFICE/hyperlink\" Target=\"$target\" TargetMode=\"External\"/>".len()
+    let at_tok = opc.Limits { token_bytes: tag_len, ..opc.Limits {} }
+    let tok_ok = opc.Change.of(opc.Package.open(file.clone(), at_tok)?)
+    let _ = tok_ok.relate_outside(main, "hyperlink", target)?
+    reopen_all(tok_ok.finish()?, at_tok)?
+    let under_tok = opc.Limits { token_bytes: tag_len - 1, ..opc.Limits {} }
+    let tok_bad = opc.Change.of(opc.Package.open(file.clone(), under_tok)?)
+    assert refusal_of(try tok_bad.relate_outside(main, "hyperlink", target)).contains("has a tag of more than ${opc.grouped(tag_len - 1)} bytes then, the limit for one.")
+    reopen_all(tok_bad.finish()?, under_tok)?
+
+    // Target name_bytes in one list: many relations to a long-named part exceed list_bytes even when relative targets are short.
+    let long_folder = "d".repeat(200)
+    let p1 = named("xl/$long_folder/a.xml")
+    let p2 = named("xl/$long_folder/b.xml")
+    let fresh_lim = opc.Limits { list_bytes: 900, ..opc.Limits {} }
+    let fresh = opc.Change.fresh_within(fresh_lim)
+    fresh.add(p1, "a/b", b"", .Stored)?
+    fresh.add(p2, "a/b", b"", .Stored)?
+    for k in 0..4 { let _ = fresh.relate(p1, "k$k", p2)? }
+    assert refusal_of(try fresh.relate(p1, "k4", p2)).contains("have names of more than 900 bytes together, the limit for one list.")
+    reopen_all(fresh.finish()?, fresh_lim)?
+}
+
+test "removing an entry between long whitespace runs keeps the list readable under token_bytes" {
+    let pad = " ".repeat(120)
+    let file = stored_book("<w/>", "$pad${relation("rId1", "image", "data.bin")}$pad${relation("rId2", "image", "data.bin")}", "")
+    let lim = opc.Limits { token_bytes: 200, ..opc.Limits {} }
+    let c = opc.Change.of(opc.Package.open(file, lim)?)
+    c.unrelate(named("xl/workbook.xml"), "rId1")?
+    reopen_all(c.finish()?, lim)?
+}
+
+test "the list of types refuses additions and retypes past list_bytes and token_bytes" {
+    let file = stored_book("<w/>", "", "")
+    let p_new = named("xl/extra.bin")
+    let probe = opc.Change.of(open(file.clone())?)
+    probe.add(p_new, "application/octet-stream", b"x", .Stored)?
+    let types_after = open(probe.finish()?)?.size(named(LIST_NAME))?
+    let at = opc.Limits { list_bytes: types_after, ..opc.Limits {} }
+    let ok = opc.Change.of(opc.Package.open(file.clone(), at)?)
+    ok.add(p_new, "application/octet-stream", b"x", .Stored)?
+    reopen_all(ok.finish()?, at)?
+    let under = opc.Limits { list_bytes: types_after - 1, ..opc.Limits {} }
+    let bad = opc.Change.of(opc.Package.open(file.clone(), under)?)
+    assert refusal_of(try bad.add(p_new, "application/octet-stream", b"x", .Stored)).contains("[Content_Types].xml can have more than ${opc.grouped(types_after - 1)} bytes then, the limit for one list.")
+    reopen_all(bad.finish()?, under)?
+
+    // Retype past token_bytes.
+    let long_type = "application/${"t".repeat(150)}"
+    let ov_len = "<Override PartName=\"/xl/workbook.xml\" ContentType=\"$long_type\"/>".len()
+    let at_tok = opc.Limits { token_bytes: ov_len, ..opc.Limits {} }
+    let ok_tok = opc.Change.of(opc.Package.open(file.clone(), at_tok)?)
+    ok_tok.retype(named("xl/workbook.xml"), long_type)?
+    reopen_all(ok_tok.finish()?, at_tok)?
+    let under_tok = opc.Limits { token_bytes: ov_len - 1, ..opc.Limits {} }
+    let bad_tok = opc.Change.of(opc.Package.open(file.clone(), under_tok)?)
+    assert refusal_of(try bad_tok.retype(named("xl/workbook.xml"), long_type)).contains("[Content_Types].xml has a tag of more than ${opc.grouped(ov_len - 1)} bytes then, the limit for one.")
+    reopen_all(bad_tok.finish()?, under_tok)?
+
+    // Adding the first relation list to a file without Default Extension="rels" accounts for the new Default entry.
+    let no_rels_types = "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">${" ".repeat(300)}<Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>"
+    let bare = archive_with([stored(LIST_NAME, no_rels_types), stored("a.xml", "<a/>")], false, "")
+    let p_bare = opc.Change.of(open(bare.clone())?)
+    let _ = p_bare.relate_outside(named("a.xml"), "hyperlink", "https://example.com")?
+    let needed = open(p_bare.finish()?)?.size(named(LIST_NAME))?
+    let ok_def = opc.Change.of(opc.Package.open(bare.clone(), opc.Limits { list_bytes: needed, ..opc.Limits {} })?)
+    let _ = ok_def.relate_outside(named("a.xml"), "hyperlink", "https://example.com")?
+    reopen_all(ok_def.finish()?, opc.Limits { list_bytes: needed, ..opc.Limits {} })?
+    let bad_def = opc.Change.of(opc.Package.open(bare, opc.Limits { list_bytes: needed - 1, ..opc.Limits {} })?)
+    assert refusal_of(try bad_def.relate_outside(named("a.xml"), "hyperlink", "https://example.com")).contains("[Content_Types].xml can have more than")
+    reopen_all(bad_def.finish()?, opc.Limits { list_bytes: needed - 1, ..opc.Limits {} })?
+}
+
+test "part_bytes, all_bytes, xml_bytes, file_bytes and parts are enforced on every change" {
+    let file = stored_book("<w/>", "", "0123456789")
+    let main = named("xl/workbook.xml")
+    let data = named("xl/data.bin")
+
+    // part_bytes: exact passes, one above refuses.
+    let lim_part = opc.Limits { part_bytes: 500, ..opc.Limits {} }
+    let cp = opc.Change.of(opc.Package.open(file.clone(), lim_part)?)
+    cp.replace(data, std.bytes.of_str("a".repeat(500)))?
+    assert refusal_of(try cp.replace(data, std.bytes.of_str("a".repeat(501)))).contains("The limit for one part is 500.")
+    assert refusal_of(try cp.add(named("xl/big.bin"), "application/octet-stream", std.bytes.of_str("a".repeat(501)), .Stored)).contains("The limit for one part is 500.")
+    reopen_all(cp.finish()?, lim_part)?
+
+    // all_bytes: exact passes, one below refuses.
+    let probe_all = opc.Change.of(open(file.clone())?)
+    probe_all.replace(data, std.bytes.of_str("b".repeat(100)))?
+    let all_after: u64 = 0
+    let pa = open(probe_all.finish()?)?
+    for part in pa.parts() { all_after += pa.size(part)? }
+    all_after += pa.size(named(LIST_NAME))?
+    let ok_all = opc.Change.of(opc.Package.open(file.clone(), opc.Limits { all_bytes: all_after, ..opc.Limits {} })?)
+    ok_all.replace(data, std.bytes.of_str("b".repeat(100)))?
+    reopen_all(ok_all.finish()?, opc.Limits { all_bytes: all_after, ..opc.Limits {} })?
+    let bad_all = opc.Change.of(opc.Package.open(file.clone(), opc.Limits { all_bytes: all_after - 1, ..opc.Limits {} })?)
+    assert refusal_of(try bad_all.replace(data, std.bytes.of_str("b".repeat(100)))).contains("The parts of this file unpack to more than")
+    reopen_all(bad_all.finish()?, opc.Limits { all_bytes: all_after - 1, ..opc.Limits {} })?
+
+    // xml_bytes: SVG does not count, XML does, and retyping binary to XML counts.
+    let base_xml: u64 = 0
+    let p0 = open(file.clone())?
+    for part in p0.parts() { if part.extension() == "xml" || part.extension() == "rels" { base_xml += p0.size(part)? } }
+    let lim_xml = opc.Limits { xml_bytes: base_xml + 20, ..opc.Limits {} }
+    let cx = opc.Change.of(opc.Package.open(file.clone(), lim_xml)?)
+    cx.add(named("xl/pic.svg"), "image/svg+xml", std.bytes.of_str("<svg>${"x".repeat(500)}</svg>"), .Stored)?
+    cx.add(named("xl/small.xml"), "application/xml", std.bytes.of_str("<x>${"a".repeat(13)}</x>"), .Stored)?
+    assert refusal_of(try cx.add(named("xl/one_more.xml"), "application/xml", b"a", .Stored)).contains("The XML in this file unpacks to more than")
+    assert refusal_of(try cx.retype(data, "application/xml")).contains("The XML in this file unpacks to more than")
+    reopen_all(cx.finish()?, lim_xml)?
+
+    // file_bytes: exact on stored replace passes, one below refuses.
+    let probe_f = opc.Change.of(open(file.clone())?)
+    probe_f.replace(data, std.bytes.of_str("z".repeat(200)))?
+    let f_after = probe_f.finish()?.len()
+    let ok_f = opc.Change.of(opc.Package.open(file.clone(), opc.Limits { file_bytes: f_after, ..opc.Limits {} })?)
+    ok_f.replace(data, std.bytes.of_str("z".repeat(200)))?
+    reopen_all(ok_f.finish()?, opc.Limits { file_bytes: f_after, ..opc.Limits {} })?
+    let bad_f = opc.Change.of(opc.Package.open(file.clone(), opc.Limits { file_bytes: f_after - 1, ..opc.Limits {} })?)
+    assert refusal_of(try bad_f.replace(data, std.bytes.of_str("z".repeat(200)))).contains("The file can have more than")
+    reopen_all(bad_f.finish()?, opc.Limits { file_bytes: f_after - 1, ..opc.Limits {} })?
+
+    // parts limit: exact passes, one above refuses for add and for new .rels, remove reclaims.
+    let lim_parts = opc.Limits { parts: 6, ..opc.Limits {} }
+    let cp2 = opc.Change.of(opc.Package.open(file, lim_parts)?)
+    let p6 = named("xl/p6.bin")
+    cp2.add(p6, "application/octet-stream", b"x", .Stored)?
+    assert refusal_of(try cp2.add(named("xl/p7.bin"), "application/octet-stream", b"x", .Stored)).contains("has more than 6 parts then")
+    assert refusal_of(try cp2.relate(p6, "a", main)).contains("has more than 6 parts then")
+    cp2.remove(data)?
+    let _ = cp2.relate(p6, "a", main)?
+    reopen_all(cp2.finish()?, lim_parts)?
+}
+
+test "reserve rolls back on refusal and keeps room for replace" {
+    let file = stored_book("<w/>", "", "0123456789")
+    let (main, data) = (named("xl/workbook.xml"), named("xl/data.bin"))
+    let p0 = open(file.clone())?
+    let base_all: u64 = p0.size(named(LIST_NAME))?
+    for part in p0.parts() { base_all += p0.size(part)? }
+    let lim = opc.Limits { all_bytes: base_all + 50, ..opc.Limits {} }
+    let c = opc.Change.of(opc.Package.open(file, lim)?)
+    // Second item pushes past all_bytes: neither reservation sticks.
+    assert refusal_of(try c.reserve([(data.clone(), 40, 40), (main.clone(), 40, 40)])).contains("The parts of this file unpack to more than")
+    // Now reserving 60 for data (delta +50) succeeds, and replacing consumes it.
+    c.reserve([(data.clone(), 60, 60)])?
+    assert refusal_of(try c.replace(main, std.bytes.of_str("x".repeat(5)))).contains("The parts of this file unpack to more than")
+    c.replace(data, std.bytes.of_str("a".repeat(60)))?
+    reopen_all(c.finish()?, lim)?
+}
+
+test "long names that cannot have a relation list or type entry are refused" {
+    let c = opc.Change.fresh()
+    let max_name = named("a/${"b".repeat(65533)}")
+    c.add(max_name, "a/b", b"", .Stored)?
+    assert refusal_of(try c.relate_outside(max_name, "hyperlink", "https://example.com")).contains("too long for a list of its relations")
+    let spaced = named("a/${" ".repeat(22000)}")
+    assert refusal_of(try c.add(spaced, "a/b", b"", .Stored)).contains("too long for the list of types")
+}
+
+test "removing an old part checks untouched UTF-16 relation lists when near a limit" {
+    // UTF-16LE relation list with CJK characters expands in UTF-8 (2 bytes -> 3 bytes per char).
+    let wide = "\u{4e2d}".repeat(600)
+    let rels_text = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><Relationships xmlns=\"$RELATIONS\">${relation("rId1", "image", "data.bin")}<Relationship Id=\"rId2\" Type=\"$OFFICE/hyperlink\" Target=\"https://example.com/$wide\" TargetMode=\"External\"/></Relationships>"
+    let utf16: Vec<u8> = [0xff, 0xfe]
+    for ch in rels_text.chars() { utf16.push((ch & 255).to_u8()); utf16.push(((ch >> 8) & 255).to_u8()) }
+    let items: Vec<Item> = [
+        stored(LIST_NAME, TYPES),
+        stored("_rels/.rels", relations(relation("rId1", "officeDocument", "xl/workbook.xml"))),
+        stored("xl/workbook.xml", "<w/>"),
+        Item { name: std.bytes.of_str("xl/_rels/workbook.xml.rels"), data: utf16, stored: true },
+        stored("xl/data.bin", "x"),
+    ]
+    let file = archive_with(items, false, "")
+    let orig_rels = open(file.clone())?.size(named("xl/_rels/workbook.xml.rels"))?
+    // Set list_bytes right at the original UTF-16 size, below its UTF-8 expansion.
+    let lim = opc.Limits { list_bytes: orig_rels, ..opc.Limits {} }
+    let c = opc.Change.of(opc.Package.open(file.clone(), lim)?)
+    assert refusal_of(try c.remove(named("xl/data.bin"))).contains("xl/_rels/workbook.xml.rels can have more than")
+    reopen_all(c.finish()?, lim)?
+    // With enough room for UTF-8, removing succeeds and reopens.
+    let room = opc.Limits { list_bytes: orig_rels * 2, ..opc.Limits {} }
+    let ok = opc.Change.of(opc.Package.open(file, room)?)
+    ok.remove(named("xl/data.bin"))?
+    reopen_all(ok.finish()?, room)?
+}
+
+// ---- Every limit, with changes that nobody chose
+
+/// The usual limits with `n` in place of one of them.
+fn one_limit(i: u64, n: u64) -> opc.Limits {
+    let l = opc.Limits {}
+    match i {
+        0 => l.file_bytes = n, 1 => l.part_bytes = n, 2 => l.all_bytes = n, 3 => l.xml_bytes = n, 4 => l.relation_bytes = n,
+        5 => l.list_bytes = n, 6 => l.relations = n, 7 => l.token_bytes = n, _ => l.parts = n,
+    }
+    l
+}
+
+priv const LIMITS: u64 = 9
+
+fn is_readable(file: Vec<u8>, limits: opc.Limits) -> bool { (try reopen_all(file.clone(), limits)).is_ok() }
+
+/// The smallest value of a limit within which the file is read.
+fn least_for(file: Vec<u8>, i: u64) -> u64 {
+    let (from, to): (u64, u64) = (0, 1048576)
+    while from < to { let middle = (from + to) / 2; if is_readable(file, one_limit(i, middle)) { to = middle } else { from = middle + 1 } }
+    from
+}
+
+fn in_utf16(text: str) -> Vec<u8> {
+    let out: Vec<u8> = [0xff, 0xfe]
+    for ch in text.chars() { out.push((ch & 255).to_u8()); out.push(((ch >> 8) & 255).to_u8()) }
+    out
+}
+
+const POOL: [str; 7] = ["xl/workbook.xml", "xl/data.bin", "xl/a.xml", "xl/b.bin", "xl/deep/folder/with/a/long/name/c.xml", "xl/d.xml", "xl/e.svg"]
+
+/// A file whose lists come in the forms that other programs write: packed or stored, with a prefix, in UTF-16, and one with nothing in it.
+fn odd_book(form: u64) -> Vec<u8> { book_with_letters(form, if form % 4 == 2 { 900 } else { 40 }) }
+
+/// In UTF-16 one of these letters takes two bytes, and in UTF-8, where the list goes when it changes, three.
+fn book_with_letters(form: u64, letters: u64) -> Vec<u8> {
+    let wide = "\u{4e2d}".repeat(letters)
+    let inner = "${relation("rId1", "image", "data.bin")}  ${relation("rId2", "a", "a.xml")}<Relationship Id=\"rId3\" Type=\"$OFFICE/hyperlink\" Target=\"https://example.com/$wide\" TargetMode=\"External\"/>"
+    let list = match form % 4 {
+        0 => std.bytes.of_str(relations(inner)),
+        1 => std.bytes.of_str("<p:Relationships xmlns:p=\"$RELATIONS\">${inner.replace("<Relationship", "<p:Relationship")}</p:Relationships>"),
+        2 => in_utf16("<?xml version=\"1.0\" encoding=\"UTF-16\"?>${relations(inner)}"),
+        _ => std.bytes.of_str("<Relationships xmlns=\"$RELATIONS\"/>"),
+    }
+    let types = TYPES.replace("</Types>", "<Override PartName=\"/xl/data.bin\" ContentType=\"a/b\"/></Types>")
+    let is_stored = form / 4 % 2 == 0
+    archive_with([
+        Item { stored: is_stored, ..item(LIST_NAME, types) }, item("_rels/.rels", relations(relation("rId1", "officeDocument", "xl/workbook.xml"))),
+        item("xl/workbook.xml", "<w/>"), Item { name: std.bytes.of_str("xl/_rels/workbook.xml.rels"), data: list, stored: is_stored }, stored("xl/data.bin", "x"), item("xl/a.xml", "<a/>"),
+        Item { stored: is_stored, ..item("xl/_rels/a.xml.rels", relations(relation("rId1", "image", "data.bin"))) },
+    ], false, "")
+}
+
+/// Makes the changes that the dice say, and notes which ones were refused. With `takes`, it makes only the changes that it names.
+fn change_by_dice(file: Vec<u8>, limits: opc.Limits, seed: u64, takes: Vec<bool>, mut taken: Vec<bool>) -> Vec<u8> fails { opc.Refused } {
+    let none = std.BTreeMap.new<opc.PartName, opc.PartName>()
+    let c = opc.Change.of(opc.Package.open(file.clone(), limits)?)
+    let dice = Dice { state: seed }
+    for k in 0..12 {
+        let (what, a, b, n) = (dice.roll(10), named(POOL[dice.roll(POOL.len)]), named(POOL[dice.roll(POOL.len)]), dice.roll(400))
+        let text = "z".repeat(n)
+        if takes.len() > 0 && !takes[k] { continue }
+        // A relation to nothing would be refused at the end, and not for a limit.
+        if (what == 3 || what == 9) && !c.contains(b) { taken.push(false); continue }
+        let done: Result<(), opc.Refused> = match what {
+            0 | 1 => try c.add(a, if n % 3 == 0 { "application/$text+xml" } else { "a/b" }, std.bytes.of_str(text), if n % 2 == 0 { .Stored } else { .Deflated }),
+            2 => try c.replace(a, std.bytes.of_str(text)),
+            3 | 9 => try { let _ = c.relate(a, "image", b)? },
+            4 => try { let _ = c.relate_outside(a, "hyperlink", "https://example.com/$text")? },
+            5 => try c.copy_relations(a, b, none, []),
+            6 => try c.unrelate(a, "rId${n % 5 + 1}"),
+            7 => try c.retype(a, if n % 2 == 0 { "application/xml" } else { "a/$text" }),
+            _ => try c.remove(a),
+        }
+        taken.push(done.is_ok())
+    }
+    c.finish()?
+}
+
+test "whatever the changes are, the finished file opens with the limits of the first one, and a refused change leaves nothing behind" {
+    let (kept, refused): (Vec<u64>, Vec<u64>) = (Vec.filled<u64>(LIMITS, 0), Vec.filled<u64>(LIMITS, 0))
+    let failures: Vec<str> = []
+    for seed in 0..150 {
+        let file = odd_book(seed)
+        let all: Vec<bool> = []
+        let whole: Result<Vec<u8>, opc.Refused> = try change_by_dice(file, opc.Limits {}, seed, [], mut all)
+        let .Ok(after) = whole else { failures.push("$seed is refused without a limit: ${match whole { .Err(why) => why.message(), .Ok(_) => "" }}"); continue }
+        let i = seed / 8 % LIMITS
+        let least = least_for(after, i)
+        for below in [0u64, 1, 12] {
+            if least < below { continue }
+            let limits = one_limit(i, least - below)
+            if !is_readable(file, limits) { continue }
+            let taken: Vec<bool> = []
+            match try change_by_dice(file, limits, seed, [], mut taken) {
+                .Err(why) => failures.push("$seed, limit $i, $below below: finish says ${why.message()}"),
+                .Ok(out) => {
+                    if taken == all { kept[i] += 1 } else { refused[i] += 1 }
+                    if !is_readable(out, limits) { failures.push("$seed, limit $i, $below below: the file doesn't open again") }
+                    let same: Vec<bool> = []
+                    let again: Result<Vec<u8>, opc.Refused> = try change_by_dice(file, opc.Limits {}, seed, taken, mut same)
+                    if !(again is .Ok(other) && std.bytes.eq(other, out)) { failures.push("$seed, limit $i, $below below: a refused change left something behind") }
+                },
+            }
+        }
+    }
+    assert failures == []
+    // Each limit was reached, and a file that fits was made too.
+    for i in 0..LIMITS { assert refused[i] > 0 && (i, kept[i] > 0) == (i, true) }
+}
+
+const COPIES: [str; 4] = ["xl/y1.xml", "xl/y2.xml", "xl/y3.xml", "xl/y4.xml"]
+const WAYS: [str; 6] = ["a new part", "reserved room", "a replaced part", "a new type", "new relations", "copied relations"]
+
+/// Gives a part so many relations that they take about `length` bytes.
+fn relate_long(mut c: opc.Change, part: opc.PartName, length: u64) fails { opc.Refused } {
+    let left = length
+    while left > 0 { let n = std.num.min(left, 1000); left -= n; let _ = c.relate_outside(part, "hyperlink", "z".repeat(n))? }
+}
+
+/// Fills the file with `n` bytes in one of the `WAYS`. What it needs for that is there before the removal.
+fn fill(mut c: opc.Change, way: u64, n: u64) fails { opc.Refused } {
+    let z = named("xl/z.xml")
+    let text = std.bytes.of_str("z".repeat(n))
+    match way {
+        0 => c.add(z, "application/xml", text, .Stored)?,
+        1 => {
+            c.reserve([(z.clone(), n, n + 100)])?
+            // With room for it, the part has to be taken.
+            let taken: Result<(), opc.Refused> = try c.replace(z, text)
+            assert taken.is_ok()
+        },
+        2 => c.replace(z, text)?,
+        3 => c.retype(z, "application/xml")?,
+        4 => relate_long(mut c, z, n)?,
+        _ => for to in COPIES { c.copy_relations(z, named(to), std.BTreeMap.new<opc.PartName, opc.PartName>(), [])? },
+    }
+}
+
+/// Removes `xl/data.bin`, which a list in UTF-16 names, while the file is far from its limit, and then fills the file as far as the package
+/// allows. The list gets 6,000 bytes longer when it is written again, so there has to be room for that.
+fn fill_after_removal(i: u64, is_seen: bool, way: u64) -> str fails { opc.Refused } {
+    let file = book_with_letters(2, 7000)
+    let limits = one_limit(i, least_for(file, i) + 40000)
+    let what = "limit $i, ${WAYS[way]}, seen: $is_seen"
+    let (from, to): (u64, u64) = (0, 48000)
+    while from < to {
+        let middle = (from + to + 1) / 2
+        let c = opc.Change.of(opc.Package.open(file.clone(), limits)?)
+        // This reads the list and leaves it as it is.
+        if is_seen { let _ = c.relate_once(named("xl/workbook.xml"), "a", named("xl/a.xml"))? }
+        // A big part that isn't XML yet, or a fifth of what fits, which is copied four times then.
+        let big: Result<(), opc.Refused> = if way == 0 { .Ok(()) } else { try { c.add(named("xl/z.xml"), "a/b", std.bytes.of_str("z".repeat(if way == 3 { middle } else { 0 })), .Stored)?; if way == 5 { relate_long(mut c, named("xl/z.xml"), middle / 5)?; for to in COPIES { c.add(named(to), "a/b", b"", .Stored)? } } } }
+        if big.is_err() { to = middle - 1; continue }
+        // Close to the limit, the removal is what makes the list too long.
+        let removed: Result<(), opc.Refused> = try c.remove(named("xl/data.bin"))
+        if removed.is_err() { to = middle - 1; continue }
+        let done: Result<(), opc.Refused> = try fill(mut c, way, middle)
+        let again = c.clone()
+        let out: Result<Vec<u8>, opc.Refused> = try c.finish()
+        let .Ok(whole) = out else { return "$what, $middle bytes: finish refuses" }
+        if !is_readable(whole, limits) { return "$what, $middle bytes: the file doesn't open again" }
+        if done.is_ok() { from = middle } else { to = middle - 1 }
+        // Without the relations of the workbook, there is room for as much as its list took.
+        if way == 0 && !is_seen && to - from < 2 && done.is_ok() {
+            again.unrelate_all(named("xl/workbook.xml"), [r.id.clone() for r in again.relations(named("xl/workbook.xml"))?.all()])?
+            let more: Result<(), opc.Refused> = try again.add(named("xl/y.xml"), "application/xml", std.bytes.of_str("z".repeat(20000)), .Stored)
+            if more.is_err() { return "$what, $middle bytes: the list that went still counts" }
+        }
+    }
+    // It is no use to refuse everything: at most the packed list and its new length are counted too long.
+    if from < 25000 { "$what: only $from bytes fit" } else { "" }
+}
+
+test "a list that has to be written again after a removal keeps its room, however the file is filled up" {
+    let failures: Vec<str> = []
+    for way in 0..WAYS.len { for i in [0u64, 2, 3, 4] { for is_seen in [false, true] { let said = fill_after_removal(i, is_seen, way)?; if said.len() > 0 { failures.push(said) } } } }
+    if failures.len() > 0 { dbg(std.text.join(failures, "\n")) }
+    assert failures == []
+}

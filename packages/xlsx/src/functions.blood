@@ -1,0 +1,217 @@
+/// Excel's own functions. This is the one list that says whether a name is one, and Excel's editor was asked for each.
+namespace xlsx_blood
+
+/// In the order of their names: the fewest and the most arguments, how many come together, and whether Excel got the function after 2007.
+/// It writes those as `_xlfn.XLOOKUP`, and shows the prefix of any other name, because it doesn't know the function either.
+priv const FUNCTIONS: [(str, u8, u8, u8, bool); 531] = [
+    ("ABS", 1, 1, 1, false), ("ACCRINT", 6, 8, 1, false), ("ACCRINTM", 4, 5, 1, false), ("ACOS", 1, 1, 1, false),
+    ("ACOSH", 1, 1, 1, false), ("ACOT", 1, 1, 1, true), ("ACOTH", 1, 1, 1, true), ("ADDRESS", 2, 5, 1, false),
+    ("AGGREGATE", 3, 254, 1, true), ("AMORDEGRC", 6, 7, 1, false), ("AMORLINC", 6, 7, 1, false), ("AND", 1, 255, 1, false),
+    ("ARABIC", 1, 1, 1, true), ("AREAS", 1, 1, 1, false), ("ARRAYTOTEXT", 1, 2, 1, true), ("ASC", 1, 1, 1, false),
+    ("ASIN", 1, 1, 1, false), ("ASINH", 1, 1, 1, false), ("ATAN", 1, 1, 1, false), ("ATAN2", 2, 2, 1, false),
+    ("ATANH", 1, 1, 1, false), ("AVEDEV", 1, 255, 1, false), ("AVERAGE", 1, 255, 1, false), ("AVERAGEA", 1, 255, 1, false),
+    ("AVERAGEIF", 2, 3, 1, false), ("AVERAGEIFS", 3, 255, 2, false), ("BAHTTEXT", 1, 1, 1, false), ("BASE", 2, 3, 1, true),
+    ("BESSELI", 2, 2, 1, false), ("BESSELJ", 2, 2, 1, false), ("BESSELK", 2, 2, 1, false), ("BESSELY", 2, 2, 1, false),
+    ("BETA.DIST", 4, 6, 1, true), ("BETA.INV", 3, 5, 1, true), ("BETADIST", 3, 5, 1, false), ("BETAINV", 3, 5, 1, false),
+    ("BIN2DEC", 1, 1, 1, false), ("BIN2HEX", 1, 2, 1, false), ("BIN2OCT", 1, 2, 1, false), ("BINOM.DIST", 4, 4, 1, true),
+    ("BINOM.DIST.RANGE", 3, 4, 1, true), ("BINOM.INV", 3, 3, 1, true), ("BINOMDIST", 4, 4, 1, false), ("BITAND", 2, 2, 1, true),
+    ("BITLSHIFT", 2, 2, 1, true), ("BITOR", 2, 2, 1, true), ("BITRSHIFT", 2, 2, 1, true), ("BITXOR", 2, 2, 1, true),
+    ("BYCOL", 1, 2, 1, true), ("BYROW", 1, 2, 1, true), ("CEILING", 2, 2, 1, false), ("CEILING.MATH", 1, 3, 1, true),
+    ("CEILING.PRECISE", 1, 2, 1, true), ("CELL", 1, 2, 1, false), ("CHAR", 1, 1, 1, false), ("CHIDIST", 2, 2, 1, false),
+    ("CHIINV", 2, 2, 1, false), ("CHISQ.DIST", 3, 3, 1, true), ("CHISQ.DIST.RT", 2, 2, 1, true), ("CHISQ.INV", 2, 2, 1, true),
+    ("CHISQ.INV.RT", 2, 2, 1, true), ("CHISQ.TEST", 2, 2, 1, true), ("CHITEST", 2, 2, 1, false), ("CHOOSE", 2, 255, 1, false),
+    ("CHOOSECOLS", 2, 254, 1, true), ("CHOOSEROWS", 2, 254, 1, true), ("CLEAN", 1, 1, 1, false), ("CODE", 1, 1, 1, false),
+    ("COLUMN", 0, 1, 1, false), ("COLUMNS", 1, 1, 1, false), ("COMBIN", 2, 2, 1, false), ("COMBINA", 2, 2, 1, true),
+    ("COMPLEX", 2, 3, 1, false), ("CONCAT", 1, 254, 1, true), ("CONCATENATE", 1, 255, 1, false), ("CONFIDENCE", 3, 3, 1, false),
+    ("CONFIDENCE.NORM", 3, 3, 1, true), ("CONFIDENCE.T", 3, 3, 1, true), ("CONVERT", 3, 3, 1, false), ("CORREL", 2, 2, 1, false),
+    ("COS", 1, 1, 1, false), ("COSH", 1, 1, 1, false), ("COT", 1, 1, 1, true), ("COTH", 1, 1, 1, true), ("COUNT", 1, 255, 1, false),
+    ("COUNTA", 1, 255, 1, false), ("COUNTBLANK", 1, 1, 1, false), ("COUNTIF", 2, 2, 1, false), ("COUNTIFS", 2, 254, 2, false),
+    ("COUPDAYBS", 3, 4, 1, false), ("COUPDAYS", 3, 4, 1, false), ("COUPDAYSNC", 3, 4, 1, false), ("COUPNCD", 3, 4, 1, false),
+    ("COUPNUM", 3, 4, 1, false), ("COUPPCD", 3, 4, 1, false), ("COVAR", 2, 2, 1, false), ("COVARIANCE.P", 2, 2, 1, true),
+    ("COVARIANCE.S", 2, 2, 1, true), ("CRITBINOM", 3, 3, 1, false), ("CSC", 1, 1, 1, true), ("CSCH", 1, 1, 1, true),
+    ("CUBEKPIMEMBER", 3, 4, 1, false), ("CUBEMEMBER", 2, 3, 1, false), ("CUBEMEMBERPROPERTY", 3, 3, 1, false),
+    ("CUBERANKEDMEMBER", 3, 4, 1, false), ("CUBESET", 2, 5, 1, false), ("CUBESETCOUNT", 1, 1, 1, false),
+    ("CUBEVALUE", 1, 255, 1, false), ("CUMIPMT", 6, 6, 1, false), ("CUMPRINC", 6, 6, 1, false), ("DATE", 3, 3, 1, false),
+    ("DATEDIF", 3, 3, 1, false), ("DATEVALUE", 1, 1, 1, false), ("DAVERAGE", 3, 3, 1, false), ("DAY", 1, 1, 1, false),
+    ("DAYS", 2, 2, 1, true), ("DAYS360", 2, 3, 1, false), ("DB", 4, 5, 1, false), ("DBCS", 1, 1, 1, false),
+    ("DCOUNT", 3, 3, 1, false), ("DCOUNTA", 3, 3, 1, false), ("DDB", 4, 5, 1, false), ("DEC2BIN", 1, 2, 1, false),
+    ("DEC2HEX", 1, 2, 1, false), ("DEC2OCT", 1, 2, 1, false), ("DECIMAL", 2, 2, 1, true), ("DEGREES", 1, 1, 1, false),
+    ("DELTA", 1, 2, 1, false), ("DETECTLANGUAGE", 1, 1, 1, true), ("DEVSQ", 1, 255, 1, false), ("DGET", 3, 3, 1, false),
+    ("DISC", 4, 5, 1, false), ("DMAX", 3, 3, 1, false), ("DMIN", 3, 3, 1, false), ("DOLLAR", 1, 2, 1, false),
+    ("DOLLARDE", 2, 2, 1, false), ("DOLLARFR", 2, 2, 1, false), ("DPRODUCT", 3, 3, 1, false), ("DROP", 2, 3, 1, true),
+    ("DSTDEV", 3, 3, 1, false), ("DSTDEVP", 3, 3, 1, false), ("DSUM", 3, 3, 1, false), ("DURATION", 5, 6, 1, false),
+    ("DVAR", 3, 3, 1, false), ("DVARP", 3, 3, 1, false), ("ECMA.CEILING", 2, 2, 1, false), ("EDATE", 2, 2, 1, false),
+    ("EFFECT", 2, 2, 1, false), ("ENCODEURL", 1, 1, 1, true), ("EOMONTH", 2, 2, 1, false), ("ERF", 1, 2, 1, false),
+    ("ERF.PRECISE", 1, 1, 1, true), ("ERFC", 1, 1, 1, false), ("ERFC.PRECISE", 1, 1, 1, true), ("ERROR.TYPE", 1, 1, 1, false),
+    ("EVEN", 1, 1, 1, false), ("EXACT", 2, 2, 1, false), ("EXP", 1, 1, 1, false), ("EXPAND", 2, 4, 1, true),
+    ("EXPON.DIST", 3, 3, 1, true), ("EXPONDIST", 3, 3, 1, false), ("F.DIST", 4, 4, 1, true), ("F.DIST.RT", 3, 3, 1, true),
+    ("F.INV", 3, 3, 1, true), ("F.INV.RT", 3, 3, 1, true), ("F.TEST", 2, 2, 1, true), ("FACT", 1, 1, 1, false),
+    ("FACTDOUBLE", 1, 1, 1, false), ("FALSE", 0, 0, 1, false), ("FDIST", 3, 3, 1, false), ("FIELDVALUE", 2, 2, 1, true),
+    ("FILTER", 2, 3, 1, true), ("FILTERXML", 2, 2, 1, true), ("FIND", 2, 3, 1, false), ("FINDB", 2, 3, 1, false),
+    ("FINV", 3, 3, 1, false), ("FISHER", 1, 1, 1, false), ("FISHERINV", 1, 1, 1, false), ("FIXED", 1, 3, 1, false),
+    ("FLOOR", 2, 2, 1, false), ("FLOOR.MATH", 1, 3, 1, true), ("FLOOR.PRECISE", 1, 2, 1, true), ("FORECAST", 3, 3, 1, false),
+    ("FORECAST.ETS", 3, 6, 1, true), ("FORECAST.ETS.CONFINT", 3, 7, 1, true), ("FORECAST.ETS.SEASONALITY", 2, 4, 1, true),
+    ("FORECAST.ETS.STAT", 3, 6, 1, true), ("FORECAST.LINEAR", 3, 3, 1, true), ("FORMULATEXT", 1, 1, 1, true),
+    ("FREQUENCY", 2, 2, 1, false), ("FTEST", 2, 2, 1, false), ("FV", 3, 5, 1, false), ("FVSCHEDULE", 2, 2, 1, false),
+    ("GAMMA", 1, 1, 1, true), ("GAMMA.DIST", 4, 4, 1, true), ("GAMMA.INV", 3, 3, 1, true), ("GAMMADIST", 4, 4, 1, false),
+    ("GAMMAINV", 3, 3, 1, false), ("GAMMALN", 1, 1, 1, false), ("GAMMALN.PRECISE", 1, 1, 1, true), ("GAUSS", 1, 1, 1, true),
+    ("GCD", 1, 255, 1, false), ("GEOMEAN", 1, 255, 1, false), ("GESTEP", 1, 2, 1, false), ("GETPIVOTDATA", 2, 254, 2, false),
+    ("GROUPBY", 3, 8, 1, true), ("GROWTH", 1, 4, 1, false), ("HARMEAN", 1, 255, 1, false), ("HEX2BIN", 1, 2, 1, false),
+    ("HEX2DEC", 1, 1, 1, false), ("HEX2OCT", 1, 2, 1, false), ("HLOOKUP", 3, 4, 1, false), ("HOUR", 1, 1, 1, false),
+    ("HSTACK", 1, 254, 1, true), ("HYPERLINK", 1, 2, 1, false), ("HYPGEOM.DIST", 5, 5, 1, true), ("HYPGEOMDIST", 4, 4, 1, false),
+    ("IF", 2, 3, 1, false), ("IFERROR", 2, 2, 1, false), ("IFNA", 2, 2, 1, true), ("IFS", 2, 254, 2, true), ("IMABS", 1, 1, 1, false),
+    ("IMAGE", 1, 5, 1, true), ("IMAGINARY", 1, 1, 1, false), ("IMARGUMENT", 1, 1, 1, false), ("IMCONJUGATE", 1, 1, 1, false),
+    ("IMCOS", 1, 1, 1, false), ("IMCOSH", 1, 1, 1, true), ("IMCOT", 1, 1, 1, true), ("IMCSC", 1, 1, 1, true),
+    ("IMCSCH", 1, 1, 1, true), ("IMDIV", 2, 2, 1, false), ("IMEXP", 1, 1, 1, false), ("IMLN", 1, 1, 1, false),
+    ("IMLOG10", 1, 1, 1, false), ("IMLOG2", 1, 1, 1, false), ("IMPORTCSV", 1, 5, 1, true), ("IMPORTTEXT", 1, 7, 1, true),
+    ("IMPOWER", 2, 2, 1, false), ("IMPRODUCT", 1, 255, 1, false), ("IMREAL", 1, 1, 1, false), ("IMSEC", 1, 1, 1, true),
+    ("IMSECH", 1, 1, 1, true), ("IMSIN", 1, 1, 1, false), ("IMSINH", 1, 1, 1, true), ("IMSQRT", 1, 1, 1, false),
+    ("IMSUB", 2, 2, 1, false), ("IMSUM", 1, 255, 1, false), ("IMTAN", 1, 1, 1, true), ("INDEX", 2, 4, 1, false),
+    ("INDIRECT", 1, 2, 1, false), ("INFO", 1, 1, 1, false), ("INT", 1, 1, 1, false), ("INTERCEPT", 2, 2, 1, false),
+    ("INTRATE", 4, 5, 1, false), ("IPMT", 4, 6, 1, false), ("IRR", 1, 2, 1, false), ("ISBLANK", 1, 1, 1, false),
+    ("ISERR", 1, 1, 1, false), ("ISERROR", 1, 1, 1, false), ("ISEVEN", 1, 1, 1, false), ("ISFORMULA", 1, 1, 1, true),
+    ("ISLOGICAL", 1, 1, 1, false), ("ISNA", 1, 1, 1, false), ("ISNONTEXT", 1, 1, 1, false), ("ISNUMBER", 1, 1, 1, false),
+    ("ISO.CEILING", 1, 2, 1, false), ("ISODD", 1, 1, 1, false), ("ISOMITTED", 1, 1, 1, true), ("ISOWEEKNUM", 1, 1, 1, true),
+    ("ISPMT", 4, 4, 1, false), ("ISREF", 1, 1, 1, false), ("ISTEXT", 1, 1, 1, false), ("KURT", 1, 255, 1, false),
+    ("LAMBDA", 1, 254, 1, true), ("LARGE", 2, 2, 1, false), ("LCM", 1, 255, 1, false), ("LEFT", 1, 2, 1, false),
+    ("LEFTB", 1, 2, 1, false), ("LEN", 1, 1, 1, false), ("LENB", 1, 1, 1, false), ("LET", 3, 253, 2, true),
+    ("LINEST", 1, 4, 1, false), ("LN", 1, 1, 1, false), ("LOG", 1, 2, 1, false), ("LOG10", 1, 1, 1, false),
+    ("LOGEST", 1, 4, 1, false), ("LOGINV", 3, 3, 1, false), ("LOGNORM.DIST", 4, 4, 1, true), ("LOGNORM.INV", 3, 3, 1, true),
+    ("LOGNORMDIST", 3, 3, 1, false), ("LOOKUP", 2, 3, 1, false), ("LOWER", 1, 1, 1, false), ("MAKEARRAY", 3, 3, 1, true),
+    ("MAP", 2, 254, 1, true), ("MATCH", 2, 3, 1, false), ("MAX", 1, 255, 1, false), ("MAXA", 1, 255, 1, false),
+    ("MAXIFS", 3, 253, 2, true), ("MDETERM", 1, 1, 1, false), ("MDURATION", 5, 6, 1, false), ("MEDIAN", 1, 255, 1, false),
+    ("MID", 3, 3, 1, false), ("MIDB", 3, 3, 1, false), ("MIN", 1, 255, 1, false), ("MINA", 1, 255, 1, false),
+    ("MINIFS", 3, 253, 2, true), ("MINUTE", 1, 1, 1, false), ("MINVERSE", 1, 1, 1, false), ("MIRR", 3, 3, 1, false),
+    ("MMULT", 2, 2, 1, false), ("MOD", 2, 2, 1, false), ("MODE", 1, 255, 1, false), ("MODE.MULT", 1, 254, 1, true),
+    ("MODE.SNGL", 1, 254, 1, true), ("MONTH", 1, 1, 1, false), ("MROUND", 2, 2, 1, false), ("MULTINOMIAL", 1, 255, 1, false),
+    ("MUNIT", 1, 1, 1, true), ("N", 1, 1, 1, false), ("NA", 0, 0, 1, false), ("NEGBINOM.DIST", 4, 4, 1, true),
+    ("NEGBINOMDIST", 3, 3, 1, false), ("NETWORKDAYS", 2, 3, 1, false), ("NETWORKDAYS.INTL", 2, 4, 1, false),
+    ("NOMINAL", 2, 2, 1, false), ("NORM.DIST", 4, 4, 1, true), ("NORM.INV", 3, 3, 1, true), ("NORM.S.DIST", 2, 2, 1, true),
+    ("NORM.S.INV", 1, 1, 1, true), ("NORMDIST", 4, 4, 1, false), ("NORMINV", 3, 3, 1, false), ("NORMSDIST", 1, 1, 1, false),
+    ("NORMSINV", 1, 1, 1, false), ("NOT", 1, 1, 1, false), ("NOW", 0, 0, 1, false), ("NPER", 3, 5, 1, false),
+    ("NPV", 2, 255, 1, false), ("NUMBERSTRING", 2, 2, 1, false), ("NUMBERVALUE", 1, 3, 1, true), ("OCT2BIN", 1, 2, 1, false),
+    ("OCT2DEC", 1, 1, 1, false), ("OCT2HEX", 1, 2, 1, false), ("ODD", 1, 1, 1, false), ("ODDFPRICE", 8, 9, 1, false),
+    ("ODDFYIELD", 8, 9, 1, false), ("ODDLPRICE", 7, 8, 1, false), ("ODDLYIELD", 7, 8, 1, false), ("OFFSET", 3, 5, 1, false),
+    ("OR", 1, 255, 1, false), ("PDURATION", 3, 3, 1, true), ("PEARSON", 2, 2, 1, false), ("PERCENTILE", 2, 2, 1, false),
+    ("PERCENTILE.EXC", 2, 2, 1, true), ("PERCENTILE.INC", 2, 2, 1, true), ("PERCENTOF", 2, 2, 1, true),
+    ("PERCENTRANK", 2, 3, 1, false), ("PERCENTRANK.EXC", 2, 3, 1, true), ("PERCENTRANK.INC", 2, 3, 1, true),
+    ("PERMUT", 2, 2, 1, false), ("PERMUTATIONA", 2, 2, 1, true), ("PHI", 1, 1, 1, true), ("PHONETIC", 1, 1, 1, false),
+    ("PI", 0, 0, 1, false), ("PIVOTBY", 4, 11, 1, true), ("PMT", 3, 5, 1, false), ("POISSON", 3, 3, 1, false),
+    ("POISSON.DIST", 3, 3, 1, true), ("POWER", 2, 2, 1, false), ("PPMT", 4, 6, 1, false), ("PRICE", 6, 7, 1, false),
+    ("PRICEDISC", 4, 5, 1, false), ("PRICEMAT", 5, 6, 1, false), ("PROB", 3, 4, 1, false), ("PRODUCT", 1, 255, 1, false),
+    ("PROPER", 1, 1, 1, false), ("PV", 3, 5, 1, false), ("QUARTILE", 2, 2, 1, false), ("QUARTILE.EXC", 2, 2, 1, true),
+    ("QUARTILE.INC", 2, 2, 1, true), ("QUOTIENT", 2, 2, 1, false), ("RADIANS", 1, 1, 1, false), ("RAND", 0, 0, 1, false),
+    ("RANDARRAY", 0, 5, 1, true), ("RANDBETWEEN", 2, 2, 1, false), ("RANK", 2, 3, 1, false), ("RANK.AVG", 2, 3, 1, true),
+    ("RANK.EQ", 2, 3, 1, true), ("RATE", 3, 6, 1, false), ("RECEIVED", 4, 5, 1, false), ("REDUCE", 3, 3, 1, true),
+    ("REGEXEXTRACT", 2, 4, 1, true), ("REGEXREPLACE", 3, 5, 1, true), ("REGEXTEST", 2, 3, 1, true), ("REPLACE", 4, 4, 1, false),
+    ("REPLACEB", 4, 4, 1, false), ("REPT", 2, 2, 1, false), ("RIGHT", 1, 2, 1, false), ("RIGHTB", 1, 2, 1, false),
+    ("ROMAN", 1, 2, 1, false), ("ROUND", 2, 2, 1, false), ("ROUNDDOWN", 2, 2, 1, false), ("ROUNDUP", 2, 2, 1, false),
+    ("ROW", 0, 1, 1, false), ("ROWS", 1, 1, 1, false), ("RRI", 3, 3, 1, true), ("RSQ", 2, 2, 1, false), ("RTD", 3, 255, 1, false),
+    ("SCAN", 3, 3, 1, true), ("SEARCH", 2, 3, 1, false), ("SEARCHB", 2, 3, 1, false), ("SEC", 1, 1, 1, true), ("SECH", 1, 1, 1, true),
+    ("SECOND", 1, 1, 1, false), ("SEQUENCE", 1, 4, 1, true), ("SERIESSUM", 4, 4, 1, false), ("SHEET", 0, 1, 1, true),
+    ("SHEETS", 0, 1, 1, true), ("SIGN", 1, 1, 1, false), ("SIN", 1, 1, 1, false), ("SINGLE", 1, 1, 1, true), ("SINH", 1, 1, 1, false),
+    ("SKEW", 1, 255, 1, false), ("SKEW.P", 1, 254, 1, true), ("SLN", 3, 3, 1, false), ("SLOPE", 2, 2, 1, false),
+    ("SMALL", 2, 2, 1, false), ("SORT", 1, 4, 1, true), ("SORTBY", 3, 253, 2, true), ("SQRT", 1, 1, 1, false),
+    ("SQRTPI", 1, 1, 1, false), ("STANDARDIZE", 3, 3, 1, false), ("STDEV", 1, 255, 1, false), ("STDEV.P", 1, 254, 1, true),
+    ("STDEV.S", 1, 254, 1, true), ("STDEVA", 1, 255, 1, false), ("STDEVP", 1, 255, 1, false), ("STDEVPA", 1, 255, 1, false),
+    ("STEYX", 2, 2, 1, false), ("STOCKHISTORY", 2, 254, 1, true), ("SUBSTITUTE", 3, 4, 1, false), ("SUBTOTAL", 2, 255, 1, false),
+    ("SUM", 1, 255, 1, false), ("SUMIF", 2, 3, 1, false), ("SUMIFS", 3, 255, 2, false), ("SUMPRODUCT", 1, 255, 1, false),
+    ("SUMSQ", 1, 255, 1, false), ("SUMX2MY2", 2, 2, 1, false), ("SUMX2PY2", 2, 2, 1, false), ("SUMXMY2", 2, 2, 1, false),
+    ("SWITCH", 3, 254, 1, true), ("SYD", 4, 4, 1, false), ("T", 1, 1, 1, false), ("T.DIST", 3, 3, 1, true),
+    ("T.DIST.2T", 2, 2, 1, true), ("T.DIST.RT", 2, 2, 1, true), ("T.INV", 2, 2, 1, true), ("T.INV.2T", 2, 2, 1, true),
+    ("T.TEST", 4, 4, 1, true), ("TAKE", 2, 3, 1, true), ("TAN", 1, 1, 1, false), ("TANH", 1, 1, 1, false),
+    ("TBILLEQ", 3, 3, 1, false), ("TBILLPRICE", 3, 3, 1, false), ("TBILLYIELD", 3, 3, 1, false), ("TDIST", 3, 3, 1, false),
+    ("TEXT", 2, 2, 1, false), ("TEXTAFTER", 2, 6, 1, true), ("TEXTBEFORE", 2, 6, 1, true), ("TEXTJOIN", 3, 254, 1, true),
+    ("TEXTSPLIT", 2, 6, 1, true), ("THAIDAYOFWEEK", 1, 1, 1, false), ("THAIDIGIT", 1, 1, 1, false),
+    ("THAIMONTHOFYEAR", 1, 1, 1, false), ("THAINUMSOUND", 1, 1, 1, false), ("THAINUMSTRING", 1, 1, 1, false),
+    ("THAISTRINGLENGTH", 1, 1, 1, false), ("THAIYEAR", 1, 1, 1, false), ("TIME", 3, 3, 1, false), ("TIMEVALUE", 1, 1, 1, false),
+    ("TINV", 2, 2, 1, false), ("TOCOL", 1, 3, 1, true), ("TODAY", 0, 0, 1, false), ("TOROW", 1, 3, 1, true),
+    ("TRANSLATE", 1, 3, 1, true), ("TRANSPOSE", 1, 1, 1, false), ("TREND", 1, 4, 1, false), ("TRIM", 1, 1, 1, false),
+    ("TRIMMEAN", 2, 2, 1, false), ("TRIMRANGE", 1, 3, 1, true), ("TRUE", 0, 0, 1, false), ("TRUNC", 1, 2, 1, false),
+    ("TTEST", 4, 4, 1, false), ("TYPE", 1, 1, 1, false), ("UNICHAR", 1, 1, 1, true), ("UNICODE", 1, 1, 1, true),
+    ("UNIQUE", 1, 3, 1, true), ("UPPER", 1, 1, 1, false), ("USDOLLAR", 1, 2, 1, false), ("VALUE", 1, 1, 1, false),
+    ("VALUETOTEXT", 1, 2, 1, true), ("VAR", 1, 255, 1, false), ("VAR.P", 1, 254, 1, true), ("VAR.S", 1, 254, 1, true),
+    ("VARA", 1, 255, 1, false), ("VARP", 1, 255, 1, false), ("VARPA", 1, 255, 1, false), ("VDB", 5, 7, 1, false),
+    ("VLOOKUP", 3, 4, 1, false), ("VSTACK", 1, 254, 1, true), ("WEBSERVICE", 1, 1, 1, true), ("WEEKDAY", 1, 2, 1, false),
+    ("WEEKNUM", 1, 2, 1, false), ("WEIBULL", 4, 4, 1, false), ("WEIBULL.DIST", 4, 4, 1, true), ("WORKDAY", 2, 3, 1, false),
+    ("WORKDAY.INTL", 2, 4, 1, false), ("WRAPCOLS", 2, 3, 1, true), ("WRAPROWS", 2, 3, 1, true), ("XIRR", 2, 3, 1, false),
+    ("XLOOKUP", 3, 6, 1, true), ("XMATCH", 2, 4, 1, true), ("XNPV", 3, 3, 1, false), ("XOR", 1, 254, 1, true),
+    ("YEAR", 1, 1, 1, false), ("YEARFRAC", 2, 3, 1, false), ("YIELD", 6, 7, 1, false), ("YIELDDISC", 4, 5, 1, false),
+    ("YIELDMAT", 5, 6, 1, false), ("Z.TEST", 2, 3, 1, true), ("ZTEST", 2, 3, 1, false),
+]
+
+/// The place of a function in the list, for a name in large or small letters. A formula can have thousands, so this halves the list. The
+/// list is a parameter, because each look into a constant would copy all of it.
+priv fn function_in(list: [(str, u8, u8, u8, bool)], name: [u8]) -> Option<u64> {
+    let (from, to): (u64, u64) = (0, list.len)
+    while from < to {
+        let middle = (from + to) / 2
+        match compare_name(name, list[middle].0) { .Less => to = middle, .Greater => from = middle + 1, .Equal => return .Some(middle) }
+    }
+    .None
+}
+
+/// Compares a name in large or small letters with one in large letters.
+priv fn compare_name(name: [u8], other: str) -> std.Ordering {
+    for i in 0..std.num.min(name.len, other.len()) {
+        let b = if name[i] >= 'a' && name[i] <= 'z' { name[i] - 32 } else { name[i] }
+        if b != other.byte(i) { return b.cmp(other.byte(i)) }
+    }
+    name.len.cmp(other.len())
+}
+
+priv fn is_function(name: [u8]) -> bool { function_in(FUNCTIONS, name).is_some() }
+
+/// Whether Excel got the function after 2007.
+priv fn is_newer(name: [u8]) -> bool { if function_in(FUNCTIONS, name) is .Some(at) { is_newer_at(FUNCTIONS, at) } else { false } }
+
+/// Whether a file calls the function `_xlfn._xlws.SORT` or `_xlfn._xlws.FILTER`.
+priv fn is_of_sheets(name: [u8]) -> bool { has_word("SORT FILTER ", as_text(name)) }
+
+@inline
+priv fn is_newer_at(list: [(str, u8, u8, u8, bool)], at: u64) -> bool { list[at].4 }
+
+/// Whether a function takes this number of arguments. One that isn't in the list, such as a macro's, may take any.
+priv fn takes(name: str, count: u64) -> bool {
+    let .Some(at) = function_in(FUNCTIONS, name) else { return true }
+    takes_at(FUNCTIONS, at, count)
+}
+
+priv fn takes_at(list: [(str, u8, u8, u8, bool)], at: u64, count: u64) -> bool {
+    let (least, step) = (list[at].1.to_u64(), list[at].3.to_u64())
+    // These two take one number of arguments besides those that their steps give.
+    if (count == 2 && list[at].0 == "SORTBY") || (count == 3 && list[at].0 == "GETPIVOTDATA") { return true }
+    count >= least && count <= list[at].2.to_u64() && (count - least) % step == 0
+}
+
+/// The functions with arguments that Excel reads from a file only as cells, in the order of their names: two of these arguments, counted from 1,
+/// and how many steps lead from the second one to each later one, or 0. When anything calculated stands there, Excel repairs the file, and the
+/// formula is gone. An Excel of its own was asked for every function of the list above on 26 December 2026, with up to nine arguments each.
+priv const CELLS_ALONE: [(str, u8, u8, u8); 34] = [
+    ("AGGREGATE", 5, 6, 1), ("AREAS", 1, 1, 0), ("AVERAGEIF", 1, 3, 0), ("AVERAGEIFS", 1, 2, 2), ("CELL", 2, 2, 0), ("COLUMN", 1, 1, 0),
+    ("COUNTBLANK", 1, 1, 0), ("COUNTIF", 1, 1, 0), ("COUNTIFS", 1, 3, 2), ("DAVERAGE", 1, 1, 0), ("DCOUNT", 1, 1, 0), ("DCOUNTA", 1, 1, 0),
+    ("DGET", 1, 1, 0), ("DMAX", 1, 1, 0), ("DMIN", 1, 1, 0), ("DPRODUCT", 1, 1, 0), ("DSTDEV", 1, 1, 0), ("DSTDEVP", 1, 1, 0),
+    ("DSUM", 1, 1, 0), ("DVAR", 1, 1, 0), ("DVARP", 1, 1, 0), ("FORMULATEXT", 1, 1, 0), ("ISFORMULA", 1, 1, 0), ("MAXIFS", 1, 2, 2),
+    ("MINIFS", 1, 2, 2), ("OFFSET", 1, 1, 0), ("PHONETIC", 1, 1, 0), ("RANK", 2, 2, 0), ("RANK.AVG", 2, 2, 0), ("RANK.EQ", 2, 2, 0),
+    ("ROW", 1, 1, 0), ("SUBTOTAL", 2, 3, 1), ("SUMIF", 1, 3, 0), ("SUMIFS", 1, 2, 2),
+]
+
+/// The place of a function in that list.
+priv fn with_cells_alone(name: [u8]) -> Option<u64> {
+    let (from, to): (u64, u64) = (0, CELLS_ALONE.len)
+    while from < to {
+        let middle = (from + to) / 2
+        match compare_name(name, CELLS_ALONE[middle].0) { .Less => to = middle, .Greater => from = middle + 1, .Equal => return .Some(middle) }
+    }
+    .None
+}
+
+/// Whether the function at this place of that list reads its argument `number`, counted from 1, only as cells.
+priv fn takes_cells_alone(at: u64, number: u64) -> bool {
+    let (_, first, second, step) = CELLS_ALONE[at]
+    number == first.to_u64() || number == second.to_u64() || (step > 0 && number > second.to_u64() && (number - second.to_u64()) % step.to_u64() == 0)
+}
+
+/// Whether a function can give cells, or a function of its own, so that `:` or a second bracket can follow it. Excel's own editor
+/// was asked for each. A function that it doesn't have, such as a macro's, may give anything.
+priv fn can_give_cells(name: [u8]) -> bool { !is_function(name) || has_word("CHOOSE DROP IF IFS INDEX INDIRECT LAMBDA LET OFFSET REDUCE SINGLE SWITCH TAKE TRIMRANGE XLOOKUP ", as_text(name)) }

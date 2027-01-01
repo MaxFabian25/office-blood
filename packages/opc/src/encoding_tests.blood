@@ -1,0 +1,89 @@
+namespace opc.tests
+
+/// Text in UTF-16, without a mark in front.
+fn utf16(text: str, big: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in text.chars() {
+        let units: Vec<u32> = if c < 0x10000 { [c] } else { [0xd800 + ((c - 0x10000) >> 10), 0xdc00 + ((c - 0x10000) & 0x3ff)] }
+        for unit in units {
+            let high = (unit >> 8).to_u8()
+            let low = (unit & 255).to_u8()
+            if big { out.push(high); out.push(low) } else { out.push(low); out.push(high) }
+        }
+    }
+    out
+}
+
+fn part_of(move data: Vec<u8>) -> Vec<u8> { file_of([Item { data, stored: true, ..item("a.xml", "") }]) }
+
+fn walk_raw(move data: Vec<u8>) -> str { walk_bytes(move data, opc.Limits {}) }
+
+test "UTF-16 is read in both orders, with and without a mark" {
+    let xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><a>blåbær 😀</a>"
+    for big in [false, true] {
+        let plain = utf16(xml, big)
+        let marked = utf16("\u{feff}", big)
+        marked.push_bytes(plain)
+        for data in [plain, marked] {
+            assert walk_raw(data.clone()) == "<a>[blåbær 😀]</a>"
+            // The whole part comes in UTF-8, and says so.
+            let package = open(part_of(data.clone()))?
+            assert std.text.from_utf8_lossy(package.xml(named("a.xml"))?) == xml.replace("UTF-16", "UTF-8")
+            assert std.bytes.eq(package.bytes(named("a.xml"))?, data)
+        }
+    }
+}
+
+test "a mark in front of UTF-8 is no part of the XML" {
+    assert walk("\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?><a>ø</a>") == "<a>[ø]</a>"
+}
+
+test "a character that lies across two pieces is read" {
+    // A stored part comes in pieces of 262,144 bytes. The emoji has four, and starts at each place around that end.
+    for shift in 0..4 {
+        let text = "x".repeat(131072 - 3 - 2 + shift)
+        let xml = "<a>$text😀!</a>"
+        assert walk_raw(utf16(xml, false)) == "<a>[$text😀!]</a>"
+    }
+    // With an odd number of bytes in front, a unit is cut in two. DEFLATE pieces end at any byte.
+    let long = "<a>${"blåbær 😀 ".repeat(60000)}</a>"
+    let package = open(file_of([Item { data: utf16(long, true), ..item("a.xml", "") }]))?
+    let cursor = package.cursor(named("a.xml"), opc.Spaces.new())?
+    let text = std.bytes.Bytes.new()
+    let _ = cursor.next()?
+    while cursor.next()? is .Text { .. } { cursor.text(mut text) }
+    assert text.into_str_lossy() == long[3..long.len() - 4]
+}
+
+test "half of a character is refused" {
+    let high = utf16("<a>😀</a>", false)
+    // Only the first half of the pair, only the second one, and the two the wrong way round.
+    let first = high.clone()
+    first[8] = 0x41
+    first[9] = 0
+    let second = high.clone()
+    second[6] = 0x41
+    second[7] = 0
+    let turned = high.clone()
+    for i in 0..2 { turned[6 + i] = high[8 + i]; turned[8 + i] = high[6 + i] }
+    assert walk_raw(first) == "a.xml is damaged at byte 3: it holds half of a character."
+    assert walk_raw(second) == "a.xml is damaged at byte 4: it holds half of a character."
+    assert walk_raw(turned) == "a.xml is damaged at byte 3: it holds half of a character."
+    let odd = utf16("<a/>", false)
+    odd.push(0x20)
+    assert walk_raw(odd.clone()).contains("it ends inside a character")
+    let .Err(refused) = try open(part_of(odd))?.xml(named("a.xml")) else { assert false; return }
+    assert refused.message().contains("it ends inside a character")
+}
+
+test "ISO-8859-1 is read, and what can't be read is named" {
+    let data = b"<?xml version='1.0' encoding = 'ISO-8859-1' standalone='yes'?><a>bl\xe5b\xe6r</a>".to_vec()
+    assert walk_raw(data.clone()) == "<a>[blåbær]</a>"
+    assert std.text.from_utf8_lossy(open(part_of(data))?.xml(named("a.xml"))?) == "<?xml version='1.0' encoding = 'UTF-8' standalone='yes'?><a>blåbær</a>"
+    for name in ["utf-8", "UTF8", "US-ASCII"] { assert walk("<?xml version=\"1.0\" encoding=\"$name\"?><a>b</a>") == "<a>[b]</a>" }
+    assert walk("<?xml version=\"1.0\" encoding=\"windows-1251\"?><a/>") == "a.xml is written in windows-1251. Only UTF-8, UTF-16 and ISO-8859-1 are read."
+    assert walk("<?xml version=\"1.0\" encoding=\"utf-16\"?><a/>") == "a.xml says that it is in UTF-16, but it isn't."
+    // The first characters of UTF-32, with a mark and without one.
+    let wide: Vec<Vec<u8>> = [b"\xff\xfe\0\0<\0\0\0".to_vec(), b"\0\0\xfe\xff\0\0\0<".to_vec(), b"<\0\0\0a\0\0\0".to_vec(), b"\0\0\0<\0\0\0a".to_vec()]
+    for data in wide { assert walk_raw(data.clone()) == "a.xml is written in UTF-32. Only UTF-8, UTF-16 and ISO-8859-1 are read." }
+}

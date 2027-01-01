@@ -1,0 +1,95 @@
+namespace pptx_blood
+
+fn half(n: i64) -> Option<xlsx_blood.Finite> { xlsx_blood.Finite.of(n.to_f64() / 2.0) }
+
+fn two_series() -> ChartData {
+    ChartData { categories: ["Q1", "Q2 & Q3"], series: [Series { name: "North", values: [half(3), .None] }, Series { name: "<South>", values: [half(-4), half(8)], fill: .Some(.Theme(.Accent2)) }] }
+}
+
+/// A slide with a new chart on it, or what was refused.
+fn with_chart(move c: NewChart) -> Result<After, str> { with_shape(NewShape { name: "Sales", description: .Says("Sales"), area: box_at(1.0, 2.0, 300.0, 200.0), holds: .Chart(c) }) }
+
+fn with_shape(move s: NewShape) -> Result<After, str> {
+    let d = open_made(one(""))
+    let slide = d.slides()[0]
+    let said = try { let _ = d.add_shape(slide, s)?; "" } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+    if said == "" { .Ok(saved(move d)) } else { .Err(said) }
+}
+
+fn refused_chart(move c: NewChart) -> str { match with_chart(move c) { .Ok(_) => "", .Err(why) => why } }
+
+const NEW_BOOK: str = "ppt/embeddings/workbook1.xlsx"
+
+fn chart_xml(move c: NewChart) -> str { match with_chart(move c) { .Ok(after) => part_text(after.file, CHART), .Err(why) => why } }
+
+test "a new chart shows its numbers and has them in its workbook" {
+    for kind in [ChartKind.Columns(.Beside), .Columns(.Stacked), .Columns(.Shares), .Bars(.Beside), .Bars(.Stacked), .Bars(.Shares), .Lines] {
+        match with_chart(NewChart { kind, data: two_series() }) {
+            .Ok(after) => {
+                let shape = first_slide(after.deck).shapes[0].clone()
+                assert shape.holds == .Chart(.Some(two_series())) && shape.name == "Sales" && shape.description == .Some("Sales") && shape.area == box_at(1.0, 2.0, 300.0, 200.0)
+                assert cells_of_book(after.file, NEW_BOOK) == "B1=North C1=<South> A2=Q1 B2=1.5 C2=-2 A3=Q2 & Q3 C3=4"
+            },
+            .Err(why) => { assert why == "" },
+        }
+    }
+    let one_series = ChartData { categories: ["a", "b"], series: [whole_numbers("Share", [1, 3])] }
+    match with_chart(NewChart { kind: .Pie, data: one_series.clone() }) { .Ok(after) => { assert first_slide(after.deck).shapes[0].holds == .Chart(.Some(one_series)) }, .Err(why) => { assert why == "" } }
+}
+
+fn drawn_as(kind: ChartKind) -> str { chart_xml(NewChart { kind, data: two_series() }) }
+
+test "each kind of chart is drawn as it says" {
+    for (kind, start) in [
+        (ChartKind.Columns(.Beside), "<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/>"), (.Columns(.Stacked), "<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"stacked\"/>"),
+        (.Bars(.Beside), "<c:barChart><c:barDir val=\"bar\"/><c:grouping val=\"clustered\"/>"), (.Bars(.Shares), "<c:barChart><c:barDir val=\"bar\"/><c:grouping val=\"percentStacked\"/>"), (.Lines, "<c:lineChart><c:grouping val=\"standard\"/>"),
+    ] { assert drawn_as(kind).contains(start) }
+    assert drawn_as(.Columns(.Stacked)).contains("<c:overlap val=\"100\"/>") && !drawn_as(.Columns(.Beside)).contains("c:overlap") && drawn_as(.Bars(.Shares)).contains("<c:numFmt formatCode=\"0%\" sourceLinked=\"0\"/>")
+    // Bars begin above with the first category, and their numbers stay below.
+    assert drawn_as(.Bars(.Beside)).contains("<c:orientation val=\"maxMin\"/>") && drawn_as(.Bars(.Beside)).contains("<c:crosses val=\"max\"/>") && !drawn_as(.Columns(.Beside)).contains("maxMin")
+    assert drawn_as(.Lines).contains("<c:spPr><a:ln w=\"28575\" cap=\"rnd\"><a:solidFill><a:schemeClr val=\"accent2\"/></a:solidFill>") && drawn_as(.Columns(.Beside)).contains("<c:spPr><a:solidFill><a:schemeClr val=\"accent2\"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>")
+    let pie = chart_xml(NewChart { kind: .Pie, data: ChartData { categories: ["a"], series: [whole_numbers("Share", [1])] } })
+    assert pie.contains("<c:pieChart><c:varyColors val=\"1\"/>") && !pie.contains("Ax>") && !pie.contains("axId")
+}
+
+test "numbers, names and sizes are shown as the chart asks" {
+    let all = chart_xml(NewChart {
+        kind: .Columns(.Beside), data: two_series(), format: "0.0\" kr\"", has_labels: true, legend: .Some(.Below), size: FontSize.points(12.0),
+        scale: AxisScale { min: xlsx_blood.Finite.of(-2.0), max: xlsx_blood.Finite.of(20.0), step: xlsx_blood.Finite.of(2.0) },
+        color: .Some(.Rgb { red: 24, green: 40, blue: 51 }), font: .Some("Arial"), gridlines: .Some(.Rgb { red: 214, green: 222, blue: 226 }),
+    })
+    assert all.contains("<c:formatCode>0.0\" kr\"</c:formatCode>") && all.contains("<c:numFmt formatCode=\"0.0&quot; kr&quot;\" sourceLinked=\"0\"/>")
+    assert all.contains("<c:showVal val=\"1\"/>") && all.contains("<c:legendPos val=\"b\"/>") && all.contains("<a:defRPr sz=\"1200\"><a:solidFill><a:srgbClr val=\"182833\"/></a:solidFill><a:latin typeface=\"Arial\"/></a:defRPr>")
+    assert all.contains("<c:max val=\"20\"/><c:min val=\"-2\"/>") && all.contains("<c:majorUnit val=\"2\"/>") && all.contains("<a:srgbClr val=\"D6DEE2\"/>")
+    let none = chart_xml(NewChart { kind: .Columns(.Beside), data: two_series() })
+    assert !none.contains("<c:dLbls>") && !none.contains("c:legend>") && none.contains("<a:defRPr/>")
+}
+
+test "a new chart can get other numbers" {
+    let d = open_made(one(""))
+    let slide = d.slides()[0]
+    let id = d.add_shape(slide, NewShape { name: "Sales", description: .Itself, area: box_at(1.0, 2.0, 300.0, 200.0), holds: .Chart(NewChart { kind: .Lines, data: two_series() }) })?
+    let next = ChartData.of(["Q1", "Q2", "Q3"], [whole_numbers("North", [1, 2, 3]), whole_numbers("West", [4, 5, 6]), whole_numbers("East", [7, 8, 9])])?
+    d.set_chart(id, next)?
+    let after = saved(move d)
+    assert cells_of_book(after.file, NEW_BOOK) == "B1=North C1=West D1=East A2=Q1 B2=1 C2=4 D2=7 A3=Q2 B3=2 C3=5 D3=8 A4=Q3 B4=3 C4=6 D4=9"
+}
+
+test "a chart that can't be written is refused" {
+    let columns = NewChart { kind: .Columns(.Beside), data: two_series() }
+    assert refused_chart(NewChart { kind: .Pie, ..columns.clone() }) == "SERIES_LENGTH: The chart \"Sales\" is a pie, which shows one series, and it has 2."
+    assert refused_chart(NewChart { data: ChartData { categories: [], series: [] }, ..columns.clone() }) == "SERIES_LENGTH: The chart \"Sales\" needs at least one category and one series."
+    assert refused_chart(NewChart { format: "[Nope]0", ..columns.clone() }).starts_with("OUT_OF_RANGE: The chart \"Sales\" can't show its numbers as \"[Nope]0\". ")
+    assert refused_chart(NewChart { data: ChartData { categories: ["${"x".repeat(32768)}"], series: [whole_numbers("a", [1])] }, ..columns.clone() }).starts_with("BAD_TEXT")
+    assert refused_chart(NewChart { data: ChartData { categories: ["a\u{1}"], series: [whole_numbers("a", [1])] }, ..columns.clone() }).starts_with("BAD_TEXT")
+    assert refused_chart(NewChart { data: ChartData { categories: ["a"], series: [Series { fill: .Some(.Other), ..whole_numbers("a", [1]) }] }, ..columns.clone() }).starts_with("ONLY_READ")
+    assert refused_chart(NewChart { scale: AxisScale { min: xlsx_blood.Finite.of(5.0), max: xlsx_blood.Finite.of(5.0) }, ..columns.clone() }).starts_with("OUT_OF_RANGE")
+    assert refused_chart(NewChart { scale: AxisScale { step: xlsx_blood.Finite.of(0.0) }, ..columns.clone() }).starts_with("OUT_OF_RANGE")
+    assert refused_chart(NewChart { color: .Some(.Other), ..columns.clone() }).starts_with("ONLY_READ")
+    assert refused_chart(NewChart { gridlines: .Some(.Other), ..columns.clone() }).starts_with("ONLY_READ")
+    assert refused_chart(NewChart { font: .Some("a\u{1}"), ..columns.clone() }).starts_with("BAD_TEXT")
+    match with_shape(NewShape { name: "Sales", description: .Itself, area: box_at(1.0, 2.0, 3.0, 4.0), holds: .Chart(columns.clone()), is_mirrored: true }) { .Ok(_) => { assert "refused" == "" }, .Err(why) => { assert why.starts_with("OUT_OF_RANGE: The chart \"Sales\" is turned or mirrored") } }
+    let rows: Vec<str> = ["$i" for i in 0..50000]
+    let many = ChartData { categories: rows, series: [Series { name: "a", values: Vec.filled<Option<xlsx_blood.Finite>>(50000, .None) }] }
+    assert refused_chart(NewChart { data: many, ..columns }).starts_with("TOO_LARGE: These are 100,002 names and numbers.")
+}

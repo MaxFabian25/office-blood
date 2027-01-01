@@ -1,0 +1,8 @@
+/// The two packages for a host of WebAssembly: one call takes a request in JSON and files, and gives an answer in JSON and files.
+Package {
+    name: "office_kernel"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi { symbols: ["office_*"] }
+    deps: [Dep { name: "opc", caps: [] }, Dep { name: "xlsx_blood", caps: [] }, Dep { name: "pptx_blood", caps: [] }]
+}

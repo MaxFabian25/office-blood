@@ -1,0 +1,539 @@
+/// What the words of a formula mean that somebody writes. This is the one place that decides it, from each word and what stands beside it.
+/// `stored.blood` asks `Meaning`, because the word alone doesn't tell: `N` is a column in `SUM(N:N)`, a function in `N(A1)` and in
+/// `MAP(A1:A9,N)`, a variable in `LET(n,1,n)` and a table in `SUM(N[Price])`. In a file, Excel has marked the variables and the functions
+/// without a bracket, so only cells, columns and rows are left to tell there, and `cell_at` and `area_at` do that for both.
+namespace xlsx_blood
+
+@derive(Copy, Eq, Show)
+priv enum Meaning {
+    /// A sign, a space, a text, an error or a number.
+    Other
+    /// `A1`, also as a corner of `A1:B2` and in front of a field, as in `A1.Price`.
+    Cell
+    /// One of the two ends of `A:C`, and of `2:9`.
+    Column
+    Row
+    /// One of the two ends of an area without its empty cells, such as `A1:.B9`.
+    Trimmed
+    /// What stands before a `!`: the sheet of `Data!A1`, both of `Jan:Mar!A1`, and another workbook.
+    Sheet
+    /// A function of Excel with its bracket.
+    Function
+    /// A sign of Excel in the way that a file writes it, such as `_xlfn.SINGLE(`.
+    WrittenSign
+    /// A function that only macro sheets know, with its bracket.
+    Macro
+    /// Any other name with a bracket, such as a function that somebody made.
+    Call
+    /// The bracket that calls what the value before it gives, as the second one in `LAMBDA(x,x)(2)`.
+    CallAgain
+    /// A function of Excel without its bracket, as in `MAP(A1:A9,LEN)`.
+    HandedOver
+    /// A name that `LET` or `LAMBDA` gives to a value, with or without a bracket.
+    Variable
+    /// A name of the workbook.
+    Name
+    /// A table, with or without its columns in brackets.
+    Table
+    Truth
+    /// `.Price` behind a bracket or a `#`.
+    Field
+    Unknown
+}
+
+/// What stands before a word with a `!`.
+@derive(Copy, Eq)
+priv enum Behind {
+    Nothing
+    /// A sheet of this workbook.
+    Sheet
+    /// All of a row of its sheets, as in `Jan:Mar!A1`.
+    Sheets
+    /// A sheet of another workbook, whose names and tables nobody knows here.
+    OtherSheet
+    /// Another workbook itself, as in `Prices.xlsx!TaxRate`.
+    OtherWorkbook
+}
+
+priv fn is_elsewhere(b: Behind) -> bool { b == .OtherSheet || b == .OtherWorkbook }
+
+@derive(Copy)
+priv struct Word {
+    is: Meaning
+    /// Where its value ends. In `A1.Price`, that is before the point.
+    to: u64
+    behind: Behind = .Nothing
+    /// Its place among the variables of the formula, or the names or the tables of the workbook.
+    which: Option<u32> = .None
+}
+
+/// A name that `LET` or `LAMBDA` makes, as it was written first, which is how Excel writes it everywhere. It counts up to piece `until`, where its
+/// function ends, and hides an `outer` one of the same name.
+priv struct Variable { name: str, until: u64, outer: Option<u32> }
+
+priv struct Reading {
+    /// One for each piece.
+    words: Vec<Word>
+    variables: Vec<Variable>
+    /// What is wrong with the names that `LET` and `LAMBDA` make, or empty.
+    wrong: str
+    /// For each piece, the variable that it makes, and the one that counts from there on. Empty while there are none.
+    made: Vec<Option<u32>>
+    starts: Vec<Option<u32>>
+    /// Which variable of each name counts.
+    scopes: std.SecureMap<str, Option<u32>>
+    from: Origin
+}
+
+/// Where a formula comes from. Excel reads more names of variables in a file than its editor takes, and fewer blanks.
+@derive(Copy, Eq)
+priv enum Origin { Typed, InFile }
+
+/// Reads all words of a formula from left to right, as Excel does: whoever comes first takes the pieces that belong to it. Every step looks
+/// its word up in a map or in a list with a fixed length, so the time grows with the formula and not with the workbook.
+priv fn read_words(s: [u8], all: Vec<Piece>, partners: Vec<u64>, place: Place, sheet: SheetId, b: Book, v: Vocabulary, from: Origin) -> Reading {
+    let r = Reading { words: [Word { is: .Other, to: p.to } for p in all], variables: [], wrong: "", made: [], starts: [], scopes: std.SecureMap.with_key<str, Option<u32>>(map_key(b.digest)), from }
+    let i: u64 = 0
+    while i < all.len() {
+        if r.starts.len() > 0 && r.starts[i] is .Some(at) { start_variable(mut r, at) }
+        match all[i].part {
+            .Word | .Number => i = read_word(mut r, s, all, partners, i, sheet, b, v),
+            .Brackets => {
+                if r.made.len() > 0 && r.made[i] is .Some(at) { r.words[i].is = .Variable; r.words[i].which = .Some(at) }
+                else if is_sign(s, all, i + 1, '!') || (is_sign(s, all, i + 2, '!') && all[i + 1].part == .Word) { r.words[i].is = .Sheet }
+                else { r.words[i].is = .Table; r.words[i].which = table_around(v, sheet, place) }
+                i += 1
+            },
+            .Quoted => { if is_sign(s, all, i + 1, '!') { r.words[i].is = .Sheet }; i += 1 },
+            .Sign => { if s[all[i].from] == '(' && calls_again(s, all, r, i) { r.words[i].is = .CallAgain }; i += 1 },
+            _ => i += 1,
+        }
+    }
+    r
+}
+
+/// Decides what the word or the number at `i` means, and gives the piece after all that belongs to it.
+priv fn read_word(mut r: Reading, s: [u8], all: Vec<Piece>, partners: Vec<u64>, i: u64, sheet: SheetId, b: Book, v: Vocabulary) -> u64 {
+    let p = all[i]
+    let text = s[p.from..p.to]
+    let (is_plain, has_columns) = (p.part == .Word, i + 1 < all.len() && all[i + 1].part == .Brackets)
+    let behind = what_before(s, all, r, i, b, v)
+    r.words[i].behind = behind
+    if is_sign(s, all, i + 1, '!') { r.words[i].is = .Sheet; return i + 1 }
+    // A file can't have a blank before it.
+    if is_field(s, all, i) && (r.from == .Typed || all[i - 1].part != .Space) { r.words[i] = Word { is: .Field, to: p.from, behind }; return i + (if has_brackets(s, all, i) { 2 } else { 1 }) }
+    if is_plain && is_sign(s, all, i + 1, '(') {
+        read_call(mut r, s, all, partners, i, behind, b.digest)
+        // `A1.Price(2)` calls a field, unless a name is called so.
+        let dot = std.bytes.find_byte(text, 0, text.len, '.')
+        if r.words[i].is == .Call && dot < text.len && behind != .OtherWorkbook && find_name_at(v, b, s, all, i, sheet, as_text(text)).is_none() && (is_cell(text[0..dot]) || (behind == .Nothing && variable_at(mut r, text[0..dot], i).is_some())) { r.words[i].to = p.from + dot }
+        return i + 2
+    }
+    if is_plain && behind == .Nothing && !has_columns && variable_at(mut r, text, i) is .Some(at) { r.words[i] = Word { is: .Variable, to: p.to, which: .Some(at) }; return i + 1 }
+    // Excel can't read `n.:.n` for a variable.
+    if is_plain && behind == .Nothing && text[text.len - 1] == '.' && is_sign(s, all, i + 1, ':') && variable_at(mut r, text[0..text.len - 1], i).is_some() { r.words[i].is = .Unknown; return i + 1 }
+    let area = area_at(s, all, i)
+    let ends: Meaning = if area is .Some((a, _)) && a.row.is_none() { .Column } else if area is .Some((a, _)) && a.column.is_none() { .Row } else if starts_trimmed(s, all, i) { .Trimmed } else { .Other }
+    if ends != .Other {
+        r.words[i].is = ends
+        r.words[i + 2] = Word { is: ends, to: if ends == .Trimmed { trimmed_to(s, all, i + 2) } else { all[i + 2].to } }
+        return i + 3
+    }
+    // A number there can only be a sheet too, as in `2022:2024!A1`.
+    if behind == .Nothing && is_sign(s, all, i + 1, ':') && is_sign(s, all, i + 3, '!') && (all[i + 2].part == .Word || all[i + 2].part == .Number) && (!is_plain || begins_sheets(text, sheet, b, v)) {
+        // Where a table or a name of the workbook is called so too, Excel's editor takes that, and a file has the sheet. `check_value` asks which
+        // one is meant.
+        r.words[i] = Word { is: .Sheet, to: p.to, which: if r.from != .Typed { .None } else if find_alike(b.tables.names, as_text(text)) is .Some(at) { .Some(at) } else { find_visible_name(v, sheet.id, as_text(text)) } }
+        return i + 2
+    }
+    if !is_plain { return i + 1 }
+
+    // `TaxRate.[Price]` has a field, and `Orders[Price]` a column. A name can have a point too, as in `Q1.Sales`.
+    let has_field = has_columns && text[text.len - 1] == '.'
+    let whole = if has_field { text[0..text.len - 1] } else { text }
+    let dot = std.bytes.find_byte(text, 0, text.len, '.')
+    let first = text[0..dot]
+    let has_first = dot < text.len && (has_field || dot + 1 < text.len) && !(dot + 1 < text.len && text[dot + 1] == '.') && behind != .OtherWorkbook
+    let is_ours = !is_elsewhere(behind)
+    let word = Word { is: .Unknown, to: p.from + whole.len, behind }
+    if !has_field && is_cell(text) && !has_columns { word.is = .Cell }
+    else if has_columns && !has_field { word.is = .Table; if is_ours { word.which = find_alike(b.tables.names, as_text(text)) } }
+    else if has_field && behind == .Nothing && variable_at(mut r, whole, i) is .Some(at) { word.is = .Variable; word.which = .Some(at) }
+    else if is_ours && find_name_at(v, b, s, all, i, sheet, as_text(whole)) is .Some(at) { word.is = .Name; word.which = .Some(at) }
+    else if has_first && is_cell(first) { word.is = .Cell; word.to = p.from + dot }
+    else if has_first && behind == .Nothing && variable_at(mut r, first, i) is .Some(at) { word = Word { is: .Variable, to: p.from + dot, which: .Some(at) } }
+    // Without a field, `TRUE.Price` is one name.
+    else if is_truth(text) || (is_truth(whole) && behind != .Nothing) { word.is = .Truth }
+    else if is_ours && find_alike(b.tables.names, as_text(whole)) is .Some(at) { word.is = .Table; word.which = .Some(at) }
+    else if behind == .Nothing && is_handed_over(whole) { word.is = .HandedOver }
+    r.words[i] = word
+    i + (if has_columns { 2 } else { 1 })
+}
+
+/// Decides what the word before the bracket at `i + 1` calls. Excel calls its own function even where a variable has the same name, as in
+/// `LET(year,YEAR(A1),year)`.
+priv fn read_call(mut r: Reading, s: [u8], all: Vec<Piece>, partners: Vec<u64>, i: u64, behind: Behind, digest: [u8; 32]) {
+    let text = s[all[i].from..all[i].to]
+    let name = plain_function(text)
+    if has_word(SIGNS, as_text(text)) { r.words[i].is = .WrittenSign; return }
+    // Another workbook may have a function of its own that Excel got only later. `SORT` and `FILTER` are Excel's own there too.
+    if behind != .Nothing { r.words[i].is = if is_function(name) && (!is_newer(name) || is_of_sheets(name)) { .Function } else { .Call }; return }
+    if is_function(name) {
+        r.words[i].is = .Function
+        let is_let = is_same(name, "LET")
+        if is_let || is_same(name, "LAMBDA") { make_variables(mut r, s, all, partners, i, name, is_let, digest) }
+        return
+    }
+    if variable_at(mut r, text, i) is .Some(at) { r.words[i] = Word { is: .Variable, to: all[i].to, which: .Some(at) }; return }
+    r.words[i].is = if is_macro(text) { .Macro } else { .Call }
+}
+
+/// Whether the bracket at `i` calls what stands before it: what a function gives, what other brackets hold, as in `(LAMBDA(x,x))(2)`, or cells such as
+/// `A:C`, `A1:.B9`, `A1#`, `Orders[Qty]` and `#REF!`, which Excel reads too. `check_order` says whether the value can be called.
+priv fn calls_again(s: [u8], all: Vec<Piece>, r: Reading, i: u64) -> bool {
+    if i == 0 { return false }
+    let before = all[i - 1]
+    is_end(r.words[i - 1]) || before.part == .Brackets || before.part == .Error || (before.part == .Sign && (s[before.from] == ')' || s[before.from] == '#'))
+}
+
+/// Whether the word at `i` calls something with the bracket behind it.
+priv fn is_call(s: [u8], all: Vec<Piece>, r: Reading, i: u64) -> bool { all[i].part == .Word && is_sign(s, all, i + 1, '(') && !is_end(r.words[i]) }
+
+/// Whether a word that isn't a cell is one of the two ends of an area.
+priv fn is_end(w: Word) -> bool { w.is == .Column || w.is == .Row || w.is == .Trimmed }
+
+/// Whether the value that starts at `i` can be cells, as far as its first piece says. Of the errors, only `#REF!` stands for some.
+priv fn gives_cells(s: [u8], all: Vec<Piece>, r: Reading, i: u64) -> bool {
+    if i >= all.len() { return false }
+    let text = s[all[i].from..all[i].to]
+    match all[i].part {
+        .Word | .Number => match r.words[i].is { .Other | .Truth => false, .Function => can_give_cells(plain_function(text)), _ => true },
+        .Quoted | .Brackets => true,
+        .Error => is_same(text, "#REF!"),
+        // Excel takes everything with an `@` for a cell there, also `A1:@SUM(1)`.
+        .Sign => text[0] == '(' || text[0] == '@',
+        _ => false,
+    }
+}
+
+/// Whether the pieces at `a` and `b`, with a colon between them, are the two ends of one area.
+priv fn are_ends(all: Vec<Piece>, r: Reading, a: u64, b: u64) -> bool {
+    let (x, y) = (r.words[a], r.words[b])
+    x.is == y.is && (x.is == .Column || x.is == .Row || (x.is == .Cell && x.to == all[a].to && y.to == all[b].to))
+}
+
+/// Whether the word before a colon and the name of a sheet is a sheet too, as in `Jan:Mar!A1`. In `TaxRate:Mar!A1` it isn't.
+priv fn begins_sheets(text: [u8], sheet: SheetId, b: Book, v: Vocabulary) -> bool {
+    let name = as_text(text)
+    !is_cell(text) && (find_name(b.sheet_names, name).is_some() || (find_visible_name(v, sheet.id, name).is_none() && find_alike(b.tables.names, name).is_none()))
+}
+
+/// What stands before the word at `i` with a `!`.
+priv fn what_before(s: [u8], all: Vec<Piece>, r: Reading, i: u64, b: Book, v: Vocabulary) -> Behind {
+    if i < 2 || !is_sign(s, all, i - 1, '!') { return .Nothing }
+    let p = all[i - 2]
+    if p.part == .Brackets { return .OtherWorkbook }
+    if i > 2 && all[i - 3].part == .Brackets { return .OtherSheet }
+    if are_sheets(s, all, r, i - 1) { return .Sheets }
+    let name = if p.part == .Quoted { unquoted(s[p.from..p.to]) } else { as_text(s[p.from..p.to]) }
+    if p.part == .Quoted && name.contains("[") { .OtherSheet } else if is_workbook(name, b, v) { .OtherWorkbook } else { .Sheet }
+}
+
+/// Whether a row of sheets such as `Jan:Mar` stands before the `!` at `i`, all of them in this workbook.
+priv fn are_sheets(s: [u8], all: Vec<Piece>, r: Reading, i: u64) -> bool {
+    let p = all[i - 1]
+    if i > 2 && is_sign(s, all, i - 2, ':') && r.words[i - 3].is == .Sheet { return true }
+    p.part == .Quoted && std.bytes.find_byte(s, p.from, p.to, ':') < p.to && std.bytes.find_byte(s, p.from, p.to, '[') == p.to
+}
+
+/// Whether a name before a `!` is that of another workbook, as in `Prices.xlsx!TaxRate`, which is a name there.
+priv fn is_workbook(name: str, b: Book, v: Vocabulary) -> bool { find_name(v.links, name).is_some() && find_name(b.sheet_names, name).is_none() }
+
+/// Whether a word that is no variable and no name hands over a function of Excel. The others in this list mean nothing to Excel without
+/// a bracket.
+priv fn is_handed_over(word: [u8]) -> bool {
+    starts(word, "_xleta.") || (is_function(word) && !has_word("LET LAMBDA ECMA.CEILING ISO.CEILING NETWORKDAYS.INTL WORKDAY.INTL ", as_text(word)))
+}
+
+@inline
+priv fn is_same(text: [u8], other: str) -> bool { std.bytes.eq_ignore_ascii_case(text, 0, text.len, other) }
+
+// ---- Variables
+
+/// Keeps in mind which names the `LET` or `LAMBDA` at `i` makes, and from which piece on each of them counts: in `LET(Rate,Rate*2,Rate)`, the
+/// second one is still the name of the workbook.
+priv fn make_variables(mut r: Reading, s: [u8], all: Vec<Piece>, partners: Vec<u64>, i: u64, function: [u8], is_let: bool, digest: [u8; 32]) {
+    let until = partners[i + 1]
+    // Where each argument starts.
+    let arguments: Vec<u64> = [i + 2]
+    let k = i + 2
+    while k < until {
+        if is_sign(s, all, k, '(') || is_sign(s, all, k, '{') { k = partners[k] } else if is_sign(s, all, k, ',') { arguments.push(k + 1) }
+        k += 1
+    }
+    let (has_optional, given) = (false, std.SecureMap.with_key<str, bool>(map_key(digest)))
+    for a in 0..arguments.len() - 1 {
+        if r.wrong.len() > 0 { return }
+        if is_let && a % 2 == 1 { continue }
+        let at = after_space(all, arguments[a])
+        let written = s[all[at].from..all[at].to]
+        // `[x]` is one that a caller can leave out.
+        let name: [u8] = if all[at].part == .Word { plain_name(written) } else if all[at].part == .Brackets && !is_let { trim(written[1..written.len - 1]) } else { b"" }
+        if name.len == 0 || !is_sign(s, all, after_space(all, at + 1), ',') || !is_variable_name(name, r.from) { r.wrong = "${as_text(function)} needs a name where ${quoted_piece(s, all[at])} stands. A name has letters, digits and \"_\""; return }
+        if r.from == .Typed && is_cell(name) { r.wrong = "${as_text(function)} has the name ${quoted_piece(s, all[at])}, which is a cell. Call it \"${as_text(name)}_\" or the like"; return }
+        // Excel takes more names for the same here than where it looks one up.
+        let key = alike(as_text(name))
+        if given.contains_str(key) { r.wrong = "${as_text(function)} has the name ${quoted_piece(s, all[at])} twice"; return }
+        if all[at].part == .Brackets { has_optional = true } else if has_optional { r.wrong = "LAMBDA has ${quoted_piece(s, all[at])} behind a name in brackets. What a caller can leave out comes last"; return }
+        given.insert(key, true)
+        if r.made.len() == 0 { r.made = [.None for _ in all]; r.starts = [.None for _ in all] }
+        let new = r.variables.len().to_u32()
+        r.variables.push(Variable { name: as_text(name), until, outer: .None })
+        r.made[at] = .Some(new)
+        if !is_let { r.starts[at] = .Some(new) } else if a + 2 < arguments.len() { r.starts[arguments[a + 2]] = .Some(new) }
+    }
+}
+
+/// Whether a variable can have this name, though it may read like a cell. That includes `r` and `c`, which mean a row and a column elsewhere.
+priv fn is_variable_name(name: [u8], from: Origin) -> bool {
+    for i in 0..name.len { if !is_word(name[i]) || name[i] == '$' || (name[i] == '.' && from == .Typed) { return false } }
+    !is_digit(name[0]) && name[0] != '?' && length_in_excel(name) <= 249 && unread_in(as_text(name)).is_none() && (from == .InFile || !is_truth(name))
+}
+
+priv fn start_variable(mut r: Reading, at: u32) {
+    let key = folded_text(r.variables[at.to_u64()].name)
+    r.variables[at.to_u64()].outer = r.scopes.get_cloned_str(key) ?? .None
+    r.scopes.insert(key, .Some(at))
+}
+
+/// The variable that a word at `i` means. Of two with the same name, the inner one counts.
+priv fn variable_at(mut r: Reading, written: [u8], i: u64) -> Option<u32> {
+    if r.variables.len() == 0 || starts(written, "_xleta.") { return .None }
+    if r.made[i] is .Some(at) { return .Some(at) }
+    let key = folded_text(as_text(plain_name(written)))
+    let inner = r.scopes.get_cloned_str(key) ?? return .None
+    // Those whose function has ended are forgotten, so that no other word goes past them again.
+    let is_over = false
+    while inner is .Some(at) && r.variables[at.to_u64()].until <= i { inner = r.variables[at.to_u64()].outer; is_over = true }
+    if is_over { r.scopes.insert(key, inner) }
+    inner
+}
+
+// ---- What a workbook calls things
+
+/// What a formula can name in a workbook besides its sheets and its tables, and how to find what the tables hold.
+priv struct Vocabulary {
+    links: Names
+    names: Names
+    /// What names do that can end Excel, as the constants with `reaches_in_file` say, in place of where they are.
+    reaches: Names
+    /// The areas of the tables, with the rows that an edit has added.
+    areas: Vec<Area>
+    /// The columns of all tables, each behind the place of its table, and which one of them it is.
+    columns: std.SecureMap<str, u32>
+    /// The tables that stand in each column of each sheet, from top to bottom.
+    covers: std.SecureMap<str, Vec<u32>>
+}
+
+/// The key of a workbook name in one scope (`NEW` for the whole workbook, or the number of its sheet).
+priv fn scoped_key(scope: u32, key: str) -> str { "$scope $key" }
+
+priv fn scope_of(sheet: Option<SheetId>) -> u32 { if sheet is .Some(s) { s.id } else { NEW } }
+
+/// Where a name at piece `i` looks, from what stands before `!`.
+@derive(Copy, Eq)
+priv enum NameScope {
+    /// No `!` stands in front of it.
+    Local
+    /// One sheet of this workbook, by its number.
+    OnSheet(u32)
+    /// `[0]!`, which means the workbook first.
+    ThisWorkbook
+    /// Another workbook, a row of sheets, or a sheet that this workbook doesn't have.
+    Elsewhere
+}
+
+priv fn name_scope_at(s: [u8], all: Vec<Piece>, i: u64, b: Book) -> NameScope {
+    if i < 2 { return .Local }
+    let bang = last_before(all, i)
+    if !is_sign(s, all, bang, '!') || bang == 0 { return .Local }
+    let before = bang - 1
+    let p = all[before]
+    if p.part == .Brackets {
+        let inside = s[p.from + 1..p.to - 1]
+        return if small(inside) == .Some(0) { .ThisWorkbook } else { .Elsewhere }
+    }
+    if p.part == .Quoted {
+        let name = unquoted(s[p.from..p.to])
+        if starts(name, "[0]") { name = name[3..name.len()].clone() }
+        if name.contains("[") || name.contains(":") { return .Elsewhere }
+        return if find_name(b.sheet_names, name) is .Some(at) && at != TWICE { .OnSheet(at) } else { .Elsewhere }
+    }
+    if p.part == .Word || p.part == .Number {
+        if before > 0 && all[before - 1].part == .Brackets {
+            let b_piece = all[before - 1]
+            if small(s[b_piece.from + 1..b_piece.to - 1]) != .Some(0) { return .Elsewhere }
+        }
+        if before >= 2 && is_sign(s, all, before - 1, ':') {
+            let prev = all[before - 2]
+            if (prev.part == .Word || prev.part == .Number) && !is_cell(s[prev.from..prev.to]) && find_name(b.sheet_names, as_text(s[prev.from..prev.to])).is_some() { return .Elsewhere }
+        }
+        return if find_name(b.sheet_names, as_text(s[p.from..p.to])) is .Some(at) && at != TWICE { .OnSheet(at) } else { .Elsewhere }
+    }
+    .Elsewhere
+}
+
+priv fn add_scoped_name(mut n: Names, scope: u32, name: str, at: u64) {
+    let key = scoped_key(scope, alike(name))
+    let place = if n.places.contains_str(key) { TWICE } else { at.to_u32() }
+    n.places.insert(key, place)
+}
+
+/// The name that a formula on `scope` sees, first the sheet's own and then the workbook's.
+priv fn find_visible_name(v: Vocabulary, scope: u32, name: str) -> Option<u32> {
+    let key = alike(name)
+    if v.names.places.get_cloned_str(scoped_key(scope, key)) is .Some(at) { .Some(at) } else { v.names.places.get_cloned_str(scoped_key(NEW, key)) }
+}
+
+/// The name of the workbook that `name` at piece `i` means, seen from `sheet`.
+priv fn find_name_at(v: Vocabulary, b: Book, s: [u8], all: Vec<Piece>, i: u64, sheet: SheetId, name: str) -> Option<u32> {
+    match name_scope_at(s, all, i, b) {
+        .Local => find_visible_name(v, sheet.id, name),
+        .OnSheet(target) => find_visible_name(v, target, name),
+        .ThisWorkbook => {
+            let key = alike(name)
+            if v.names.places.get_cloned_str(scoped_key(NEW, key)) is .Some(at) { .Some(at) } else { v.names.places.get_cloned_str(scoped_key(sheet.id, key)) }
+        },
+        .Elsewhere => .None,
+    }
+}
+
+priv fn vocabulary_of(mut left: Budget, b: Book) -> Vocabulary fails { FileRefusal } {
+    let what = "the names that a formula can use"
+    let v = Vocabulary { links: new_names(b.digest), names: new_names(b.digest), reaches: reaches_of(mut left, b, what)?, areas: [], columns: std.SecureMap.with_key<str, u32>(map_key(b.digest)), covers: std.SecureMap.with_key<str, Vec<u32>>(map_key(b.digest)) }
+    for i in 0..b.links.len() { keep(mut left, ENTRY + 2 * b.links[i].len(), what)?; if b.links[i].len() > 0 { add_name(mut v.links, b.links[i], i) } }
+    for i in 0..b.names.len() {
+        keep(mut left, ENTRY + 3 * b.names[i].name.len(), what)?
+        add_scoped_name(mut v.names, scope_of(b.names[i].sheet), b.names[i].name, i)
+    }
+    let tables = known_tables(b)?.list
+    for t in tables {
+        v.areas.push(t.area)
+        for name in t.columns { keep(mut left, 2 * ENTRY + 3 * name.len(), what)? }
+    }
+    let order: Vec<u32> = [i.to_u32() for i in 0..tables.len()]
+    order.sort_by_key { i => tables[i.to_u64()].area.first.row }
+    for i in order { note_table(mut v, i, tables[i.to_u64()]) }
+    v
+}
+
+/// What the names do that can end Excel, each through its own formula or the names in that one. Every name of the workbook stands in the
+/// result when any does, keyed by its sheet or `NEW`, so a harmless name on one sheet still hides a bad workbook-wide one.
+priv fn reaches_of(mut left: Budget, b: Book, what: str) -> Names fails { FileRefusal } {
+    let (out, own) = (new_names(b.digest), [n.reaches for n in b.names])
+    let found: Vec<u64> = [i for i in 0..own.len() if own[i] > 0]
+    if found.len() == 0 { return out }
+    let (known, any_local) = (new_names(b.digest), new_names(b.digest))
+    for n in b.names {
+        keep(mut left, ENTRY + n.name.len(), what)?
+        let rk = reach_key(n.name)
+        let sk = scoped_key(scope_of(n.sheet), rk)
+        known.places.insert(sk.clone(), 0)
+        out.places.insert(sk, 0)
+        if n.sheet.is_some() { any_local.places.insert(rk, 0) }
+    }
+    // Each time that a name stands in the formula of another one: which one that is, how it stands there, and the time before with the same key.
+    // `last` has the last time.
+    let (uses, last): (Vec<(u64, u32, Option<u32>)>, Names) = ([], new_names(b.digest))
+    for i in 0..b.names.len() {
+        let s: [u8] = raw_name(b, i)
+        spend(mut left, s.len, what)?
+        for use in uses_in(s, pieces(s), .None, b, known, any_local, b.digest) {
+            keep(mut left, ENTRY + use.key.len(), what)?
+            uses.push((i, use.stands, last.places.get_cloned_str(use.key)))
+            last.places.insert(use.key.clone(), (uses.len() - 1).to_u32())
+        }
+    }
+    // A name comes again when it turns out to do more, so names that use one another in a circle come to an end.
+    let any_bits = new_names(b.digest)
+    loop {
+        let at = found.pop() ?? return out
+        let rk = reach_key(b.names[at].name)
+        let sk = scoped_key(scope_of(b.names[at].sheet), rk)
+        let before = out.places.get_cloned_str(sk) ?? 0
+        let now = before | own[at]
+        if now != before {
+            out.places.insert(sk.clone(), now)
+            propagate_reaches(mut own, mut found, uses, last, sk, now)
+        }
+        if b.names[at].sheet.is_some() {
+            let ak = "any $rk"
+            let abefore = any_bits.places.get_cloned_str(ak) ?? 0
+            let anow = abefore | own[at]
+            if anow != abefore {
+                any_bits.places.insert(ak.clone(), anow)
+                propagate_reaches(mut own, mut found, uses, last, ak, anow)
+            }
+        }
+    }
+}
+
+priv fn propagate_reaches(mut own: Vec<u32>, mut found: Vec<u64>, uses: Vec<(u64, u32, Option<u32>)>, last: Names, key: str, now: u32) {
+    let use = last.places.get_cloned_str(key)
+    while use is .Some(n) {
+        let (by, stands, next) = uses[n.to_u64()]
+        let more = own[by] | passed_on(now, stands)
+        if more != own[by] { own[by] = more; found.push(by) }
+        use = next
+    }
+}
+
+/// Lets formulas name the columns of a table, whose area is known already. It stands below the tables that came before it in its columns.
+priv fn note_table(mut v: Vocabulary, number: u32, t: Table) {
+    for k in 0..t.columns.len() {
+        let key = column_key(number, t.columns[k])
+        let which = if v.columns.contains_str(key) { TWICE } else { k.to_u32() }
+        v.columns.insert(key, which)
+        let at = v.covers.ensure_str(place_of_column(t.sheet, t.area.first.column + k.to_u32()), [])
+        v.covers.push_at(at, number)
+    }
+}
+
+priv fn column_key(table: u32, name: str) -> str { "$table ${alike(name)}" }
+
+priv fn find_column(v: Vocabulary, table: u32, name: str) -> Option<u32> { v.columns.get_cloned_str(column_key(table, name)) }
+
+priv fn place_of_column(sheet: SheetId, column: u32) -> str { "${sheet.id} $column" }
+
+/// The place in `covers` of the column of a cell, and how many of its tables start above that cell or in it.
+priv fn tables_above(v: Vocabulary, sheet: SheetId, place: Place) -> Option<(u64, u64)> {
+    let at = v.covers.index_of_str_opt(place_of_column(sheet, place.column)) ?? return .None
+    let tables = v.covers.values_view()[at]
+    let (from, to): (u64, u64) = (0, tables.len())
+    while from < to { let middle = (from + to) / 2; if v.areas[tables[middle].to_u64()].first.row <= place.row { from = middle + 1 } else { to = middle } }
+    .Some((at, from))
+}
+
+/// The last table of a column that starts above a cell, or in it. Tables don't overlap, so no other one can reach that cell.
+priv fn table_above(v: Vocabulary, sheet: SheetId, place: Place) -> Option<u32> {
+    let (at, count) = tables_above(v, sheet, place) ?? return .None
+    if count > 0 { .Some(v.covers.values_view()[at][count - 1]) } else { .None }
+}
+
+/// The first row below the start of a table in which another one starts under one of its columns, and which one that is.
+priv fn next_below(v: Vocabulary, sheet: SheetId, area: Area) -> Option<(u32, u32)> {
+    let next: Option<(u32, u32)> = .None
+    for column in area.first.column..area.last.column + 1 {
+        let .Some((at, count)) = tables_above(v, sheet, Place { column, ..area.first }) else { continue }
+        let tables = v.covers.values_view()[at]
+        if count == tables.len() { continue }
+        let row = v.areas[tables[count].to_u64()].first.row
+        if !(next is .Some((first, _)) && first <= row) { next = .Some((row, tables[count])) }
+    }
+    next
+}
+
+/// The table that a cell stands in.
+priv fn table_around(v: Vocabulary, sheet: SheetId, place: Place) -> Option<u32> {
+    if table_above(v, sheet, place) is .Some(t) && v.areas[t.to_u64()].contains(place) { .Some(t) } else { .None }
+}

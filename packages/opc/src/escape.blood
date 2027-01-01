@@ -1,0 +1,63 @@
+/// Texts and values in the form that XML wants. Every character of a `str` can be written with these, and a cursor reads the
+/// same ones back, but for those that no XML can hold.
+namespace opc
+
+/// A text for the inside of an element.
+///
+/// A character that no XML can hold, such as U+0000, becomes U+FFFD, the sign for one that can't be shown. Look for them before,
+/// if your format has a way to write them.
+///
+/// ```blood
+/// assert opc.escape_text("1 < 2 & \"3\"") == "1 &lt; 2 &amp; \"3\""
+/// ```
+pub fn escape_text(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 16)
+    push_text(mut out, text)
+    out.into_str_lossy()
+}
+
+/// The same, behind what is there already. The bytes are taken for UTF-8.
+///
+/// ```blood
+/// let out = std.bytes.Bytes.new()
+/// out.push_str("<a:t>")
+/// opc.push_text(mut out, "Q&A")
+/// assert out.into_str_lossy() == "<a:t>Q&amp;A"
+/// ```
+pub fn push_text(mut out: std.bytes.Bytes, text: [u8]) { push_escaped(mut out, text, false) }
+
+/// The value of an attribute, for a place between double quotes. Tabs and line breaks are written so that they stay, because
+/// a program that reads the attribute turns plain ones into spaces.
+///
+/// ```blood
+/// assert opc.escape_attribute("\"A\"\n& B") == "&quot;A&quot;&#10;&amp; B"
+/// ```
+pub fn escape_attribute(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 16)
+    push_escaped(mut out, text, true)
+    out.into_str_lossy()
+}
+
+priv fn push_escaped(mut out: std.bytes.Bytes, s: [u8], in_attribute: bool) {
+    let from: u64 = 0
+    for i in 0..s.len {
+        let b = s[i]
+        // Most characters end here. 0xEF starts U+FFFE and U+FFFF, which no XML can hold.
+        if b > '>' && b != 0xef { continue }
+        let size: u64 = 1
+        let with = match b {
+            '&' => "&amp;", '<' => "&lt;", '>' => "&gt;",
+            '"' => if in_attribute { "&quot;" } else { continue },
+            9 => if in_attribute { "&#9;" } else { continue },
+            10 => if in_attribute { "&#10;" } else { continue },
+            // Any program that reads XML turns a plain one into a line feed.
+            13 => "&#13;",
+            0xef => if i + 2 < s.len && s[i + 1] == 0xbf && s[i + 2] >= 0xbe { size = 3; "\u{fffd}" } else { continue },
+            _ => if b < 32 { "\u{fffd}" } else { continue },
+        }
+        out.push_bytes(s[from..i])
+        out.push_str(with)
+        from = i + size
+    }
+    out.push_bytes(s[from..s.len])
+}

@@ -1,0 +1,55 @@
+/// What a file may cost at most, so that a small hostile one can't use up the memory or the time of its reader.
+namespace opc
+
+/// The limits for reading one file. An honest file passes the defaults, and a caller can change each of them.
+///
+/// They go for a `Change` of the file too. One that would take the finished file past a limit is refused when it is made, so whatever
+/// `Change.finish` gives opens again with the same limits.
+///
+/// ```blood
+/// let small = opc.Limits { file_bytes: 1048576, ..opc.Limits {} }
+/// assert small.parts == 65534
+/// ```
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    /// The file itself: 512 MB.
+    pub file_bytes: u64 = 536870912
+    /// One part, unpacked: 1 GB. A `Cursor` holds only a small piece of it at a time.
+    pub part_bytes: u64 = 1073741824
+    /// One part that is held in memory as a whole, as `Package.bytes` does: 1 GB.
+    pub whole_bytes: u64 = 1073741824
+    /// All parts together, unpacked: 2 GB.
+    pub all_bytes: u64 = 2147483648
+    /// The XML among them: also 2 GB. A lower one suits a program that reads all of it at once.
+    pub xml_bytes: u64 = 2147483648
+    /// The lists of relations among that, for a program that reads all of them: also 2 GB. The names that they can stand for may have four
+    /// times as many bytes, since a short target in a long folder means a long name.
+    pub relation_bytes: u64 = 2147483648
+    /// The list of types, and the relations of one part, unpacked: 32 MB.
+    pub list_bytes: u64 = 33554432
+    /// The relations of one part: 250,000. A sheet in Excel can have 65,530 links, and each of them is one.
+    pub relations: u64 = 250000
+    /// One tag or one stretch of text in the XML: 16 MB.
+    pub token_bytes: u64 = 16777216
+    /// Everything in the archive that has a name: 65,534. More would need Zip64.
+    pub parts: u64 = 65534
+    /// Elements inside each other: 256.
+    pub depth: u64 = 256
+    /// The elements and attributes of one part that is held at once as a `Tree`: 2 million. Each takes up to 40 bytes.
+    pub elements: u64 = 2000000
+    /// What the lists of relations take together that `Change.copy_relations` made, packed: 64 MB. A small file can have long lists, and each
+    /// copy of a part needs one more.
+    pub copied_bytes: u64 = 67108864
+}
+
+/// Limits for a host with 128 MB for everything, such as a Cloudflare Worker: a file of 20 MB.
+///
+/// ```blood
+/// assert opc.Limits.worker().file_bytes == 20971520
+/// ```
+pub fn Limits.worker() -> Limits {
+    Limits {
+        file_bytes: 20971520, part_bytes: 268435456, whole_bytes: 33554432, all_bytes: 536870912, xml_bytes: 536870912, relation_bytes: 536870912,
+        list_bytes: 8388608, relations: 100000, token_bytes: 4194304, elements: 500000, copied_bytes: 8388608, ..Limits {}
+    }
+}

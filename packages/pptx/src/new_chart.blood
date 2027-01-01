@@ -1,0 +1,226 @@
+/// New charts: columns, bars, lines and pies, each with a workbook of its own behind it.
+namespace pptx_blood
+
+/// A chart to add. It has no title, because the title of the slide says what it shows. A later version can have more fields, so end one that
+/// you write out with `..`.
+@derive(Eq, Show)
+pub struct NewChart {
+    pub kind: ChartKind
+    pub data: ChartData
+    /// How its numbers look, in the code that Excel has for it, such as `0%` or `#,##0.0`.
+    pub format: str = "General"
+    /// Whether each number stands beside what shows it.
+    pub has_labels: bool = false
+    /// Where the names of the series stand, or for a pie the categories. `.None` shows them nowhere.
+    pub legend: Option<LegendSide> = .None
+    /// The size of all its words and numbers. Without one, PowerPoint takes 18 points.
+    pub size: Option<FontSize> = .None
+    /// The bounds and step of the value axis. `.None` lets PowerPoint pick one.
+    pub scale: AxisScale = AxisScale {}
+    /// The colour of its words and numbers. `.None` leaves it to the theme.
+    pub color: Option<Color> = .None
+    /// The font of its words and numbers. `.None` leaves it to the theme.
+    pub font: Option<str> = .None
+    /// The colour of the value axis gridlines. `.None` uses a pale tint of the background.
+    pub gridlines: Option<Color> = .None
+}
+
+/// Bounds and step of the value axis of a new chart.
+@derive(Copy, Eq, Show)
+pub struct AxisScale {
+    pub min: Option<xlsx_blood.Finite> = .None
+    pub max: Option<xlsx_blood.Finite> = .None
+    pub step: Option<xlsx_blood.Finite> = .None
+}
+
+/// What a new chart draws. A later version can have more, which a `match` takes that ends with `_`.
+@derive(Copy, Eq, Show)
+pub enum ChartKind {
+    Columns(Stacking)
+    /// The first category is the upper one.
+    Bars(Stacking)
+    Lines
+    /// The parts of one series.
+    Pie
+}
+
+/// How several series share the place of a category.
+@derive(Copy, Eq, Show)
+pub enum Stacking {
+    Beside
+    Stacked
+    /// Each category is as long as the others, and shows shares of 100%.
+    Shares
+}
+
+/// Where a chart's legend stands beside the plot area.
+@derive(Copy, Eq, Show)
+pub enum LegendSide { Above, Below, Left, Right }
+
+/// Refuses a chart that can't be written, before anything changes.
+priv fn check_chart(d: Deck, c: NewChart, number: u32, shape: str) fails { FileRefusal, ChangeRefusal } {
+    let on = Option.Some(number)
+    let named = "The chart \"${opc.short(shape)}\""
+    if c.data.categories.is_empty() || c.data.series.is_empty() { fail refuse_change(.SeriesLength, on, shape, "$named needs at least one category and one series.") }
+    if c.kind == .Pie && c.data.series.len() > 1 { fail refuse_change(.SeriesLength, on, shape, "$named is a pie, which shows one series, and it has ${opc.grouped(c.data.series.len())}.") }
+    check_numbers(d.limits, c.data, on, shape)?
+    if c.scale.min is .Some(lo) && c.scale.max is .Some(hi) && lo.value() >= hi.value() { fail refuse_change(.OutOfRange, on, shape, "$named has an axis minimum that isn't below its maximum.") }
+    if c.scale.step is .Some(step) && step.value() <= 0.0 { fail refuse_change(.OutOfRange, on, shape, "$named has an axis step that isn't positive.") }
+    check_color(c.color, on, shape)?
+    if c.font is .Some(font) { check_text(font, on, shape)? }
+    check_color(c.gridlines, on, shape)?
+    if c.format != "General" && bad_format(c.format) is .Some(why) { fail refuse_change(.OutOfRange, on, shape, "$named can't show its numbers as \"${opc.short(c.format)}\". $why") }
+}
+
+/// What a chart can hold, whether it is new or not.
+priv fn check_numbers(l: Limits, data: ChartData, number: Option<u32>, shape: str) fails { FileRefusal, ChangeRefusal } {
+    let cells = (data.categories.len() + 1) * (data.series.len() + 1)
+    if cells > l.chart_cells { fail refuse_file(.TooLarge, "", 0, "These are ${opc.grouped(cells)} names and numbers. `Limits.chart_cells` allows ${opc.grouped(l.chart_cells)} for one chart.") }
+    for name in data.categories { check_name(name, number, shape)? }
+    for s in data.series {
+        check_name(s.name, number, shape)?
+        if s.fill == .Some(.Other) { fail only_read(number, shape, "colour of the kind \"Other\"") }
+    }
+}
+
+/// A name goes into a cell of the workbook too, which holds fewer characters than a slide.
+priv fn check_name(name: str, number: Option<u32>, shape: str) fails { ChangeRefusal } {
+    check_text(name, number, shape)?
+    if name.len() > CELL_BYTES { fail refuse_change(.BadText, number, shape, "The name \"${opc.short(name)}\" has ${opc.grouped(name.len())} bytes, and a cell of the workbook behind the chart has room for ${opc.grouped(CELL_BYTES)}.") }
+}
+
+priv const CELL_BYTES: u64 = 32767
+
+/// What Excel has against a format of numbers.
+priv fn bad_format(format: str) -> Option<str> {
+    let one = ChartData { categories: ["1"], series: [Series { name: "1", values: [.Some(xlsx_blood.Finite.whole(1))] }] }
+    try { let _ = first_workbook(Limits {}, one, format)?; .None } catch {
+        xlsx_blood.ChangeRefusal { message, .. } => .Some(message),
+        xlsx_blood.FileRefusal { message, .. } => .Some(message),
+        refused => .Some(refused.message()),
+    }
+}
+
+/// Makes the part of the chart and its workbook, and gives the ID by which the slide shows it.
+priv fn add_chart(mut d: Deck, b: Budget, from: u32, c: NewChart) -> str fails { FileRefusal } {
+    let made: Result<Vec<u8>, FileRefusal> = try { .Ok(first_workbook(d.limits, c.data, c.format)?) } catch {
+        xlsx_blood.ChangeRefusal { message, .. } => .Err(refuse_file(.TooLarge, "", 0, message)),
+        xlsx_blood.FileRefusal { message, .. } => .Err(refuse_file(.TooLarge, "", 0, message)),
+        refused => .Err(from_base(refused)),
+    }
+    let file = made?
+    if !b.write(file.len()) { settle(d, b)? }
+    let book = add_named(mut d, new_name(mut d, "ppt/embeddings/workbook1.xlsx")?, WORKBOOKS[0], file, .Stored)?
+    let chart = add_part(mut d, "ppt/charts/chart1.xml", "${TYPES}drawingml.chart+xml", b"")?
+    let id = relate(mut d, chart, "package", book)?
+    let x = new_draft()
+    push_chart(b, mut x, d.is_strict, c, id)
+    let xml = new_xml(d, b, name_of(d, chart), x)?.take()
+    checked(try d.change.replace(name_of(d, chart), xml))?
+    relate(mut d, from, "chart", chart)?
+}
+
+priv const CATEGORY_AXIS: u32 = 101
+priv const VALUE_AXIS: u32 = 102
+
+priv fn chart_text_xml(c: NewChart) -> (str, str) {
+    let sz = if c.size is .Some(size) { " sz=\"${size.hundredths}\"" } else { "" }
+    if c.color.is_some() || c.font.is_some() {
+        let glyphs = "${if c.color is .Some(color) { solid("a:", color) } else { "" }}${if c.font is .Some(font) { "<a:latin typeface=\"${opc.escape_attribute(font)}\"/>" } else { "" }}"
+        let block = "<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr$sz>$glyphs</a:defRPr></a:pPr><a:endParaRPr$sz>$glyphs</a:endParaRPr></a:p></c:txPr>"
+        return (block.clone(), block)
+    }
+    ("", "<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr$sz/></a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr>")
+}
+
+priv fn decimal_of(n: xlsx_blood.Finite) -> str {
+    let s = text_of(.Some(n)) ?? "0"
+    let e = s.find("e") ?? s.find("E") ?? return s
+    let power = std.num.parse_i64(s[e + 1..s.len()].clone().replace("+", "")) ?? 0
+    let sign = if s.starts_with("-") { "-" } else { "" }
+    let mantissa = s[sign.len()..e].clone()
+    let dot = mantissa.find(".") ?? mantissa.len()
+    let digits = mantissa.replace(".", "")
+    let point = dot.to_i64() + power
+    let out = sign
+    if point <= 0 { out.push("0."); for _ in 0..(-point).to_u64() { out.push("0") }; out.push(digits); return out }
+    let p = point.to_u64()
+    if p >= digits.len() { out.push(digits); for _ in digits.len()..p { out.push("0") }; return out }
+    out.push(digits[0..p])
+    out.push(".")
+    out.push(digits[p..digits.len()])
+    out
+}
+
+priv fn push_chart(b: Budget, mut x: Draft, is_strict: bool, c: NewChart, book: str) {
+    let (axis_text, space_text) = chart_text_xml(c)
+    x.put(b, "$DECLARATION<c:chartSpace xmlns:c=\"${if is_strict { C_STRICT } else { C }}\" xmlns:a=\"${if is_strict { A_STRICT } else { A }}\" xmlns:r=\"${if is_strict { R_STRICT } else { R }}\">")
+    x.put(b, "<c:date1904 val=\"0\"/><c:roundedCorners val=\"0\"/><c:chart><c:autoTitleDeleted val=\"1\"/><c:plotArea><c:layout/>")
+    let element = match c.kind { .Columns(_) | .Bars(_) => "barChart", .Lines => "lineChart", .Pie => "pieChart" }
+    x.put(b, "<c:$element>")
+    match c.kind {
+        .Columns(stacking) => x.put(b, "<c:barDir val=\"col\"/><c:grouping val=\"${grouping(stacking)}\"/><c:varyColors val=\"0\"/>"),
+        .Bars(stacking) => x.put(b, "<c:barDir val=\"bar\"/><c:grouping val=\"${grouping(stacking)}\"/><c:varyColors val=\"0\"/>"),
+        .Lines => x.put(b, "<c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>"),
+        .Pie => x.put(b, "<c:varyColors val=\"1\"/>"),
+    }
+    for i in 0..c.data.series.len() { push_new_series(b, mut x, c, i) }
+    if c.has_labels { x.put(b, "<c:dLbls><c:showLegendKey val=\"0\"/><c:showVal val=\"1\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/></c:dLbls>") }
+    match c.kind {
+        .Columns(stacking) | .Bars(stacking) => x.put(b, "<c:gapWidth val=\"75\"/>${if stacking == .Beside { "" } else { "<c:overlap val=\"100\"/>" }}"),
+        .Lines => x.put(b, "<c:marker val=\"1\"/>"),
+        .Pie => x.put(b, "<c:firstSliceAng val=\"0\"/>"),
+    }
+    if c.kind != .Pie { x.put(b, "<c:axId val=\"$CATEGORY_AXIS\"/><c:axId val=\"$VALUE_AXIS\"/>") }
+    x.put(b, "</c:$element>")
+    if c.kind != .Pie { push_axes(b, mut x, is_strict, c, axis_text) }
+    x.put(b, "</c:plotArea>")
+    if c.legend is .Some(side) { x.put(b, "<c:legend><c:legendPos val=\"${match side { .Above => "t", .Below => "b", .Left => "l", .Right => "r" }}\"/><c:layout/><c:overlay val=\"0\"/>$axis_text</c:legend>") }
+    x.put(b, "<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/><c:showDLblsOverMax val=\"0\"/></c:chart>")
+    x.put(b, "<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>$space_text")
+    x.put(b, "<c:externalData r:id=\"$book\"><c:autoUpdate val=\"0\"/></c:externalData></c:chartSpace>")
+}
+
+priv fn grouping(s: Stacking) -> str { match s { .Beside => "clustered", .Stacked => "stacked", .Shares => "percentStacked" } }
+
+priv fn push_new_series(b: Budget, mut x: Draft, c: NewChart, i: u64) {
+    let s = c.data.series[i]
+    let name = Name { prefix: "c:", names: "" }
+    let rows = c.data.categories.len().to_u32()
+    let column = i.to_u32() + 1
+    x.put(b, "<c:ser><c:idx val=\"$i\"/><c:order val=\"$i\"/>")
+    push_name(b, mut x, name, .At(Line { sheet: "$SHEET_NAME!", row: 0, column, count: 1, is_down: true }), s.name, true)
+    if s.fill is .Some(color) {
+        let fill = solid("a:", color)
+        x.put(b, if c.kind == .Lines { "<c:spPr><a:ln w=\"28575\" cap=\"rnd\">$fill<a:round/></a:ln></c:spPr>" } else { "<c:spPr>$fill<a:ln><a:noFill/></a:ln></c:spPr>" })
+    }
+    match c.kind {
+        .Columns(_) | .Bars(_) => x.put(b, "<c:invertIfNegative val=\"0\"/>"),
+        .Lines => x.put(b, "<c:marker><c:symbol val=\"none\"/></c:marker>"),
+        .Pie => {},
+    }
+    x.put(b, "<c:cat><c:strRef><c:f>")
+    x.words(b, formula_of(Line { sheet: "$SHEET_NAME!", row: 1, column: 0, count: rows, is_down: true }))
+    x.put(b, "</c:f><c:strCache>")
+    push_points(b, mut x, "c:", [.Some(one.clone()) for one in c.data.categories])
+    x.put(b, "</c:strCache></c:strRef></c:cat><c:val>")
+    push_numbers(b, mut x, name, .At(Line { sheet: "$SHEET_NAME!", row: 1, column, count: rows, is_down: true }), c.format, [if n is .Some(v) { .Some(decimal_of(v)) } else { .None } for n in s.values])
+    x.put(b, "</c:val>${if c.kind == .Lines { "<c:smooth val=\"0\"/>" } else { "" }}</c:ser>")
+}
+
+/// The two axes. Those of bars change places, and there the first category comes first from above.
+priv fn push_axes(b: Budget, mut x: Draft, is_strict: bool, c: NewChart, axis_text: str) {
+    let is_flat = c.kind is .Bars(_)
+    let shares = c.kind is .Columns(.Shares) | .Bars(.Shares)
+    let ticks = "<c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"low\"/>"
+    x.put(b, "<c:catAx><c:axId val=\"$CATEGORY_AXIS\"/><c:scaling><c:orientation val=\"${if is_flat { "maxMin" } else { "minMax" }}\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"${if is_flat { "l" } else { "b" }}\"/>")
+    x.put(b, "$ticks$axis_text<c:crossAx val=\"$VALUE_AXIS\"/><c:crosses val=\"autoZero\"/><c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"1\"/></c:catAx>")
+    let bounds = "${if c.scale.max is .Some(hi) { "<c:max val=\"${decimal_of(hi)}\"/>" } else { "" }}${if c.scale.min is .Some(lo) { "<c:min val=\"${decimal_of(lo)}\"/>" } else { "" }}"
+    let grid = if c.gridlines is .Some(color) { "<a:ln>${solid("a:", color)}</a:ln>" } else { "<a:ln w=\"6350\"><a:solidFill><a:schemeClr val=\"bg1\"><a:lumMod val=\"${if is_strict { "85%" } else { "85000" }}\"/></a:schemeClr></a:solidFill></a:ln>" }
+    x.put(b, "<c:valAx><c:axId val=\"$VALUE_AXIS\"/><c:scaling><c:orientation val=\"minMax\"/>$bounds</c:scaling><c:delete val=\"0\"/><c:axPos val=\"${if is_flat { "b" } else { "l" }}\"/>")
+    x.put(b, "<c:majorGridlines><c:spPr>$grid</c:spPr></c:majorGridlines>")
+    x.put(b, "<c:numFmt formatCode=\"${if shares { "0%" } else { opc.escape_attribute(c.format) }}\" sourceLinked=\"0\"/>$ticks$axis_text")
+    x.put(b, "<c:crossAx val=\"$CATEGORY_AXIS\"/><c:crosses val=\"${if is_flat { "max" } else { "autoZero" }}\"/><c:crossBetween val=\"between\"/>")
+    if c.scale.step is .Some(step) { x.put(b, "<c:majorUnit val=\"${decimal_of(step)}\"/>") }
+    x.put(b, "</c:valAx>")
+}

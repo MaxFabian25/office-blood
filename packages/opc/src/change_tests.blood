@@ -1,0 +1,844 @@
+namespace opc.tests
+
+/// The records of a file as (name, header and packed bytes), found without the package under test.
+fn records(file: Vec<u8>) -> Vec<(str, Vec<u8>)> {
+    let end = at_last(file, END_HEAD)
+    let count = std.bytes.load_u16_le(file, end + 10).to_u64()
+    let at = std.bytes.load_u32_le(file, end + 16).to_u64()
+    let stop = at
+    let places: Vec<u64> = []
+    let names: Vec<str> = []
+    for _ in 0..count {
+        let n = std.bytes.load_u16_le(file, at + 28).to_u64()
+        // In a record with Zip64 fields, `archive_with` puts the place behind an unknown field and the two sizes.
+        let place = std.bytes.load_u32_le(file, at + 42).to_u64()
+        places.push(if place == 0xffffffff { std.bytes.load_u64_le(file, at + 46 + n + 25) } else { place })
+        names.push(std.text.from_utf8_lossy(file.view_of()[at + 46..at + 46 + n]))
+        at += 46 + n + std.bytes.load_u16_le(file, at + 30).to_u64() + std.bytes.load_u16_le(file, at + 32).to_u64()
+    }
+    assert at == end
+    let out: Vec<(str, Vec<u8>)> = []
+    for i in 0..count {
+        // Up to the next record, so that what lies between two of them counts too.
+        let to = stop
+        for p in places { if p > places[i] && p < to { to = p } }
+        out.push((names[i].clone(), file.view_of()[places[i]..to].to_vec()))
+    }
+    out
+}
+
+fn at_last(file: Vec<u8>, needle: [u8]) -> u64 {
+    let at = file.len() - 22
+    while !std.bytes.starts_with(file.view_of()[at..file.len()], needle) { at -= 1 }
+    at
+}
+
+fn record_of(file: Vec<u8>, name: str) -> Vec<u8> {
+    for (n, bytes) in records(file) { if n == name { return bytes.clone() } }
+    []
+}
+
+/// The names of the records that aren't byte for byte the same in both files.
+fn differences(before: Vec<u8>, after: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = []
+    for (name, bytes) in records(before) { if !std.bytes.eq(bytes, record_of(after, name)) { out.push(name.clone()) } }
+    for (name, _) in records(after) { if record_of(before, name).len() == 0 { out.push(name.clone()) } }
+    out
+}
+
+/// A file with a sheet, a drawing and an image, written the way that other programs do.
+fn full_book() -> Vec<Item> {
+    book([
+        item("xl/_rels/workbook.xml.rels", relations("${relation("rId3", "worksheet", "worksheets/sheet1.xml")}\n  ${relation("rId7", "styles", "styles.xml")}")),
+        Item { sizes: .Signed, comment: "kept", ..item("xl/worksheets/sheet1.xml", "<worksheet/>") }, stored("xl/", ""),
+        item("xl/worksheets/_rels/sheet1.xml.rels", relations(relation("rId1", "image", "../media/image1.png"))),
+        item("xl/styles.xml", "<styleSheet/>"), Item { wide: true, ..stored("xl/media/image1.png", "picture") },
+    ])
+}
+
+const LIST_NAME: str = "[Content_Types].xml"
+
+test "a change that changes nothing gives back the same bytes" {
+    for wide in [false, true] {
+        let file = archive_with(full_book(), wide, "a comment")
+        assert std.bytes.eq(opc.Change.of(open(file.clone())?).finish()?, file)
+    }
+}
+
+test "a replaced part is new, and every other record is the same" {
+    for wide in [false, true] {
+        let before = archive_with(full_book(), wide, "a comment")
+        let change = opc.Change.of(open(before.clone())?)
+        change.replace(named("XL/worksheets/Sheet1.xml"), b"<worksheet>new</worksheet>")?
+        assert text_of(change.before(), "xl/worksheets/sheet1.xml")? == "<worksheet/>"
+        let after = change.finish()?
+        if !wide { assert differences(before, after) == ["xl/worksheets/sheet1.xml"] }
+        let package = open(after.clone())?
+        assert text_of(package, "xl/worksheets/sheet1.xml")? == "<worksheet>new</worksheet>"
+        // The name keeps its spelling, the record its place, and the file its comment.
+        assert [n.text() for n in package.parts()] == [n.text() for n in open(before)?.parts()]
+        assert std.bytes.eq(after.view_of()[after.len() - 9..after.len()], b"a comment")
+        for name in package.parts() { let _ = package.bytes(name)? }
+    }
+}
+
+test "a replaced part keeps its way of packing" {
+    let long = "x".repeat(1000)
+    let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    change.replace(named("xl/media/image1.png"), long)?
+    change.replace(named("xl/styles.xml"), long)?
+    let package = open(change.finish()?)?
+    assert package.packed(named("xl/media/image1.png"))?.len() == 1000
+    assert package.packed(named("xl/styles.xml"))?.len() < 50
+}
+
+test "an added part comes with its type and its relation" {
+    let before = archive_with(full_book(), false, "")
+    let change = opc.Change.of(open(before.clone())?)
+    let logo = named("xl/media/my logo#1.png")
+    // The relation can come before the part.
+    assert change.relate(named("xl/workbook.xml"), "image", logo)? == "rId8"
+    change.add(logo, "image/png", b"logo", .Stored)?
+    assert change.relate_outside(named("xl/workbook.xml"), "hyperlink", "https://example.com/?a=1&b=\"2\"")? == "rId9"
+    let after = change.finish()?
+    assert differences(before, after) == [LIST_NAME, "xl/_rels/workbook.xml.rels", "xl/media/my logo#1.png"]
+    let package = open(after)?
+    assert type_of(package, "xl/media/my logo#1.png") == "image/png"
+    let all = package.relations(named("xl/workbook.xml"))?
+    assert [r.id.clone() for r in all.all()] == ["rId3", "rId7", "rId8", "rId9"]
+    assert all.part(all.all()[2])? == logo && all.all()[2].is("image") && all.all()[2].written == "media/my%20logo%231.png"
+    assert all.all()[3].target == opc.Target.Outside("https://example.com/?a=1&b=\"2\"")
+    // What was in the lists stays as it was written.
+    let list = text_of(package, "xl/_rels/workbook.xml.rels")?
+    let old = text_of(open(before)?, "xl/_rels/workbook.xml.rels")?
+    assert list.starts_with(old[0..old.len() - 16])
+}
+
+test "a type that the extension gives already isn't written again" {
+    let before = archive_with(full_book(), false, "")
+    let change = opc.Change.of(open(before.clone())?)
+    change.add(named("customXml/item1.xml"), "application/xml", b"<a/>", .Deflated)?
+    let after = change.finish()?
+    assert differences(before, after) == ["customXml/item1.xml"]
+    assert type_of(open(after)?, "customXml/item1.xml") == "application/xml"
+    // Neither is the one that a part has.
+    let same = opc.Change.of(open(before.clone())?)
+    same.retype(named("xl/workbook.xml"), same.content_type(named("xl/workbook.xml")) ?? "")?
+    assert same.finish()? == before
+}
+
+test "the parts that changed are named, with the lists that follow from them" {
+    let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    assert opc.Change.of(open(archive_with(full_book(), false, ""))?).finish_with_names()?.changed_parts == []
+    let book = named("xl/workbook.xml")
+    change.replace(book, b"<w/>")?
+    change.add(named("xl/media/a.png"), "image/png", b"1", .Stored)?
+    let _ = change.relate(book, "image", named("xl/media/a.png"))?
+    change.add(named("xl/taken-back.xml"), "a/b", b"1", .Stored)?
+    change.remove(named("xl/taken-back.xml"))?
+    change.remove(named("xl/styles.xml"))?
+    change.remove(named("xl/media/image1.png"))?
+    change.add(named("xl/media/image1.png"), "image/png", b"another", .Stored)?
+    let before = archive_with(full_book(), false, "")
+    let done = change.finish_with_names()?
+    assert done.changed_parts == ["[Content_Types].xml", "xl/_rels/workbook.xml.rels", "xl/media/a.png", "xl/media/image1.png", "xl/styles.xml", "xl/workbook.xml", "xl/worksheets/_rels/sheet1.xml.rels"]
+    let different = differences(before, done.file)
+    different.sort()
+    assert different == done.changed_parts
+}
+
+test "a removed part takes its type and its relations with it" {
+    let before = archive_with(full_book(), false, "")
+    let change = opc.Change.of(open(before.clone())?)
+    change.remove(named("xl/worksheets/sheet1.xml"))?
+    let after = change.finish()?
+    assert differences(before, after) == ["xl/_rels/workbook.xml.rels", "xl/worksheets/sheet1.xml", "xl/worksheets/_rels/sheet1.xml.rels"]
+    let package = open(after)?
+    assert !package.contains(named("xl/worksheets/sheet1.xml")) && !package.contains(named("xl/worksheets/_rels/sheet1.xml.rels"))
+    assert package.contains(named("xl/media/image1.png"))
+    assert [r.id.clone() for r in package.relations(named("xl/workbook.xml"))?.all()] == ["rId7"]
+    // The change says so too, before anything is written.
+    let (sheet, image) = (named("xl/worksheets/sheet1.xml"), named("xl/media/image1.png"))
+    let change = opc.Change.of(open(before.clone())?)
+    assert change.relations(sheet)?.first("image").is_some()
+    change.remove(image)?
+    assert change.relations(sheet)?.first("image").is_none()
+    // A part that comes back starts without the relations of the old one, and without those that were added to it.
+    let change = opc.Change.of(open(before.clone())?)
+    let _ = change.relate(sheet, "image", image)?
+    change.remove(sheet)?
+    change.add(sheet, "a/b", b"", .Stored)?
+    assert change.relations(sheet)?.all().len == 0
+    // The main part has a type of its own, and the package points at it.
+    let second = opc.Change.of(open(before)?)
+    second.remove(named("xl/workbook.xml"))?
+    let rest = open(second.finish()?)?
+    assert !text_of(rest, LIST_NAME)?.contains("workbook") && text_of(rest, LIST_NAME)?.contains("<Default Extension=\"xml\"")
+    assert rest.relations(opc.PartName.root())?.all().len == 0
+}
+
+/// The entries of a list of types that name a part, as the file writes them.
+fn entries(package: opc.Package) -> Vec<str> fails { opc.Refused } {
+    let out: Vec<str> = []
+    for piece in text_of(package, LIST_NAME)?.split("PartName=\"") { if !piece.starts_with("<") { out.push(piece[0..piece.find("\"") ?? 0].clone()) } }
+    out
+}
+
+test "a name has one entry in the list of types, whatever other programs left there" {
+    // Excel leaves such entries behind, and System.IO.Packaging refuses a file with two for one name.
+    let left = "<Override PartName=\"/xl/a.bin\" ContentType=\"a/b\"/><Override PartName=\"/XL/%61.bin\" ContentType=\"c/d\"></Override><Override PartName=\"/xl/_rels/a.bin.rels\" ContentType=\"e/f\"/>"
+    let twice = "<Override PartName=\"/xl/b.bin\" ContentType=\"a/b\"/><Override PartName=\"/xl/B.bin\" ContentType=\"a/b\"/><Override PartName=\"/xl/other.bin\" ContentType=\"a/b\"/>"
+    let file = archive_with([item(LIST_NAME, TYPES.replace("</Types>", "$left$twice</Types>")), item("xl/workbook.xml", "<a/>"), item("xl/b.bin", "b")], false, "")
+    for kind in ["a/b", "x/y", "application/xml"] {
+        let change = opc.Change.of(open(file.clone())?)
+        change.add(named("xl/a.bin"), kind, b"new", .Stored)?
+        let _ = change.relate(named("xl/a.bin"), "image", named("xl/b.bin"))?
+        let package = open(change.finish()?)?
+        assert type_of(package, "xl/a.bin") == kind && type_of(package, "xl/_rels/a.bin.rels") == "application/vnd.openxmlformats-package.relationships+xml"
+        assert entries(package)? == ["/xl/workbook.xml", "/xl/b.bin", "/xl/B.bin", "/xl/other.bin", "/xl/a.bin"]
+    }
+    let change = opc.Change.of(open(file.clone())?)
+    change.remove(named("xl/b.bin"))?
+    assert entries(open(change.finish()?)?)? == ["/xl/workbook.xml", "/xl/a.bin", "/XL/%61.bin", "/xl/_rels/a.bin.rels", "/xl/other.bin"]
+    let again = opc.Change.of(open(file)?)
+    again.remove(named("xl/b.bin"))?
+    again.add(named("xl/b.bin"), "x/y", b"", .Stored)?
+    again.replace(named("xl/workbook.xml"), b"<b/>")?
+    let package = open(again.finish()?)?
+    assert [e.clone() for e in entries(package)? if e.ends_with("b.bin")] == ["/xl/b.bin"]
+    // A part that only gets new bytes keeps its entry.
+    assert type_of(package, "xl/workbook.xml").ends_with("sheet.main+xml")
+}
+
+test "a part can be removed and added again, and a new one taken back" {
+    let before = archive_with(full_book(), false, "")
+    let change = opc.Change.of(open(before.clone())?)
+    let styles = named("xl/styles.xml")
+    change.remove(styles)?
+    assert refusal_of(try change.replace(styles, b"")) == "This file has no part xl/styles.xml."
+    assert refusal_of(try change.remove(styles)) == "This file has no part xl/styles.xml."
+    change.add(styles, "text/css", b"new", .Stored)?
+    assert refusal_of(try change.add(named("XL/styles.xml"), "text/css", b"", .Stored)) == "This file already has a part XL/styles.xml."
+    change.replace(styles, b"newer")?
+    let extra = named("extra.bin")
+    change.add(extra, "a/b", b"1", .Stored)?
+    let _ = change.relate(extra, "image", styles)?
+    let _ = change.relate(styles, "image", extra)?
+    change.remove(extra)?
+    let package = open(change.finish()?)?
+    assert text_of(package, "xl/styles.xml")? == "newer" && type_of(package, "xl/styles.xml") == "text/css"
+    assert !package.contains(extra) && !package.contains(named("_rels/extra.bin.rels"))
+    assert package.relations(styles)?.all().len == 0
+    // Its old relation went with the old part.
+    assert [r.id.clone() for r in package.relations(named("xl/workbook.xml"))?.all()] == ["rId3"]
+}
+
+test "a change can be read, so that a second one starts from the first" {
+    let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    let (main, sheet, image) = (named("xl/workbook.xml"), named("xl/worksheets/sheet1.xml"), named("xl/media/image1.png"))
+    for word in ["one", "two"] {
+        let bytes = change.bytes(sheet)?
+        bytes.push_bytes("<!-- $word -->")
+        change.replace(sheet, bytes)?
+    }
+    assert std.text.from_utf8_lossy(change.bytes(sheet)?) == "<worksheet/><!-- one --><!-- two -->"
+    assert std.text.from_utf8_lossy(change.before().bytes(sheet)?) == "<worksheet/>"
+    change.replace(sheet, b"<?xml version='1.0' encoding='ISO-8859-1'?><a>\xe5</a>")?
+    assert std.text.from_utf8_lossy(change.xml(sheet)?).ends_with("<a>å</a>") && change.xml(image)?.len() == 7
+    let new = named("xl/new.xml")
+    assert change.contains(named("XL/WORKBOOK.xml")) && !change.contains(new)
+    assert refusal_of(try change.bytes(new)) == "This file has no part xl/new.xml." && refusal_of(try change.relations(new)) == "This file has no part xl/new.xml."
+    change.add(new, "a/b", b"new", .Deflated)?
+    assert change.contains(new) && change.bytes(new)?.len() == 3 && change.relations(new)?.all().len == 0
+    // Relations as they will be: without the removed part, with the new one, and with what a removed or added part changes.
+    let link = change.relate_outside(main, "hyperlink", "https://example.com/?a=1&b=2")?
+    let to_new = change.relate(main, "image", new)?
+    let later = change.relate(main, "image", named("xl/later.xml"))?
+    change.unrelate(main, "rId7")?
+    change.remove(sheet)?
+    assert refusal_of(try change.bytes(sheet)) == "This file has no part xl/worksheets/sheet1.xml." && !change.contains(sheet)
+    let now = change.relations(main)?
+    assert [r.id.clone() for r in now.all()] == [link.clone(), to_new.clone(), later.clone()]
+    assert now.all()[0].target == opc.Target.Outside("https://example.com/?a=1&b=2")
+    let .Some(found) = now.by_id(to_new) else { assert false; return }
+    assert now.part(found)? == new
+    assert refusal_of(try now.part(now.all()[2])) == "xl/workbook.xml points at xl/later.xml, which isn't in the file."
+    change.add(named("xl/later.xml"), "a/b", b"", .Stored)?
+    let expected = [(r.id.clone(), r.kind.clone(), r.target.clone()) for r in change.relations(main)?.all()]
+    let root = [r.id.clone() for r in change.relations(opc.PartName.root())?.all()]
+    let package = open(change.finish()?)?
+    assert [(r.id.clone(), r.kind.clone(), r.target.clone()) for r in package.relations(main)?.all()] == expected && expected.len() == 3
+    assert [r.id.clone() for r in package.relations(opc.PartName.root())?.all()] == root && root.len() == 1
+}
+
+test "a list of relations is found whatever the spelling of its name" {
+    let old = relations(relation("rId1", "a", "workbook.xml"))
+    for name in ["xl/_rels/workbook.xml%2Erels", "xl/%5fRELS/workbook.xml%2e%72els"] {
+        let change = opc.Change.of(open(file_of([item(name, old)]))?)
+        assert refusal_of(try change.remove(named(name))).contains("is written by this package itself")
+        assert change.relate(named("xl/workbook.xml"), "image", named("xl/workbook.xml"))? == "rId2"
+        let package = open(change.finish()?)?
+        assert package.relations(named("xl/workbook.xml"))?.all().len == 2 && package.parts().len() == 3
+    }
+    // This one is a part like any other.
+    let plain = opc.Change.of(open(file_of([item("xl/_rels/workbook.xml%2Frels", old), item("xl/a_rels/b.rels", old)]))?)
+    plain.remove(named("xl/_rels/workbook.xml%2Frels"))?
+    plain.remove(named("xl/a_rels/b.rels"))?
+    assert open(plain.finish()?)?.parts().len() == 2
+}
+
+test "a new part doesn't take over relations that another program left" {
+    let left = item("xl/_rels/new.xml.rels", relations(relation("rId1", "image", "workbook.xml")))
+    for relate in [false, true] {
+        let change = opc.Change.of(open(file_of([left.clone()]))?)
+        let new = named("xl/new.xml")
+        change.add(new, "a/b", b"", .Stored)?
+        assert change.relations(new)?.all().len == 0
+        if relate { let _ = change.relate_outside(new, "hyperlink", "https://example.com")? }
+        let package = open(change.finish()?)?
+        assert [r.written.clone() for r in package.relations(new)?.all()] == if relate { ["https://example.com"] } else { [] }
+        assert package.contains(named("xl/_rels/new.xml.rels")) == relate
+    }
+}
+
+test "a relation to a missing part finds it once it is added" {
+    let change = opc.Change.of(open(file_of([item("xl/_rels/workbook.xml.rels", relations(relation("rId1", "image", "new.png")))]))?)
+    let (main, new) = (named("xl/workbook.xml"), named("xl/new.png"))
+    assert change.relations(main)?.all()[0].target == opc.Target.Missing(new.clone())
+    change.add(new, "image/png", b"", .Stored)?
+    assert change.relations(main)?.all()[0].target == opc.Target.Part(new)
+}
+
+test "a relation reaches a part whatever its name" {
+    let change = opc.Change.fresh()
+    for name in ["a b.xml", "100%.xml", "a#b?c.xml", "ø/å.xml", "x:y.xml", "a%41.xml", "\"<&>'.xml"] {
+        change.add(named(name), "a/b", b"", .Stored)?
+        let _ = change.relate(named(name), "self", named(name))?
+        let _ = change.relate(opc.PartName.root(), "a", named(name))?
+    }
+    let package = open(change.finish()?)?
+    let all = package.relations(opc.PartName.root())?
+    assert [all.part(r)?.text() for r in all.all()] == ["a b.xml", "100%.xml", "a#b?c.xml", "ø/å.xml", "x:y.xml", "a%41.xml", "\"<&>'.xml"]
+    for name in package.parts() {
+        assert type_of(package, name.text()) != "none"
+        if name.extension() != "xml" { continue }
+        let own = package.relations(name)?
+        assert own.part(own.all()[0])? == name
+    }
+}
+
+test "a relation can be removed alone" {
+    let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    let main = named("xl/workbook.xml")
+    change.unrelate(main, "rId3")?
+    assert refusal_of(try change.unrelate(main, "rId3")) == "xl/workbook.xml has no relation rId3."
+    let id = change.relate(main, "styles", named("xl/styles.xml"))?
+    change.unrelate(main, id)?
+    assert refusal_of(try change.unrelate(opc.PartName.root(), "x")) == "The file has no relation x."
+    let package = open(change.finish()?)?
+    assert [r.id.clone() for r in package.relations(main)?.all()] == ["rId7"]
+    assert package.contains(named("xl/worksheets/sheet1.xml"))
+}
+
+test "a change that would leave a wrong file is refused" {
+    let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    let gone = named("xl/gone.xml")
+    assert refusal_of(try change.replace(gone, b"")) == "This file has no part xl/gone.xml."
+    assert refusal_of(try change.remove(gone)) == "This file has no part xl/gone.xml."
+    assert refusal_of(try change.relate(gone, "image", gone)) == "This file has no part xl/gone.xml."
+    assert refusal_of(try change.add(opc.PartName.root(), "a/b", b"", .Stored)) == "This file has no part ."
+    assert refusal_of(try change.add(gone, "xml", b"", .Stored)) == "\"xml\" can't be the type of xl/gone.xml. A type looks like image/png."
+    // Nobody could open a file with a longer type or kind again.
+    let main = named("xl/workbook.xml")
+    assert refusal_of(try change.add(gone, "a/${"b".repeat(254)}", b"", .Stored)).ends_with(" has more than 255 bytes.")
+    assert refusal_of(try change.relate(main, "a:${"b".repeat(254)}", main)).ends_with(" because it has more than 255 bytes.")
+    for kept in [LIST_NAME, "_rels/.rels", "XL/_RELS/workbook.xml.RELS"] {
+        let sentence = "$kept is written by this package itself. Change it by adding, removing or relating parts."
+        assert refusal_of(try change.replace(named(kept), b"")) == sentence
+        assert refusal_of(try change.remove(named(kept))) == sentence
+        assert refusal_of(try change.add(named(kept), "a/b", b"", .Stored)) == sentence
+    }
+    let _ = change.relate(named("xl/workbook.xml"), "image", gone)?
+    assert refusal_of(try change.finish()) == "xl/workbook.xml points at xl/gone.xml, which isn't in the file."
+}
+
+test "lists with a prefix, or with nothing in them, get their new entries too" {
+    let types_list = "<t:Types xmlns:t=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>"
+    let file = archive_with([item(LIST_NAME, types_list), item("_rels/.rels", "<r:Relationships xmlns:r=\"$RELATIONS\"> <!-- none --> </r:Relationships>"), item("a.xml", "<a/>")], false, "")
+    let change = opc.Change.of(open(file)?)
+    let logo = named("b.png")
+    change.add(logo, "image/png", b"", .Stored)?
+    assert change.relate(opc.PartName.root(), "image", logo)? == "rId1"
+    assert change.relate(named("a.xml"), "image", logo)? == "rId1"
+    let package = open(change.finish()?)?
+    assert type_of(package, "b.png") == "image/png" && type_of(package, "_rels/a.xml.rels") == "application/vnd.openxmlformats-package.relationships+xml"
+    assert text_of(package, LIST_NAME)?.ends_with("</t:Types>")
+    assert text_of(package, "_rels/.rels")? == "<r:Relationships xmlns:r=\"$RELATIONS\"> <!-- none --> <r:Relationship Id=\"rId1\" Type=\"$OFFICE/image\" Target=\"b.png\"/></r:Relationships>"
+    assert package.relations(named("a.xml"))?.by_id("rId1").is_some()
+}
+
+test "a file of the strict form gets relations of that form" {
+    let strict = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+    let file = archive_with([
+        item(LIST_NAME, TYPES), item("xl/workbook.xml", "<a/>"), item("b.png", ""),
+        item("_rels/.rels", relations("<Relationship Id=\"rId1\" Type=\"$strict/officeDocument\" Target=\"xl/workbook.xml\"/>")),
+    ], false, "")
+    let change = opc.Change.of(open(file)?)
+    let _ = change.relate(named("xl/workbook.xml"), "image", named("b.png"))?
+    assert change.before().is_strict()? && !open(file_of([]))?.is_strict()? && !opc.Change.fresh().before().is_strict()?
+    assert text_of(open(change.finish()?)?, "xl/_rels/workbook.xml.rels")?.contains("Type=\"$strict/image\" Target=\"../b.png\"")
+}
+
+test "a copy of a part gets its relations with the same IDs" {
+    let list = [
+        relation("rId3", "image", "/xl/media/image1.png"), relation("rId9", "slide", "sheet1.xml#Sheet2!A1"), relation("rId4", "self", "#Sheet2!A1"),
+        relation("x&amp;y", "gone", "../gone.xml#a"), relation("rId12", "notes", "../styles.xml"), relation("rId20", "comments", "../media/image1.png"),
+        "<Relationship Id=\"rId5\" Type=\"$OFFICE/hyperlink\" Target=\"https://example.com/?a=1&amp;b=2#c\" TargetMode=\"External\"/>",
+        "<Relationship Type=\"$OFFICE/nameless\" Target=\"sheet1.xml\"/>", relation("bad", "bad", "http://example.com"),
+    ]
+    let sheet = named("xl/worksheets/sheet1.xml")
+    let items: Vec<Item> = []
+    for x in full_book() { if !std.bytes.eq(x.name.view_of(), b"xl/worksheets/_rels/sheet1.xml.rels") { items.push(x.clone()) } }
+    let joined = ""
+    for x in list { joined.push(x) }
+    items.push(item("xl/worksheets/_rels/sheet1.xml.rels", relations(joined)))
+    let before = archive_with(items, false, "")
+    let change = opc.Change.of(open(before.clone())?)
+    let (copy, notes, new_notes) = (named("xl/copies/deep/sheet 2.xml"), named("xl/styles.xml"), named("xl/copies/styles.xml"))
+    for (from, new) in [(sheet.clone(), copy.clone()), (notes.clone(), new_notes.clone())] {
+        change.add_packed(new, change.content_type(from) ?? "", change.packed(from)?)?
+    }
+    let moved = std.BTreeMap.new<opc.PartName, opc.PartName>()
+    moved.insert(named("XL/styles.xml"), new_notes.clone())
+    change.copy_relations(sheet, copy, moved, ["rId20", "not there"])?
+    assert change.relate(copy, "image", notes)? == "rId14"
+    let expected = [(r.id.clone(), r.kind.clone(), r.target.clone(), r.written.clone()) for r in change.relations(copy)?.all()]
+    let after = change.finish()?
+    assert differences(before, after) == ["xl/copies/deep/_rels/sheet 2.xml.rels", "xl/copies/deep/sheet 2.xml", "xl/copies/styles.xml"]
+    let copied = open(after)?.relations(copy)?
+    assert [(r.id.clone(), r.kind.clone(), r.target.clone(), r.written.clone()) for r in copied.all()] == expected
+    assert [(r.id.clone(), r.kind.replace("$OFFICE/", ""), r.written.clone()) for r in copied.all()] == [
+        ("rId3", "image", "../../media/image1.png"), ("rId9", "slide", "../../worksheets/sheet1.xml#Sheet2!A1"), ("rId4", "self", "#Sheet2!A1"),
+        ("x&y", "gone", "../../gone.xml#a"), ("rId12", "notes", "../styles.xml"), ("rId5", "hyperlink", "https://example.com/?a=1&b=2#c"),
+        ("rId13", "nameless", "../../worksheets/sheet1.xml"), ("bad", "bad", "http://example.com"), ("rId14", "image", "../../styles.xml"),
+    ]
+    assert [r.target.clone() for r in copied.all()] == [
+        .Part(named("xl/media/image1.png")), .Part(sheet.clone()), .Part(copy), .Missing(named("xl/gone.xml")), .Part(new_notes), .Outside("https://example.com/?a=1&b=2#c"),
+        .Part(sheet), .Bad("http://example.com"), .Part(notes),
+    ]
+}
+
+test "relations are copied as they are now, and all of them or none" {
+    let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    let (main, sheet, new) = (named("xl/workbook.xml"), named("xl/worksheets/sheet1.xml"), named("xl/new.xml"))
+    let none = std.BTreeMap.new<opc.PartName, opc.PartName>()
+    change.remove(sheet)?
+    let link = change.relate_outside(main, "hyperlink", "https://example.com")?
+    assert refusal_of(try change.copy_relations(main, new, none, [])) == "This file has no part xl/new.xml." && refusal_of(try change.copy_relations(new, main, none, [])) == "This file has no part xl/new.xml."
+    change.add(new, "a/b", b"", .Stored)?
+    assert change.relate(new, "image", main)? == "rId1"
+    change.copy_relations(main, new, none, [])?
+    assert [r.id.clone() for r in change.relations(new)?.all()] == ["rId1", "rId7", link.clone()]
+    // The second ID is new, and the first one is taken.
+    let _ = change.relate(main, "image", new)?
+    change.unrelate(main, link)?
+    assert refusal_of(try change.copy_relations(main, new, none, [])) == "xl/new.xml has a relation rId7 already. Copy the relations of another part before you add new ones."
+    assert change.relations(new)?.all().len == 3
+    // A target of the copy has to be there at the end, as any other.
+    let moved = std.BTreeMap.new<opc.PartName, opc.PartName>()
+    moved.insert(named("xl/styles.xml"), named("xl/later.xml"))
+    let other = named("xl/other.xml")
+    change.add(other, "a/b", b"", .Stored)?
+    change.copy_relations(main, other, moved, [])?
+    // Beside a relation of its own, a part gets each copy alone, and that one follows the moved part too.
+    let beside = named("xl/beside.xml")
+    change.add(beside, "a/b", b"", .Stored)?
+    let _ = change.relate(beside, "image", main)?
+    change.copy_relations(main, beside, moved, [])?
+    assert change.relations(beside)?.by_id("rId7") is .Some(r) && r.target == opc.Target.Missing(named("xl/later.xml"))
+    assert refusal_of(try change.finish()) == "xl/other.xml points at xl/later.xml, which isn't in the file."
+}
+
+test "a copied relation asks for its part at the end too" {
+    for comes in [true, false] {
+        let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+        let (first, second, later) = (named("xl/first.xml"), named("xl/second.xml"), named("xl/later.xml"))
+        for part in [first.clone(), second.clone()] { change.add(part, "a/b", b"", .Stored)? }
+        let _ = change.relate(first, "image", later)?
+        change.copy_relations(first, second, std.BTreeMap.new<opc.PartName, opc.PartName>(), [])?
+        change.remove(first)?
+        if comes { change.add(later, "a/b", b"", .Stored)? }
+        assert refusal_of(try change.finish()) == (if comes { "" } else { "xl/second.xml points at xl/later.xml, which isn't in the file." })
+    }
+}
+
+test "a relation that leads to nothing is copied from copy to copy" {
+    let items: Vec<Item> = []
+    for x in full_book() { if !std.bytes.eq(x.name.view_of(), b"xl/worksheets/_rels/sheet1.xml.rels") { items.push(x.clone()) } }
+    items.push(item("xl/worksheets/_rels/sheet1.xml.rels", relations("${relation("rId1", "image", "../media/image1.png")}${relation("rId2", "gone", "../gone.xml")}")))
+    for comes in [false, true] {
+        let change = opc.Change.of(open(archive_with(items, false, ""))?)
+        let (from, gone, late) = (named("xl/worksheets/sheet1.xml"), named("xl/gone.xml"), named("xl/late.xml"))
+        for name in ["xl/a.xml", "xl/b.xml", "xl/c.xml"] {
+            let copy = named(name)
+            change.add(copy, "a/b", b"", .Stored)?
+            change.copy_relations(from, copy, std.BTreeMap.new<opc.PartName, opc.PartName>(), [])?
+            // One that a copy gets by itself has to lead somewhere at the end, and so does each copy of it.
+            if name == "xl/a.xml" { let _ = change.relate(copy, "image", late)? }
+            from = copy
+        }
+        assert change.relations(from)?.by_id("rId2") is .Some(r) && r.target == .Missing(gone.clone())
+        if comes { change.add(late, "a/b", b"", .Stored)? }
+        let done = try change.finish()
+        if comes { assert open(done?)?.relations(from)?.by_id("rId2") is .Some(r) && r.target == .Missing(gone.clone()) }
+        else { assert refusal_of(move done) == "xl/a.xml points at xl/late.xml, which isn't in the file." }
+    }
+}
+
+/// A file with a sheet that has these relations.
+fn sheet_with(list: str) -> Vec<u8> {
+    let items: Vec<Item> = []
+    for x in full_book() { if !std.bytes.eq(x.name.view_of(), b"xl/worksheets/_rels/sheet1.xml.rels") { items.push(x.clone()) } }
+    items.push(item("xl/worksheets/_rels/sheet1.xml.rels", relations(list)))
+    archive_with(items, false, "")
+}
+
+fn listed(change: opc.Change, part: opc.PartName) -> str fails { opc.Refused } { std.text.join(["${r.id}>${r.written}" for r in change.relations(part)?.all()], " ") }
+
+test "a copied list can be changed as any other" {
+    let none = std.BTreeMap.new<opc.PartName, opc.PartName>()
+    let sheet = named("xl/worksheets/sheet1.xml")
+    let change = opc.Change.of(open(sheet_with("${relation("rId1", "image", "../media/image1.png")}${relation("rId2", "gone", "../gone.xml")}${relation("rId3", "styles", "../styles.xml")}"))?)
+    let (copy, next, extra) = (named("xl/worksheets/copy.xml"), named("xl/next.xml"), named("xl/extra.xml"))
+    for part in [copy.clone(), next.clone(), extra.clone()] { change.add(part, "a/b", b"", .Deflated)? }
+    change.copy_relations(sheet, copy, none, [])?
+    assert listed(change, copy)? == "rId1>../media/image1.png rId2>../gone.xml rId3>../styles.xml"
+    // One of the old ones goes, a new one comes, and a copy of the copy gets both.
+    change.unrelate(copy, "rId1")?
+    assert change.relate(copy, "image", extra)? == "rId4" && change.relate_once(copy, "styles", named("xl/styles.xml"))? == "rId3"
+    assert refusal_of(try change.unrelate(copy, "rId1")) == "xl/worksheets/copy.xml has no relation rId1."
+    change.copy_relations(copy, next, none, ["rId3"])?
+    assert listed(change, copy)? == "rId2>../gone.xml rId3>../styles.xml rId4>../extra.xml" && listed(change, next)? == "rId2>gone.xml rId4>extra.xml"
+    // A part takes the relations to it along, also from a copy, and one with the same name gets none of them.
+    change.remove(extra)?
+    change.add(extra, "a/b", b"", .Deflated)?
+    assert listed(change, copy)? == "rId2>../gone.xml rId3>../styles.xml" && listed(change, next)? == "rId2>gone.xml"
+    // A second copy goes to a part that has some already.
+    change.copy_relations(sheet, next, none, ["rId2"])?
+    assert listed(change, next)? == "rId2>gone.xml rId1>media/image1.png rId3>styles.xml"
+    // A part with the name of one that went starts without its relations.
+    change.remove(copy)?
+    change.add(copy, "a/b", b"", .Deflated)?
+    assert listed(change, copy)? == ""
+    change.copy_relations(sheet, copy, none, ["rId1", "rId2"])?
+    let package = open(change.finish()?)?
+    let written: Vec<str> = [r.written.clone() for r in package.relations(next)?.all()]
+    assert written == ["gone.xml", "media/image1.png", "styles.xml"] && package.relations(copy)?.all().len == 1
+}
+
+test "a file of stored parts gets a copied list that is stored too" {
+    let sheet = named("xl/worksheets/sheet1.xml")
+    let change = opc.Change.of(open(sheet_with(relation("rId1", "image", "../media/image1.png")))?)
+    let copy = named("xl/worksheets/copy.xml")
+    change.add(copy, "a/b", b"", .Stored)?
+    change.copy_relations(sheet, copy, std.BTreeMap.new<opc.PartName, opc.PartName>(), [])?
+    let package = open(change.finish()?)?
+    let list = named("xl/worksheets/_rels/copy.xml.rels")
+    assert package.packed(list)?.len() == package.size(list)? && package.relations(copy)?.all().len == 1
+}
+
+test "a part that was replaced after a copy of its relation goes from the copy too" {
+    let none = std.BTreeMap.new<opc.PartName, opc.PartName>()
+    let (sheet, copy, image) = (named("xl/worksheets/sheet1.xml"), named("xl/worksheets/copy.xml"), named("xl/media/image1.png"))
+    let change = opc.Change.of(open(sheet_with(relation("rId1", "image", "../media/image1.png")))?)
+    if !change.contains(image) { change.add(image, "image/png", b"one", .Stored)? }
+    change.add(copy, "a/b", b"", .Deflated)?
+    change.copy_relations(sheet, copy, none, [])?
+    let file = change.finish()?
+    let change = opc.Change.of(open(file)?)
+    let other = named("xl/worksheets/other.xml")
+    change.add(other, "a/b", b"", .Deflated)?
+    change.copy_relations(sheet, other, none, [])?
+    change.replace(image, b"two")?
+    change.remove(image)?
+    assert change.relations(other)?.all().len == 0 && change.relations(sheet)?.all().len == 0
+    assert open(change.finish()?)?.relations(other)?.all().len == 0
+}
+
+test "all copied lists together have a limit" {
+    let none = std.BTreeMap.new<opc.PartName, opc.PartName>()
+    let sheet = named("xl/worksheets/sheet1.xml")
+    let file = sheet_with(relation("rId1", "image", "../media/image1.png"))
+    let small = opc.Limits { copied_bytes: 1000, ..opc.Limits {} }
+    let change = opc.Change.of(opc.Package.open(file, small)?)
+    let count: u64 = 0
+    let said = ""
+    for i in 0..20 {
+        let copy = named("xl/worksheets/copy$i.xml")
+        change.add(copy, "a/b", b"", .Deflated)?
+        said = refusal_of(try change.copy_relations(sheet, copy, none, []))
+        if said.len() > 0 { break }
+        count += 1
+        // What goes makes room again.
+        if i == 0 { for _ in 0..20 { change.remove(copy)?; change.add(copy, "a/b", b"", .Deflated)?; change.copy_relations(sheet, copy, none, [])? } }
+        // So does a list whose relations all went before the next copy.
+        if i == 0 { for _ in 0..20 { change.unrelate(copy, "rId1")?; change.copy_relations(sheet, copy, none, [])? } }
+    }
+    assert count > 2 && count < 20 && said == "The copies of relations in this change take more than 1,000 bytes together. Finish the file and go on with the new one, or allow more with `Limits.copied_bytes`."
+    // The relations of a part that has some already count too.
+    let other = opc.Change.of(opc.Package.open(sheet_with(relation("rId1", "image", "x${"y".repeat(600)}")), small)?)
+    let copy = named("xl/copy.xml")
+    other.add(copy, "a/b", b"", .Deflated)?
+    let _ = other.relate_outside(copy, "hyperlink", "a")?
+    other.unrelate(copy, "rId1")?
+    let _ = other.relate_outside(copy, "hyperlink", "a")?
+    assert refusal_of(try other.copy_relations(sheet, copy, none, [])).starts_with("The copies of relations in this change take more than 1,000 bytes")
+}
+
+fn ids(change: opc.Change) -> str fails { opc.Refused } { std.text.join([r.id.clone() for r in change.relations(named("xl/workbook.xml"))?.all()], " ") }
+
+test "many relations go at once, or none of them" {
+    let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    let main = named("xl/workbook.xml")
+    let (first, second) = (change.relate(main, "image", named("xl/media/image1.png"))?, change.relate_outside(main, "hyperlink", "https://example.com/")?)
+    assert refusal_of(try change.unrelate_all(main, ["rId3", first.clone(), "x"])) == "xl/workbook.xml has no relation x."
+    assert ids(change)? == "rId3 rId7 $first $second"
+    change.unrelate_all(main, [second.clone(), "rId3", second.clone(), "rId3"])?
+    assert ids(change)? == "rId7 $first" && refusal_of(try change.unrelate_all(main, [first.clone(), "rId3"])) == "xl/workbook.xml has no relation rId3."
+    change.unrelate_all(main, [])?
+    assert ids(change)? == "rId7 $first" && change.relate(main, "image", main)? != second
+}
+
+test "a part is related once to another one, however often that is asked" {
+    let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    let (main, sheet, image) = (named("xl/workbook.xml"), named("xl/worksheets/sheet1.xml"), named("xl/media/image1.png"))
+    assert change.relate_once(sheet, "image", named("XL/media/image1.png"))? == "rId1"
+    let id = change.relate_once(main, "image", image)?
+    assert change.relate_once(main, "image", image)? == id && change.relate_once(main, "worksheet", image)? != id && change.relations(main)?.all().len == 4
+    // One that goes isn't given again, whether it goes alone or with its part.
+    change.unrelate(main, id)?
+    let next = change.relate_once(main, "image", image)?
+    assert change.relations(main)?.by_id(next) is .Some(r) && r.target == .Part(image.clone())
+    let new = named("xl/new.png")
+    change.add(new, "image/png", b"", .Stored)?
+    let _ = change.relate_once(main, "image", new)?
+    change.remove(new)?
+    change.add(new, "image/png", b"", .Stored)?
+    let again = change.relate_once(main, "image", new)?
+    assert open(change.finish()?)?.relations(main)?.by_id(again) is .Some(r) && r.target == .Part(new)
+}
+
+test "many parts go at once, or none of them" {
+    let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    let (main, sheet, image, new) = (named("xl/workbook.xml"), named("xl/worksheets/sheet1.xml"), named("xl/media/image1.png"), named("xl/new.xml"))
+    change.add(new, "a/b", b"", .Stored)?
+    let (_, to_image) = (change.relate(main, "sheet", new)?, change.relate(new, "image", image)?)
+    assert refusal_of(try change.remove_all([sheet.clone(), named("xl/x.xml")])) == "This file has no part xl/x.xml."
+    assert change.contains(sheet) && change.relations(new)?.by_id(to_image).is_some()
+    change.remove_all([sheet.clone(), new.clone(), sheet.clone()])?
+    assert !change.contains(sheet) && !change.contains(new) && [r.id.clone() for r in change.relations(main)?.all()] == ["rId7"]
+    let package = open(change.finish()?)?
+    assert std.text.join([p.text() for p in package.parts()], " ") == "_rels/.rels xl/workbook.xml xl/_rels/workbook.xml.rels xl/styles.xml xl/media/image1.png"
+}
+
+test "relations of several parts go together, or none of them" {
+    let file = archive_with(full_book(), false, "")
+    let (main, sheet, image) = (named("xl/workbook.xml"), named("xl/worksheets/sheet1.xml"), named("xl/media/image1.png"))
+    let start = related_book(file, opc.Limits {})?
+    let whole = start.0.finish()?
+    // Room for exactly what is there with the two new relations, so that a wrong count afterwards shows.
+    let lists = open(whole.clone())?
+    let room = lists.size(named("_rels/.rels"))? + lists.size(named("xl/_rels/workbook.xml.rels"))? + lists.size(named("xl/worksheets/_rels/sheet1.xml.rels"))?
+    let (change, first, second) = related_book(file, opc.Limits { relation_bytes: room, ..opc.Limits {} })?
+    let before = (listed(change, main)?, listed(change, sheet)?)
+    // The main part is there twice: what goes first comes back last.
+    assert refusal_of(try change.unrelate_each([(main.clone(), [first.clone(), "rId3"]), (sheet.clone(), ["rId1", second.clone()]), (main.clone(), ["rId7"]), (sheet.clone(), ["x"])])) == "xl/worksheets/sheet1.xml has no relation x."
+    assert (listed(change, main)?, listed(change, sheet)?) == before
+    assert refusal_of(try change.relate_outside(main, "hyperlink", "")).contains("The lists of relations in this file unpack to more than")
+    assert change.relate_once(main, "image", image)? == first
+    change.unrelate_each([(main.clone(), [first.clone(), "rId3"]), (sheet.clone(), [second.clone()])])?
+    assert listed(change, main)?.split(" ").len() == 1 && !listed(change, sheet)?.contains(second)
+    // What went makes room.
+    let _ = change.relate_outside(main, "hyperlink", "")?
+    let (again, _, _) = related_book(file, opc.Limits { relation_bytes: room, ..opc.Limits {} })?
+    assert refusal_of(try again.unrelate_each([(main.clone(), [first.clone(), "rId3"]), (sheet.clone(), ["x"])])) != ""
+    assert std.bytes.eq(again.finish()?, whole)
+}
+
+/// A change with a new relation of the workbook and one of its sheet.
+fn related_book(file: Vec<u8>, limits: opc.Limits) -> (opc.Change, str, str) fails { opc.Refused } {
+    let change = opc.Change.of(opc.Package.open(file.clone(), limits)?)
+    let first = change.relate_once(named("xl/workbook.xml"), "image", named("xl/media/image1.png"))?
+    let second = change.relate_outside(named("xl/worksheets/sheet1.xml"), "hyperlink", "https://example.com/")?
+    (change, first, second)
+}
+
+test "asking for a relation adds none" {
+    let file = archive_with(full_book(), false, "")
+    let change = opc.Change.of(open(file.clone())?)
+    let (main, sheet, image) = (named("xl/workbook.xml"), named("xl/worksheets/sheet1.xml"), named("xl/media/image1.png"))
+    assert change.related(sheet, "image", image)? == .Some("rId1") && change.related(main, "image", image)?.is_none()
+    assert std.bytes.eq(change.finish()?, file)
+    let now = opc.Change.of(open(file)?)
+    let id = now.relate_once(main, "image", image)?
+    assert now.related(main, "image", image)? == .Some(id.clone()) && now.related(main, "sheet", image)?.is_none()
+    now.unrelate(main, id)?
+    assert now.related(main, "image", image)?.is_none()
+    // A relation that is made after the answer "none" is found, and a second one doesn't take its place.
+    let first = now.relate(main, "image", image)?
+    let second = now.relate(main, "image", image)?
+    assert first != second && now.related(main, "image", image)? == .Some(first)
+}
+
+test "the size of a part is the one of now" {
+    let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    let (sheet, new) = (named("xl/worksheets/sheet1.xml"), named("xl/new.xml"))
+    assert change.size(sheet)? == change.bytes(sheet)?.len()
+    assert refusal_of(try change.size(new)) == "This file has no part xl/new.xml."
+    change.replace(sheet, b"<s/>")?
+    change.add(new, "a/b", b"12345", .Deflated)?
+    assert (change.size(sheet)?, change.size(new)?) == (4, 5)
+    change.remove_all([sheet.clone(), new.clone()])?
+    assert refusal_of(try change.size(sheet)) == "This file has no part xl/worksheets/sheet1.xml." && refusal_of(try change.size(new)) == "This file has no part xl/new.xml."
+}
+
+fn type_now(change: opc.Change, part: opc.PartName) -> str { change.content_type(part) ?? "no/type" }
+
+test "a part gets another type and stays as it is" {
+    let before = archive_with(full_book(), false, "")
+    let change = opc.Change.of(open(before.clone())?)
+    let (main, sheet, image) = (named("XL/workbook.xml"), named("xl/worksheets/sheet1.xml"), named("xl/new.png"))
+    let old = type_now(change, main)
+    change.retype(main, "a/b")?
+    assert type_now(change, named("xl/workbook.xml")) == "a/b" && type_of(change.before(), "xl/workbook.xml") == old
+    change.retype(sheet, "c&d/e")?
+    change.add(image, "image/png", b"", .Stored)?
+    change.retype(image, "image/x")?
+    assert type_now(change, image) == "image/x"
+    change.replace(sheet, b"<new/>")?
+    assert type_now(change, sheet) == "c&d/e"
+    let after = change.finish()?
+    assert differences(before, after) == [LIST_NAME, "xl/worksheets/sheet1.xml", "xl/new.png"]
+    let package = open(after.clone())?
+    assert [type_of(package, x) for x in ["xl/workbook.xml", "xl/worksheets/sheet1.xml", "xl/new.png", "xl/styles.xml"]] == ["a/b", "c&d/e", "image/x", "application/xml"]
+    assert entries(package)? == ["/xl/new.png", "/xl/workbook.xml", "/xl/worksheets/sheet1.xml"]
+    // The type of the extension needs no entry, and a type that a part has already changes nothing.
+    let again = opc.Change.of(package)
+    again.retype(main, "application/xml")?
+    assert entries(open(again.finish()?)?)? == ["/xl/new.png", "/xl/worksheets/sheet1.xml"]
+    let same = opc.Change.of(open(after.clone())?)
+    same.retype(main, "c/d")?
+    same.retype(main, "a/b")?
+    same.retype(sheet, "c&d/e")?
+    assert std.bytes.eq(same.finish()?, after)
+    // It goes with the part.
+    let gone = opc.Change.of(open(after)?)
+    gone.retype(sheet, "x/y")?
+    gone.remove(sheet)?
+    assert type_now(gone, sheet) == "no/type" && refusal_of(try gone.retype(sheet, "x/y")) == "This file has no part xl/worksheets/sheet1.xml."
+    assert refusal_of(try gone.retype(main, "xml")) == "\"xml\" can't be the type of XL/workbook.xml. A type looks like image/png."
+    assert refusal_of(try gone.retype(named(LIST_NAME), "x/y")).contains("is written by this package itself")
+    assert entries(open(gone.finish()?)?)? == ["/xl/new.png", "/xl/workbook.xml"]
+}
+
+/// The type of a part and its text, as a copy of it in another file has them.
+fn as_now(c: opc.Change, part: opc.PartName) -> str fails { opc.Refused } {
+    let to = opc.Change.fresh()
+    to.add_packed(named("a.b"), type_now(c, part), c.packed(part)?)?
+    let package = open(to.finish()?)?
+    "${type_of(package, "a.b")} ${text_of(package, "a.b")?}"
+}
+
+test "the packed bytes of a part are those of now" {
+    let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    let (sheet, image) = (named("xl/worksheets/sheet1.xml"), named("xl/media/image1.png"))
+    assert as_now(change, sheet)? == "application/xml <worksheet/>" && as_now(change, image)? == "no/type picture"
+    change.replace(sheet, b"<new/>")?
+    change.add(named("xl/more.bin"), "a/b", b"more", .Deflated)?
+    assert as_now(change, sheet)? == "application/xml <new/>" && as_now(change, named("xl/more.bin"))? == "a/b more"
+    assert std.text.from_utf8_lossy(change.bytes(sheet)?) == "<new/>"
+    change.remove(sheet)?
+    assert refusal_of(try change.packed(sheet)) == "This file has no part xl/worksheets/sheet1.xml." && type_now(change, sheet) == "no/type"
+}
+
+test "a free name counts up from the one that is given" {
+    let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    for x in [
+        ("xl/media/image1.png", "xl/media/image2.png"), ("xl/media/IMAGE1.PNG", "xl/media/IMAGE2.PNG"), ("xl/media/image7.png", "xl/media/image7.png"),
+        ("xl/styles.xml", "xl/styles1.xml"), ("xl/workbook.xml", "xl/workbook1.xml"),
+    ] { assert change.free_name(named(x.0))?.text() == x.1 }
+    for name in ["xl/styles1.xml", "xl/styles2.xml", "xl/9", "xl/v2/plain", "xl/09.a.b", "xl/x12345678999999999.y"] { change.add(named(name), "a/b", b"", .Stored)? }
+    for x in [
+        ("xl/styles.xml", "xl/styles3.xml"), ("xl/9", "xl/10"), ("xl/v2/plain", "xl/v2/plain1"), ("xl/09.a.b", "xl/09.a1.b"), ("xl/x12345678999999999.y", "xl/x123456781000000000.y"),
+    ] { assert change.free_name(named(x.0))?.text() == x.1 }
+    change.remove(named("xl/styles1.xml"))?
+    assert change.free_name(named("xl/styles.xml"))?.text() == "xl/styles1.xml"
+    assert refusal_of(try change.free_name(named("_rels/.rels"))).contains("is written by this package itself")
+    let long = named("a/${"b".repeat(65533)}")
+    change.add(long, "a/b", b"", .Stored)?
+    assert refusal_of(try change.free_name(long)).ends_with("is too long for another one like it.")
+}
+
+/// A new file with a document and an image.
+fn new_book(swapped: bool) -> Vec<u8> fails { opc.Refused } {
+    let change = opc.Change.fresh()
+    let main = named("ppt/presentation.xml")
+    let image = named("ppt/media/billede ø.png")
+    if swapped { change.add(image, "image/png", b"image", .Stored)? }
+    change.add(main, "application/x+xml", b"<p/>", .Stored)?
+    if !swapped { change.add(image, "image/png", b"image", .Stored)? }
+    let _ = change.relate(opc.PartName.root(), "officeDocument", main)?
+    let _ = change.relate(main, "image", image)?
+    change.finish()?
+}
+
+test "a new part doesn't get the name that an entry can be taken for" {
+    let change = opc.Change.of(open(file_of([item("xl/./IMAGE3.png", "three"), item("xl/image2.png", "two"), item("xl//image1.png", "one")]))?)
+    assert change.free_name(named("xl/image1.png"))?.text() == "xl/image4.png"
+    let .Err(refused) = try change.add(named("xl/image1.png"), "image/png", b"new", .Stored) else { assert false; return }
+    assert refused.why is .PartExists && refused.message() == "This file has an entry that could be taken for xl/image1.png, so no new part can have that name."
+    change.add(named("xl/image4.png"), "image/png", b"new", .Stored)?
+    assert whole(change.finish()?, opc.Limits {}) == "read"
+}
+
+test "a new file has its parts in the order of their names, and no date" {
+    let file = new_book(false)?
+    let names = [name.clone() for (name, _) in records(file)]
+    assert names == [LIST_NAME, "_rels/.rels", "ppt/_rels/presentation.xml.rels", "ppt/media/billede ø.png", "ppt/presentation.xml"]
+    assert std.bytes.eq(new_book(true)?, file)
+    // 1 January 1980, no packing, and the mark for UTF-8 only where a name needs it.
+    for (name, bytes) in records(file) {
+        assert std.bytes.eq(bytes.view_of()[4..14], if name.contains("ø") { b"\x0a\0\0\x08\0\0\0\0\x21\0" } else { b"\x0a\0\0\0\0\0\0\0\x21\0" })
+    }
+    let package = open(file)?
+    assert text_of(package, LIST_NAME)? == "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Override PartName=\"/ppt/media/billede%20ø.png\" ContentType=\"image/png\"/><Override PartName=\"/ppt/presentation.xml\" ContentType=\"application/x+xml\"/></Types>"
+    assert text_of(package, "ppt/_rels/presentation.xml.rels")? == "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>${relations(relation("rId1", "image", "media/billede%20ø.png"))}"
+    assert type_of(package, "ppt/media/billede ø.png") == "image/png"
+    let of_main = package.relations(package.main_part()?)?
+    assert of_main.part(of_main.all()[0])? == named("ppt/media/billede ø.png")
+}
+
+test "a file can't get more parts than an archive holds" {
+    let change = opc.Change.fresh()
+    // The list of types is one more.
+    for i in 0..65533 { change.add(named("a/$i.xml"), "a/b", b"", .Stored)? }
+    let file = change.finish()?
+    assert open(file.clone())?.parts().len() == 65533
+    let more = opc.Change.of(open(file)?)
+    // The call that no longer fits is refused, and not `finish`, which would lose all the others.
+    let full = "The file would have more than 65,534 parts, which this package doesn't write."
+    assert refusal_of(try more.add(named("b.xml"), "a/b", b"", .Stored)) == full
+    assert refusal_of(try more.relate(named("a/1.xml"), "image", named("a/2.xml"))) == full
+    more.remove_all([named("a/1.xml"), named("a/3.xml")])?
+    more.add(named("b.xml"), "a/b", b"", .Stored)?
+    // A new list of relations takes the last place, and a second relation there needs no more.
+    let _ = more.relate(named("a/4.xml"), "image", named("a/2.xml"))?
+    let _ = more.relate(named("a/4.xml"), "image", named("a/5.xml"))?
+    assert refusal_of(try more.add(named("c.xml"), "a/b", b"", .Stored)) == full
+    // Copies of nothing need no list, and a copy of the one there does.
+    more.copy_relations(named("a/6.xml"), named("a/7.xml"), std.BTreeMap.new<opc.PartName, opc.PartName>(), [])?
+    assert refusal_of(try more.copy_relations(named("a/4.xml"), named("a/7.xml"), std.BTreeMap.new<opc.PartName, opc.PartName>(), [])) == full
+    more.remove(named("a/8.xml"))?
+    more.add(named("c.xml"), "a/b", b"", .Stored)?
+    assert open(more.finish()?)?.parts().len() == 65533
+}

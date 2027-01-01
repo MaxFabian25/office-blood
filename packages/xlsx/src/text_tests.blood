@@ -1,0 +1,51 @@
+namespace xlsx_blood
+
+fn for_file(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    push_text(mut out, text)
+    out.into_str_lossy()
+}
+
+test "an escape in a file is the character that it stands for" {
+    for x in [
+        ("a_x000D_b", "a\rb"), ("_x000a_", "\n"), ("_x0041__x0042_", "AB"), ("_x005F_x0041_", "_x0041_"), ("_xD83D__xDE00_", "😀"), ("_x00e6_", "æ"),
+        // These aren't one.
+        ("_x41_", "_x41_"), ("_X0041_", "_X0041_"), ("_x004G_", "_x004G_"), ("_x0041", "_x0041"), ("a_b", "a_b"), ("_", "_"), ("__x0041_", "_A"), ("_x0041x0042_", "_x0041x0042_"),
+        // Half of a character stands for nothing.
+        ("_xD83D_", "\u{fffd}"), ("_xD83D_x", "\u{fffd}x"), ("_xD83D__x0041_", "\u{fffd}A"), ("_xDE00_", "\u{fffd}"),
+    ] { assert unescaped(x.0) == x.1 }
+}
+
+test "a text is written so that a file can hold it" {
+    for x in [
+        ("plain æøå 😀 'quoted' \"twice\"", "plain æøå 😀 'quoted' \"twice\""), ("a & b < c > d", "a &amp; b &lt; c &gt; d"), ("a\tb\nc", "a\tb\nc"), ("a\rb", "a_x000D_b"),
+        ("\u{0}\u{7}\u{1f}", "_x0000__x0007__x001F_"), ("_x0041_", "_x005F_x0041_"), ("_x0041_x0042_", "_x005F_x0041_x005F_x0042_"), ("_x41_", "_x41_"), ("a_b_", "a_b_"),
+        ("\u{fffe}\u{ffff}\u{fffd}\u{f000}", "_xFFFE__xFFFF_\u{fffd}\u{f000}"),
+        // The escape behind them would close these.
+        ("_x0041\r", "_x005F_x0041_x000D_"), ("_x0041\u{ffff}", "_x005F_x0041_xFFFF_"), ("_x0041\n", "_x0041\n"),
+    ] {
+        assert for_file(x.0) == x.1
+        // Without `&`, what is written is read back as it was.
+        if !x.0.contains("&") { assert unescaped(for_file(x.0)) == x.0 }
+    }
+}
+
+test "any text comes back as it was" {
+    let dice = Dice { state: 11 }
+    let pieces = ["_", "x", "0", "4", "1", "D", "8", "\r", "\n", " ", "å", "😀", "\u{ffff}", "_x0041_", "_x005F_", "_xD83D_"]
+    for _ in 0..5000 {
+        let text = ""
+        for _ in 0..dice.roll(24) { text.push(pieces[dice.roll(pieces.len())]) }
+        assert unescaped(for_file(text)) == text
+    }
+}
+
+test "Excel counts in UTF-16" {
+    for x in [("", 0u64), ("abc", 3), ("æøå", 3), ("€", 1), ("😀", 2), ("a😀b", 4)] { assert length_in_excel(x.0) == x.1 }
+}
+
+test "space is cut from both ends, but not a space that doesn't break" {
+    for x in [(" \t\r\na b\n ", "a b"), ("", ""), (" \n", ""), ("\u{a0}a\u{a0}", "\u{a0}a\u{a0}")] {
+        assert std.bytes.eq(trim(x.0), x.1)
+    }
+}

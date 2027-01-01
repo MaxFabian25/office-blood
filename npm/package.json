@@ -1,0 +1,42 @@
+{
+  "name": "office-blood",
+  "version": "0.1.0",
+  "description": "Reads, changes and writes Excel and PowerPoint files in Bun, Node, a browser and a Cloudflare Worker",
+  "keywords": [
+    "excel",
+    "powerpoint",
+    "xlsx",
+    "pptx",
+    "office",
+    "wasm",
+    "effect"
+  ],
+  "homepage": "https://github.com/MaxFabian25/office-blood#readme",
+  "bugs": "https://github.com/MaxFabian25/office-blood/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MaxFabian25/office-blood.git",
+    "directory": "npm"
+  },
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./node": {
+      "types": "./node.d.ts",
+      "default": "./node.js"
+    },
+    "./office.wasm": {
+      "types": "./office.wasm.d.ts",
+      "default": "./office.wasm"
+    },
+    "./package.json": "./package.json"
+  },
+  "peerDependencies": {
+    "effect": "^4.2.2"
+  }
+}

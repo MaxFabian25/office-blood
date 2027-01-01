@@ -1,0 +1,116 @@
+/// Why a file is refused, and the sentence that says so.
+namespace opc
+
+/// The kind of a refusal, for a program. `Refused.message` has the sentence for a person. A later version can have more kinds, so
+/// end a `match` over them with `_`.
+@derive(Copy, Eq, Show)
+pub enum Why {
+    /// It isn't an Office file at all.
+    NotAPackage
+    /// It is a file from before 2007, such as `.xls`, `.doc` or `.ppt`.
+    OldFormat
+    /// It has a password.
+    Encrypted
+    /// The archive contradicts itself, or a part doesn't unpack to what the archive promises.
+    DamagedZip
+    /// The archive uses something that Office doesn't, such as another way of packing.
+    Unsupported
+    /// It is built for more than 4 GB, or a change would make it so large.
+    Zip64
+    /// It goes past one of the `Limits`, or a type, a kind or an ID in its lists is longer than any honest one.
+    TooLarge
+    /// The XML of a part isn't well formed.
+    DamagedXml
+    /// The XML has a DOCTYPE. Office refuses it, because it can make a small file unpack without an end.
+    Doctype
+    /// The XML is in an encoding other than UTF-8, UTF-16 and ISO-8859-1.
+    Encoding
+    /// Something points at a part that isn't there, or a change names one.
+    MissingPart
+    /// A relation points at something that can't be a part.
+    BadTarget
+    /// A change gives a part something that can't be a type.
+    BadType
+    /// A change adds a part that is already there, or a relation with an ID that is taken.
+    PartExists
+    /// A change touches a list that the package keeps itself: the types, or the relations of a part.
+    KeptByPackage
+}
+
+/// Why something was refused, and where.
+///
+/// ```blood
+/// let answer = try opc.Package.open(b"hello".to_vec(), opc.Limits {})
+/// if answer is .Err(refused) {
+///     assert refused.why == opc.Why.NotAPackage
+///     assert refused.message() == "This is not an Office file. It is too short for one."
+/// } else { assert false }
+/// ```
+@derive(Eq, Show)
+pub struct Refused {
+    pub why: Why
+    /// The part that it is about, or `""` for the file as a whole.
+    pub part: str
+    /// The byte in the unpacked part or, without a part, in the file.
+    pub at: u64
+    priv sentence: str
+}
+
+/// The sentence for a person: what is wrong, where, and what to do about it where something can be done.
+///
+/// ```blood
+/// let answer = try opc.Package.open([], opc.Limits { file_bytes: 0, ..opc.Limits {} })
+/// if answer is .Err(refused) { assert refused.message() == "This is not an Office file. It is empty." } else { assert false }
+/// ```
+pub fn Refused.message(r: Refused) -> str { r.sentence.clone() }
+
+priv fn refuse(why: Why, part: str, at: u64, move sentence: str) -> Refused { Refused { why, part: part.clone(), at, sentence } }
+
+/// The archive contradicts itself at a byte of the file.
+priv fn bad_zip(at: u64, what: str) -> Refused {
+    refuse(.DamagedZip, "", at, "The file is damaged at byte $at: $what.")
+}
+
+/// One part doesn't hold what the archive says about it. `@` in the sentence stands for its name.
+priv fn bad_part(part: str, what: str) -> Refused {
+    let sentence = what.replace("@", short(part))
+    refuse(.DamagedZip, part, 0, "The file is damaged: $sentence.")
+}
+
+priv fn bad_xml(part: str, at: u64, what: str) -> Refused {
+    let name = short(part)
+    refuse(.DamagedXml, part, at, "$name is damaged at byte $at: $what.")
+}
+
+/// A number for a sentence, as this package writes it.
+///
+/// ```blood
+/// assert opc.grouped(1048576) == "1,048,576"
+/// ```
+pub fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// Text from a file for a sentence: at most 80 bytes, and without anything that a terminal would act on.
+///
+/// ```blood
+/// assert opc.short("xl/a\nb.xml") == "xl/a?b.xml"
+/// ```
+pub fn short(text: str) -> str {
+    let out = ""
+    let cut = text.len() > 80
+    let head: view str = if cut { text[0..text.floor_char_boundary(80)] } else { text[0..text.len()] }
+    for c in head.chars() {
+        // Control characters, and the marks that turn the direction of the text around.
+        let hidden = c < 32 || (c >= 127 && c < 160) || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+        if hidden { out.push("?") } else { out.push_char(std.text.Char(c)) }
+    }
+    if cut { out.push("…") }
+    out
+}

@@ -1,0 +1,194 @@
+namespace opc.tests
+
+fn types(inner: str) -> str { "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">$inner</Types>" }
+
+/// A file with this list of types, and a few parts.
+fn typed(list: str) -> Vec<u8> {
+    archive_with([item("[Content_Types].xml", list), item("a.xml", "<a/>"), item("a.PNG", "x"), item("b", "x"), item("b c.xml", "<b/>")], false, "")
+}
+
+fn type_of(package: opc.Package, part: str) -> str { package.content_type(named(part)) ?? "none" }
+
+test "a part has the type of its own entry, or else that of its extension" {
+    let list = types("<Override PartName=\"/a.xml\" ContentType=\"text/one\"/><Default Extension=\"XML\" ContentType=\"text/two\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"jpg\" ContentType=\"image/jpeg\"/><Override PartName=\"/gone.xml\" ContentType=\"text/gone\"/><Override PartName=\"/b%20c.xml\" ContentType=\"text/three\"/>")
+    let package = open(typed(list))?
+    assert type_of(package, "A.xml") == "text/one"
+    assert type_of(package, "a.png") == "image/png"
+    assert type_of(package, "b") == "none"
+    assert type_of(package, "b c.xml") == "text/three"
+    assert type_of(package, "gone.xml") == "none"
+    assert [name.text() for name in package.parts()] == ["a.xml", "a.PNG", "b", "b c.xml"]
+}
+
+fn types_refusal(inner: str) -> str { whole(typed(types(inner)), opc.Limits {}) }
+
+test "a list of types that can't be right is refused" {
+    assert types_refusal("<Default Extension=\"xml\" ContentType=\"a/a\"/><Default Extension=\"xml\" ContentType=\"a/a\"/><Override PartName=\"/a.xml\" ContentType=\"b/b\"/><Override PartName=\"/A.xml\" ContentType=\"b/b\"/>") == "read"
+    assert types_refusal("<Default Extension=\"x\" ContentType=\"a/a\"/><Default Extension=\"X\" ContentType=\"b/b\"/>").contains("has two types")
+    assert types_refusal("<Override PartName=\"/a.xml\" ContentType=\"a/a\"/><Override PartName=\"/A.xml\" ContentType=\"b/b\"/>").contains(": /A.xml has two types")
+    assert types_refusal("<Default Extension=\"xml\"/>").contains("an entry has no type")
+    assert types_refusal("<Default ContentType=\"a/a\"/>").contains("an entry has no extension")
+    assert types_refusal("<Override ContentType=\"a/a\"/>").contains("an entry names no part")
+    assert types_refusal("<Other xmlns=\"urn:other\"/><Unknown ContentType=\"a/a\"/>") == "read"
+    assert whole(typed("<Types/>"), opc.Limits {}) == "[Content_Types].xml is damaged at byte 0: its first element isn't <Types>."
+    assert whole(typed("<x xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>"), opc.Limits {}).contains("its first element isn't <Types>")
+}
+
+/// A file whose main part is `xl/workbook.xml` with these relations.
+fn related(inner: str) -> Vec<u8> { file_of([item("xl/_rels/workbook.xml.rels", relations(inner)), item("xl/worksheets/sheet1.xml", "<a/>"), item("docProps/a b.xml", "<a/>")]) }
+
+/// Where a target in the relations of `xl/workbook.xml` leads.
+fn leads(target: str) -> str {
+    match try follow(related(relation("rId1", "worksheet", target))) { .Ok(text) => text, .Err(refused) => refused.message() }
+}
+
+fn follow(move file: Vec<u8>) -> str fails { opc.Refused } {
+    let all = open(move file)?.relations(named("xl/workbook.xml"))?
+    let .Some(first) = all.by_id("rId1") else { return "nothing" }
+    all.part(first)?.text()
+}
+
+test "a target is found from its source, in every way that programs write it" {
+    for target in ["worksheets/sheet1.xml", "/xl/worksheets/sheet1.xml", "./worksheets/sheet1.xml", "../xl/worksheets/sheet1.xml", "worksheets\\sheet1.xml", "WORKSHEETS/Sheet1.xml", "worksheets/sheet1.xml#A1", " worksheets/sheet1.xml ", "../../xl//worksheets/x/../sheet1.xml"] {
+        assert named(leads(target)) == named("xl/worksheets/sheet1.xml")
+    }
+    assert named(leads("../docProps/a%20b.xml")) == named("docProps/a b.xml")
+    assert leads("#Sheet2!A1") == "xl/workbook.xml"
+    // The name comes as the archive writes it.
+    assert leads("WORKSHEETS/Sheet1.xml") == "xl/worksheets/sheet1.xml"
+}
+
+test "a target that leads nowhere is refused by its name" {
+    assert leads("worksheets/sheet2.xml") == "xl/workbook.xml points at xl/worksheets/sheet2.xml, which isn't in the file."
+    assert leads("") == "xl/workbook.xml points at \"\", which can't be a part."
+    assert leads("https://example.com/a.xml") == "xl/workbook.xml points at \"https://example.com/a.xml\", which can't be a part."
+    assert leads("C:\\a.xml") == "xl/workbook.xml points at \"C:\\a.xml\", which can't be a part."
+    assert leads("a.xml?b=1") == "xl/workbook.xml points at \"a.xml?b=1\", which can't be a part."
+    assert leads("..").contains("can't be a part")
+}
+
+test "relations keep what the file says about them" {
+    let outside = "<Relationship Id=\"rId2\" Type=\"$OFFICE/hyperlink\" Target=\"https://example.com/?a=1&amp;b=2\" TargetMode=\"External\"/>"
+    let package = open(related("${relation("rId10", "worksheet", "worksheets/sheet1.xml#A1")}$outside${relation("rId1", "worksheet", "nowhere.xml")}<Relationship Type=\"$OFFICE/x\"/><Relationship Target=\"a\"/>"))?
+    let all = package.relations(named("xl/workbook.xml"))?
+    assert [r.id.clone() for r in all.all()] == ["rId10", "rId2", "rId1", "", ""]
+    assert all.all()[0].written == "worksheets/sheet1.xml#A1"
+    assert all.all()[0].target == opc.Target.Part(named("xl/worksheets/sheet1.xml"))
+    assert all.all()[1].target == opc.Target.Outside("https://example.com/?a=1&b=2")
+    assert all.all()[2].target == opc.Target.Missing(named("xl/nowhere.xml"))
+    assert all.all()[3].target == opc.Target.Bad("")
+    for (id, at) in [("rId10", 0u64), ("rId2", 1), ("rId1", 2)] {
+        let .Some(r) = all.by_id(id) else { assert false; return }
+        assert r.written == all.all()[at].written
+    }
+    assert all.by_id("rId3").is_none()
+    let .Some(first) = all.first("worksheet") else { assert false; return }
+    assert first.id == "rId10" && first.is("worksheet") && first.is("$OFFICE/worksheet") && !first.is("hyperlink")
+    assert all.first("styles").is_none()
+    let .Err(refused) = try all.part(all.all()[1]) else { assert false; return }
+    assert refused.message() == "xl/workbook.xml points at https://example.com/?a=1&b=2, which is outside of the file."
+    assert refused.why == opc.Why.BadTarget
+}
+
+test "a kind of its own is any whole address" {
+    let change = opc.Change.of(open(file_of([]))?)
+    let main = named("xl/workbook.xml")
+    for kind in ["urn:mine:thing", "https://example.com/kind", "image"] { let _ = change.relate(main, kind, main)? }
+    let package = open(change.finish()?)?
+    let all = package.relations(main)?
+    assert [r.kind.clone() for r in all.all()] == ["urn:mine:thing", "https://example.com/kind", "$OFFICE/image"]
+    assert all.first("urn:mine:thing").is_some()
+}
+
+test "relations of the strict form mean the same" {
+    let strict = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+    let package = open(archive_with([
+        item("[Content_Types].xml", TYPES), item("xl/workbook.xml", "<a/>"),
+        item("_rels/.rels", relations("<Relationship Id=\"a\" Type=\"$strict/officeDocument\" Target=\"xl/workbook.xml\"/><Relationship Id=\"b\" Type=\"$strict/extendedProperties\" Target=\"xl/workbook.xml\"/>")),
+    ], false, ""))?
+    assert package.main_part()?.text() == "xl/workbook.xml"
+    assert package.relations(opc.PartName.root())?.first("extended-properties").is_some() && package.is_strict()?
+}
+
+test "a list of relations that can't be right is refused" {
+    let cases = [
+        ("${relation("rId1", "a", "a.xml")}${relation("rId1", "b", "b.xml")}", "two relations have the ID rId1"),
+        ("<Relationship Id=\"rId1\" Type=\"a\" Target=\"b\" TargetMode=\"Sideways\"/>", "TargetMode is neither Internal nor External"),
+    ]
+    for (inner, what) in cases {
+        let .Err(refused) = try follow(related(inner)) else { assert false; return }
+        assert refused.message().starts_with("xl/_rels/workbook.xml.rels is damaged at byte ") && refused.message().contains(what)
+    }
+    assert follow(related("<Other xmlns=\"urn:x\"><Relationship xmlns=\"$RELATIONS\" Id=\"rId1\" Type=\"a\" Target=\"b\"/></Other>"))? == "nothing"
+}
+
+test "a file without a main part, and a part that isn't there, are refused" {
+    let .Err(none) = try open(archive_with([item("[Content_Types].xml", TYPES), item("a.xml", "<a/>")], false, ""))?.main_part() else { assert false; return }
+    assert none.why == opc.Why.NotAPackage && none.message() == "This is not an Office file. Nothing in it says which part is the main one."
+    let package = open(file_of([]))?
+    assert package.relations(named("xl/workbook.xml"))?.all().len == 0
+    let sentence = "This file has no part xl/other.xml."
+    let part = named("xl/other.xml")
+    assert refusal_of(try package.bytes(part)) == sentence
+    assert refusal_of(try package.size(part)) == sentence
+    assert refusal_of(try package.packed(part)) == sentence
+    assert refusal_of(try package.relations(part)) == sentence
+    assert refusal_of(try package.cursor(part, opc.Spaces.new())) == sentence
+    assert refusal_of(try package.xml(opc.PartName.root())) == "This file has no part ."
+}
+
+fn refusal_of<T>(move result: Result<T, opc.Refused>) -> str { match move result { .Ok(_) => "", .Err(refused) => refused.message() } }
+
+test "a part has only as many relations as the limits say" {
+    let file = related(relation("", "a", "worksheets/sheet1.xml").repeat(3))
+    let sentence = "xl/_rels/workbook.xml.rels has more than 2 relations, the limit for one part."
+    for (relations, says) in [(3u64, ""), (2, sentence)] {
+        let limits = opc.Limits { relations, ..opc.Limits {} }
+        assert refusal_of(try opc.Package.open(file.clone(), limits)?.relations(named("xl/workbook.xml"))) == says
+        // A removed part can be named in any list, so all of them are read.
+        let change = opc.Change.of(opc.Package.open(file.clone(), limits)?)
+        change.remove(named("docProps/a b.xml"))?
+        assert refusal_of(try change.finish()) == says
+    }
+}
+
+test "the names of all targets of a part take only as much memory as a list may" {
+    // Each target is one letter long, and its whole name has a long folder.
+    let folder = "x/".repeat(100)
+    let file = file_of([item("${folder}a.xml", "<a/>"), item("${folder}_rels/a.xml.rels", relations(relation("", "a", "b").repeat(20)))])
+    for (list_bytes, says) in [(4060u64, ""), (4000, "have names of more than 4,000 bytes together, the limit for one list.")] {
+        let package = opc.Package.open(file.clone(), opc.Limits { list_bytes, ..opc.Limits {} })?
+        let said = refusal_of(try package.relations(named("${folder}a.xml")))
+        assert if says.len() == 0 { said == "" } else { said.starts_with("The targets in x/") && said.ends_with(says) }
+    }
+}
+
+test "a target that is longer than a name can be leads nowhere" {
+    assert leads("${"a/../".repeat(13000)}worksheets/sheet1.xml") == "xl/worksheets/sheet1.xml"
+    assert leads("${"a/../".repeat(13107)}worksheets/sheet1.xml").contains("can't be a part")
+}
+
+test "a list that is too long is refused before it is unpacked" {
+    let list = relations(relation("rId1", "a", "b.xml").repeat(100))
+    let package = opc.Package.open(related(list), opc.Limits { list_bytes: 2000, ..opc.Limits {} })?
+    assert refusal_of(try package.relations(named("xl/workbook.xml"))).contains("The limit for reading it is 2,000.")
+}
+
+fn one_related(id: str, kind: str) -> str { "<Relationship Id=\"$id\" Type=\"$kind\" Target=\"a\"/>" }
+
+test "a type, a kind and an ID have as many letters as an honest one can need" {
+    let (most, more) = ("x".repeat(255), "x".repeat(256))
+    let type = "a/${"b".repeat(253)}"
+    assert type_of(open(typed(types("<Default Extension=\"xml\" ContentType=\"$type\"/>")))?, "a.xml") == type
+    // Also for a part or an extension that the file doesn't have, because each entry is read.
+    for entry in ["Default Extension=\"xml\"", "Default Extension=\"none\"", "Override PartName=\"/none\"", "Override PartName=\"/a.xml\""] {
+        assert types_refusal("<$entry ContentType=\"${type}b\"/>") == "[Content_Types].xml has a type of 256 bytes, a/${"b".repeat(78)}…. No honest one has more than 255."
+    }
+    let main = named("xl/workbook.xml")
+    assert open(related(one_related(most, most)))?.relations(main)?.by_id(most) is .Some(r) && r.kind == most
+    assert refusal_of(try open(related(one_related(more, "b")))?.relations(main)).contains(" has an ID of 256 bytes, xxx")
+    assert refusal_of(try open(related(one_related("a", more)))?.relations(main)).contains(" has a kind of relation of 256 bytes, xxx")
+    // What this package writes, it reads again.
+    let change = opc.Change.of(open(related(""))?)
+    assert refusal_of(try change.relate(main, "a:$more", main)).ends_with("can't be the kind of a relation, because it has more than 255 bytes.") && refusal_of(try change.retype(main, "a/$more")).contains(" has more than 255 bytes.")
+}

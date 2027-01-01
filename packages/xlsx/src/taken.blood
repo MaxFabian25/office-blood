@@ -1,0 +1,65 @@
+/// How Excel compares names, and which names are taken for a new sheet, table or column. Excel takes more names for the same one than a reader
+/// needs to know, and repairs a file that has two of them.
+namespace xlsx_blood
+
+/// The names that are there, each as Excel compares it.
+priv struct Taken { keys: std.SecureMap<str, bool> }
+
+priv fn no_taken(digest: [u8; 32]) -> Taken { Taken { keys: std.SecureMap.with_key<str, bool>(map_key(digest)) } }
+
+/// Whether Excel would take a new name for one that is there.
+priv fn is_taken(t: Taken, name: str) -> bool { t.keys.contains_str(alike(name)) }
+
+priv fn take_name(mut t: Taken, name: str) { t.keys.insert(alike(name), true) }
+
+/// A text that two names share when Excel takes them for the same: `Straße` and `STRASSE`, or `é` as one character and as a letter with its accent
+/// behind it. The marks of a letter are one character behind it here, whatever their order was.
+/// One that is too long has its start and a hash of all of it.
+priv fn alike(text: str) -> str {
+    let name = cut_name(text)
+    if name.len() < text.len() { "${all_alike(name)}${mark_of_rest(all_alike(text))}" } else { all_alike(text) }
+}
+
+priv fn all_alike(name: str) -> str {
+    let (out, marks): (std.bytes.Bytes, u32) = (std.bytes.Bytes.with_capacity(name.len()), 0)
+    for one in name.chars() {
+        let c: u32 = one
+        if c >= 0x80 && is_unread(c, NOTHING) { continue }
+        if c >= 0x80 && mark_in(c, MARKS) is .Some(mark) { marks += mark; continue }
+        push_marks(mut out, mut marks)
+        if c < 0x80 { let b = c.to_u8(); out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b }); continue }
+        let (first, second, more) = parts_in(c, PARTS) ?? (c, 0, 0)
+        let _ = out.push_scalar(first)
+        if second > 0 { let _ = out.push_scalar(second) }
+        marks = more
+    }
+    push_marks(mut out, mut marks)
+    out.into_str_lossy()
+}
+
+/// Writes the marks as one character of the last ones that Unicode has, which no name has a use for, and starts to count again.
+priv fn push_marks(mut out: std.bytes.Bytes, mut marks: u32) {
+    if marks > 0 { let _ = out.push_scalar(0x100000 + marks % 0x10000) }
+    marks = 0
+}
+
+priv fn mark_in(c: u32, list: [(u32, u32)]) -> Option<u32> {
+    let (from, to): (u64, u64) = (0, list.len)
+    while from < to {
+        let middle = (from + to) / 2
+        if c == list[middle].0 { return .Some(list[middle].1) }
+        if c < list[middle].0 { to = middle } else { from = middle + 1 }
+    }
+    .None
+}
+
+priv fn parts_in(c: u32, list: [(u32, u32, u32, u32)]) -> Option<(u32, u32, u32)> {
+    let (from, to): (u64, u64) = (0, list.len)
+    while from < to {
+        let middle = (from + to) / 2
+        let row = list[middle]
+        if c == row.0 { return .Some((row.1, row.2, row.3)) }
+        if c < row.0 { to = middle } else { from = middle + 1 }
+    }
+    .None
+}

@@ -1,0 +1,149 @@
+/// Decks that the tests make up.
+namespace pptx_blood
+
+const TYPE: str = "application/vnd.openxmlformats-officedocument.presentationml."
+const CHART_TYPE: str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
+const NAMES: str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\""
+
+/// One slide: the shapes in it, what follows them, and its relations. The layout is `rId1`, and the links are `rId2` and so on.
+struct Page {
+    shapes: str = ""
+    after: str = ""
+    attributes: str = ""
+    /// The kind of each relation and the part or the address that it leads to.
+    links: Vec<(str, str)> = []
+}
+
+/// A part of its own, and the kind of relation from another part that leads to it.
+struct Extra { name: str, content: str, xml: str, from: str = "", kind: str = "" }
+
+struct Made {
+    pages: Vec<Page>
+    /// What stands behind the list of slides in the presentation.
+    after: str = ""
+    layouts: Vec<(str, str)> = two_layouts()
+    parts: Vec<Extra> = []
+    kind: str = "presentation.main+xml"
+    /// Whether it says that it has the strict form.
+    is_strict: bool = false
+}
+
+fn two_layouts() -> Vec<(str, str)> { [("Title and text", TITLE_AND_TEXT), ("Empty", "")] }
+
+const TITLE_AND_TEXT: str = "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Title\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"100\" y=\"200\"/><a:ext cx=\"3000\" cy=\"400\"/></a:xfrm></p:spPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Words\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"body\" sz=\"half\" idx=\"1\"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Number\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"sldNum\" sz=\"quarter\" idx=\"12\"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>"
+
+fn part_of(text: str) -> opc.PartName { opc.PartName.parse(text) ?? opc.PartName.root() }
+
+fn deck_file(m: Made) -> Vec<u8> { match try build(m) { .Ok(file) => file, .Err(refused) => { assert refused.message() == ""; [] } } }
+
+fn build(m: Made) -> Vec<u8> fails { opc.Refused } {
+    let c = opc.Change.fresh()
+    let (main, master) = (part_of("ppt/presentation.xml"), part_of("ppt/slideMasters/slideMaster1.xml"))
+    c.add(main, if m.kind.contains("/") { m.kind.clone() } else { "$TYPE${m.kind}" }, b"", .Stored)?
+    let _ = c.relate(opc.PartName.root(), if m.is_strict { "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument" } else { "officeDocument" }, main)?
+    c.add(master, "${TYPE}slideMaster+xml", b"", .Stored)?
+    let master_id = c.relate(main, "slideMaster", master)?
+    let list = ""
+    for i in 0..m.layouts.len() {
+        let name = part_of("ppt/slideLayouts/slideLayout${i + 1}.xml")
+        c.add(name, "${TYPE}slideLayout+xml", "<p:sldLayout $NAMES><p:cSld name=\"${m.layouts[i].0}\"><p:spTree>$HEAD${m.layouts[i].1}</p:spTree></p:cSld></p:sldLayout>", .Deflated)?
+        list.push("<p:sldLayoutId id=\"${i + 2147483649}\" r:id=\"${c.relate(master, "slideLayout", name)?}\"/>")
+        let _ = c.relate(name, "slideMaster", master)?
+    }
+    c.replace(master, "<p:sldMaster $NAMES><p:cSld><p:spTree>$HEAD</p:spTree></p:cSld><p:sldLayoutIdLst>$list</p:sldLayoutIdLst></p:sldMaster>")?
+    for x in m.parts { c.add(part_of(x.name), if x.content.contains("/") { x.content.clone() } else { "$TYPE${x.content}+xml" }, x.xml, .Deflated)? }
+    let slides = ""
+    for i in 0..m.pages.len() {
+        let name = part_of("ppt/slides/slide${i + 1}.xml")
+        let page = m.pages[i]
+        c.add(name, "${TYPE}slide+xml", if page.shapes.starts_with("<?") { page.shapes.clone() } else { "<p:sld $NAMES${page.attributes}><p:cSld><p:spTree>$HEAD${page.shapes}</p:spTree></p:cSld>${page.after}</p:sld>" }, .Deflated)?
+        let _ = c.relate(name, "slideLayout", part_of("ppt/slideLayouts/slideLayout1.xml"))?
+        for link in page.links { let _ = if link.1.contains(":") { c.relate_outside(name, link.0, link.1)? } else { c.relate(name, link.0, part_of(link.1))? } }
+        slides.push("<p:sldId id=\"${i + 256}\" r:id=\"${c.relate(main, "slide", name)?}\"/>")
+    }
+    for x in m.parts { if x.kind.len() > 0 { let _ = c.relate(part_of(x.from), x.kind, part_of(x.name))? } }
+    c.replace(main, "<p:presentation $NAMES><p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"$master_id\"/></p:sldMasterIdLst><p:sldIdLst>$slides</p:sldIdLst>${m.after}</p:presentation>")?
+    c.finish()?
+}
+
+/// What every slide has before its shapes.
+const HEAD: str = "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"
+
+fn open_made(m: Made) -> Deck { match try Deck.open(deck_file(m), Limits {}) { .Ok(deck) => deck, .Err(refused) => { assert refused.message == ""; open_made(Made { pages: [] }) } } }
+
+/// A deck with one slide.
+fn one(shapes: str) -> Made { Made { pages: [Page { shapes: shapes.clone() }] } }
+
+/// A shape with these paragraphs.
+fn sp(name: str, paragraphs: str) -> str { "<p:sp><p:nvSpPr><p:cNvPr id=\"7\" name=\"$name\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/>$paragraphs</p:txBody></p:sp>" }
+
+fn p(text: str) -> str { "<a:p><a:r><a:t>$text</a:t></a:r></a:p>" }
+
+fn frame(name: str, uri: str, inside: str) -> str { "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"8\" name=\"$name\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x=\"1\" y=\"2\"/><a:ext cx=\"3\" cy=\"4\"/></p:xfrm><a:graphic><a:graphicData uri=\"$uri\">$inside</a:graphicData></a:graphic></p:graphicFrame>" }
+
+fn table(rows: str) -> str { frame("Table", "http://schemas.openxmlformats.org/drawingml/2006/table", "<a:tbl><a:tblPr/><a:tblGrid/>$rows</a:tbl>") }
+
+fn chart_frame(id: str) -> str { frame("Chart", "http://schemas.openxmlformats.org/drawingml/2006/chart", "<c:chart r:id=\"$id\"/>") }
+
+fn pic(name: str, blip: str) -> str { "<p:pic><p:nvPicPr><p:cNvPr id=\"9\" name=\"$name\" descr=\"A logo\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill>$blip</p:blipFill><p:spPr/></p:pic>" }
+
+fn chart_part(name: str, plots: str) -> Extra { Extra { name: name.clone(), content: CHART_TYPE, xml: "<c:chartSpace $NAMES><c:chart><c:plotArea><c:layout/>$plots</c:plotArea></c:chart></c:chartSpace>" } }
+
+/// The first slide, or a failed test that says why it can't be read.
+fn first_slide(d: Deck) -> Slide { slide_of(d, 0) }
+
+fn slide_of(d: Deck, i: u64) -> Slide {
+    try { d.read(d.slides()[i])? } catch {
+        FileRefusal { message, .. } => { assert message == ""; slide_of(open_made(one("")), 0) },
+        ChangeRefusal { message, .. } => { assert message == ""; slide_of(open_made(one("")), 0) },
+    }
+}
+
+/// The words of all shapes of a slide in one line, with `[]` around those of a group.
+fn words_on(d: Deck, i: u64) -> str { words_in(slide_of(d, i).shapes) }
+
+fn words_in(shapes: Vec<Shape>) -> str {
+    let out = ""
+    for i in 0..shapes.len() {
+        if i > 0 { out.push("|") }
+        match shapes[i].holds {
+            .Text(text) => out.push(text.words()),
+            .Table(rows) => for row in rows { for cell in row { out.push("${cell.words()};") } },
+            .Group(inside) => out.push("[${words_in(inside)}]"),
+            .Other(name) => out.push("($name)"),
+            .Picture(_) => out.push("(picture)"),
+            .Chart(_) => out.push("(chart)"),
+        }
+    }
+    out
+}
+
+/// The refusal of a file, or `read` when each slide and layout of it can be read.
+fn whole(file: Vec<u8>, limits: Limits) -> str {
+    try { let d = Deck.open(file.clone(), limits)?; let _ = d.layouts(); for s in d.slides() { let _ = d.read(s)? }; "read" } catch {
+        FileRefusal { code, message, .. } => "${code.name()}: $message",
+        ChangeRefusal { code, message, .. } => "${code.name()}: $message",
+    }
+}
+
+/// The deck with other XML for one part.
+fn with_part(file: Vec<u8>, name: str, xml: str) -> Vec<u8> {
+    match try replaced(file, name, xml) { .Ok(new) => new, .Err(refused) => { assert refused.message() == ""; [] } }
+}
+
+fn replaced(file: Vec<u8>, name: str, xml: str) -> Vec<u8> fails { opc.Refused } {
+    let c = opc.Change.of(opc.Package.open(file.clone(), opc.Limits {})?)
+    c.replace(part_of(name), xml)?
+    c.finish()?
+}
+
+fn part_text(file: Vec<u8>, name: str) -> str { try { as_text(opc.Package.open(file.clone(), opc.Limits {})?.bytes(part_of(name))?) } catch { refused => refused.message() } }
+
+/// Numbers that look random and are the same in every run.
+struct Dice { state: u64 }
+
+fn Dice.roll(mut d: Dice, below: u64) -> u64 {
+    let r = std.rand.seeded(d.state)
+    defer d.state = r.state
+    r.below(below)
+}

@@ -1,0 +1,75 @@
+/// Tables to add.
+namespace pptx_blood
+
+/// A table whose rows all have one cell for each column.
+@derive(Eq, Show)
+pub struct Table { priv columns: Vec<Column>, priv rows: Vec<Row>, priv has_header: bool }
+
+/// A column. PowerPoint knows it by its ID in another version of the table, and it needs none.
+@derive(Copy, Eq, Show)
+pub struct Column { pub width: Length, pub id: Option<u32> = .None }
+
+/// A row. PowerPoint makes it higher when its words need more room.
+@derive(Eq, Show)
+pub struct Row { pub cells: Vec<Cell>, pub height: Length, pub id: Option<u32> = .None }
+
+/// A cell. The frame of its text says the borders within the cell.
+@derive(Eq, Show)
+pub struct Cell { pub text: Text, pub fill: Option<Color> = .None }
+
+/// A table, unless a row has more or fewer cells than there are columns. Where the first row is a header, a screen reader says so.
+///
+/// ```blood
+/// fn cell(words: str) -> pptx_blood.Cell { pptx_blood.Cell { text: pptx_blood.Text.plain(words) } }
+///
+/// fn prices(names: Vec<str>, prices: Vec<str>, wide: pptx_blood.Length, high: pptx_blood.Length) -> pptx_blood.Table fails { pptx_blood.ChangeRefusal } {
+///     let rows: Vec<pptx_blood.Row> = [pptx_blood.Row { cells: [cell("Product"), cell("Price")], height: high }]
+///     for i in 0..names.len() { rows.push(pptx_blood.Row { cells: [cell(names[i]), cell(prices[i])], height: high }) }
+///     pptx_blood.Table.of([pptx_blood.Column { width: wide }, pptx_blood.Column { width: wide }], rows, true)?
+/// }
+/// ```
+pub fn Table.of(columns: Vec<Column>, rows: Vec<Row>, has_header: bool) -> Table fails { ChangeRefusal } {
+    if columns.is_empty() || rows.is_empty() { fail refuse_change(.RowLength, .None, "", "A table needs a column and a row.") }
+    for i in 0..rows.len() {
+        if rows[i].cells.len() != columns.len() {
+            fail refuse_change(.RowLength, .None, "", "Row ${i + 1} of the table has ${opc.grouped(rows[i].cells.len())} cells for ${opc.grouped(columns.len())} columns. Give it one for each.")
+        }
+    }
+    for side in [[c.width for c in columns], [r.height for r in rows]] { for length in side { check_length(.Some(length), 0, FARTHEST, "A side of a cell", .None, "")? } }
+    for ids in [[c.id for c in columns], [r.id for r in rows]] {
+        let seen: Set<u32> = Set.new<u32>()
+        for id in ids { if id is .Some(id) && !seen.insert(id) { fail refuse_change(.RowLength, .None, "", "Two columns or two rows of the table have the ID $id.") } }
+    }
+    Table { columns: columns.clone(), rows: rows.clone(), has_header }
+}
+
+priv fn push_table(mut d: Deck, b: Budget, mut canvas: Canvas, table: Table) fails { FileRefusal } {
+    let a = canvas.pen.a.clone()
+    canvas.xml.put(b, "<${a}tbl><${a}tblPr firstRow=\"${if table.has_header { "1" } else { "0" }}\" bandRow=\"0\"/><${a}tblGrid>")
+    for c in table.columns {
+        let id = track_xml(canvas, "{9D8B030D-6E8A-4147-A177-3AD203B41FA5}", "colId", c.id)
+        canvas.xml.put(b, if id.len() > 0 { "<${a}gridCol w=\"${c.width.emu}\">$id</${a}gridCol>" } else { "<${a}gridCol w=\"${c.width.emu}\"/>" })
+    }
+    canvas.xml.put(b, "</${a}tblGrid>")
+    for row in table.rows {
+        canvas.xml.put(b, "<${a}tr h=\"${row.height.emu}\">")
+        for cell in row.cells {
+            canvas.xml.put(b, "<${a}tc>")
+            push_words(mut d, b, mut canvas, a, cell.text)?
+            // A cell says itself how far its words keep from its sides, and where they stand in it.
+            let f = cell.text.frame
+            let values = "${value_of("marL", f.left)}${value_of("marT", f.top)}${value_of("marR", f.right)}${value_of("marB", f.bottom)}"
+            if f.anchor is .Some(anchor) && anchor != .Top { values.push(" anchor=\"${anchor_word(anchor)}\"") }
+            canvas.xml.put(b, "<${a}tcPr$values${if cell.fill is .Some(color) { ">${solid(a, color)}</${a}tcPr>" } else { "/>" }}</${a}tc>")
+        }
+        canvas.xml.put(b, "${track_xml(canvas, "{0D108BD9-81ED-4DB2-BD59-A6C34878D82A}", "rowId", row.id)}</${a}tr>")
+    }
+    canvas.xml.put(b, "</${a}tbl>")
+}
+
+/// The ID of a column or a row.
+priv fn track_xml(canvas: Canvas, uri: str, name: str, id: Option<u32>) -> str {
+    let .Some(id) = id else { return "" }
+    let a = canvas.pen.a.clone()
+    "<${a}extLst><${a}ext uri=\"$uri\"><${canvas.pen.a16.prefix}$name${canvas.pen.a16.names} val=\"$id\"/></${a}ext></${a}extLst>"
+}

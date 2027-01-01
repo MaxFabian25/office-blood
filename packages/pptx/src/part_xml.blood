@@ -1,0 +1,541 @@
+/// One part of a deck as one call sees it, new XML for it, and what a call may spend.
+///
+/// A file can name a number in a few bytes and a length in a few more, and then the work or the memory can be their product. So no other
+/// file of this package walks through the XML of a part, copies from it or puts new XML together by itself. All of that goes through the
+/// functions here, and each takes what it costs from the `Budget` of the call. Once that is used up, every walk ends and nothing more is
+/// written, so no loop goes on for long, and `settle` refuses the call. `tests/deck-budget.test.ts` fails when another file does it alone.
+///
+/// Blood shows the methods of a type to other files only when the type isn't `priv`. So `Budget`, `PartXml`, `Steps`, `Draft` and `Changes`
+/// lack that word. Nobody outside the package can make one, because every field is private.
+namespace pptx_blood
+
+// ---- The budget
+
+/// What is left of `Limits.elements` and `Limits.repeated` for one call of the package. All that a call does shares one budget.
+struct Budget {
+    priv steps: std.cell.Cell<u64>
+    priv bytes: std.cell.Cell<u64>
+    /// The part that the call is at, for the refusal.
+    priv part: std.cell.Cell<u32>
+    priv ended: std.cell.Cell<Ended>
+}
+
+/// Which limit a call has used up.
+@derive(Copy, Eq) priv enum Ended { No, Elements, Bytes }
+
+/// Reading an element or an attribute from the XML takes about as long as going past 16 of them later.
+priv const STEPS: u64 = 16
+
+/// As many bytes as one step compares or copies.
+priv const BYTES: u64 = 16
+
+/// As many elements as one thing counts that a call gives back.
+priv const ITEM: u64 = 10
+
+priv fn new_budget(l: Limits) -> Budget { Budget { steps: std.cell.Cell.new(l.elements.saturating_mul(STEPS)), bytes: std.cell.Cell.new(l.repeated), part: std.cell.Cell.new(0u32), ended: std.cell.Cell.new(Ended.No) } }
+
+/// Steps and bytes of a budget.
+@derive(Copy) priv struct Spent { steps: u64, bytes: u64 }
+
+/// What is left for the call.
+fn Budget.left(b: Budget) -> Spent { Spent { steps: b.steps.get(), bytes: b.bytes.get() } }
+
+/// Takes what something else will need.
+fn Budget.spend(b: Budget, s: Spent) -> bool { b.walk(s.steps) && b.write(s.bytes) }
+
+/// Whether looking through so many bytes of XML could take more than one call may. An element has four bytes at least and usually about
+/// thirty, and it is looked at a few times, so this says yes long before.
+priv fn is_much(l: Limits, bytes: u64) -> bool { bytes.saturating_mul(4) > l.elements || bytes.saturating_mul(16) > l.repeated }
+
+/// Takes steps. `false` means that there are no more, and then there never are again.
+@inline
+fn Budget.walk(b: Budget, n: u64) -> bool {
+    let left = b.steps.get()
+    if n > left { b.end(.Elements); return false }
+    b.steps.set(left - n)
+    true
+}
+
+/// The same for elements that are read, and for things that a call gives back.
+fn Budget.look(b: Budget, elements: u64) -> bool { b.walk(elements.saturating_mul(STEPS)) }
+
+/// Takes bytes that are written, or kept, or repeated from the file.
+fn Budget.write(b: Budget, n: u64) -> bool {
+    let left = b.bytes.get()
+    if n > left { b.end(.Bytes); return false }
+    b.bytes.set(left - n)
+    true
+}
+
+/// A copy of something that the file names more than once, such as an address.
+fn Budget.repeated(b: Budget, text: str) -> str { if b.write(text.len()) { text.clone() } else { "" } }
+
+priv fn Budget.end(b: Budget, why: Ended) { if b.ended.get() == .No { b.ended.set(why) }; b.steps.set(0); b.bytes.set(0) }
+
+/// Refuses the call when it has used up its budget. What it found or wrote until then isn't whole, so nothing of it may leave the call
+/// before this, and no other refusal either.
+priv fn settle(d: Deck, b: Budget) fails { FileRefusal } {
+    let why = b.ended.get()
+    if why == .No { return }
+    let part = if d.parts.get_cloned(b.part.get().to_u64()) is .Some(part) { part.name.text().clone() } else { "" }
+    if why == .Elements { fail refuse_file(.TooLarge, part, 0, "This call has to look through more than ${opc.grouped(d.limits.elements)} elements and attributes, and it got as far as ${opc.short(part)}. `Limits.elements` allows more.") }
+    fail refuse_file(.TooLarge, part, 0, "This call would write or repeat more than ${opc.grouped(d.limits.repeated)} bytes, and it got as far as ${opc.short(part)}. `Limits.repeated` allows more.")
+}
+
+// ---- A part
+
+/// The XML of one part.
+struct PartXml {
+    priv t: opc.Tree
+    priv budget: view Budget
+    priv known: Known
+    priv is_strict: bool
+    /// The prefixes for new XML, by the place of the element that declares the nearest ones. Thousands of places can share them.
+    priv pens: Map<u64, Pen>
+}
+
+/// Reads a part with the changes so far.
+priv fn xml_of(d: Deck, b: Budget, name: opc.PartName) -> PartXml from { b } fails { FileRefusal } {
+    if find_part(d, name) is .Some(part) {
+        b.part.set(part)
+        if d.trial.lookup(part) is .Some(xml) { return read_xml(d, b, name, xml.clone())? }
+        if d.open.lookup(part) is .Some(xml) { return read_xml(d, b, name, xml.clone())? }
+    }
+    let kind = d.change.content_type(name)
+    // PowerPoint doesn't read one of another type either, and `Limits.xml_bytes` hasn't counted it.
+    if d.change.contains(name) && !is_xml(name, kind) { fail bad_part(name.text(), 0, "its type is \"${opc.short(kind ?? "")}\", and that isn't XML") }
+    read_xml(d, b, name, checked(try d.change.bytes(name))?)?
+}
+
+/// Reads XML that is in memory already.
+priv fn read_xml(d: Deck, b: Budget, name: opc.PartName, move xml: Vec<u8>) -> PartXml from { b } fails { FileRefusal } {
+    settle(d, b)?
+    // Not more than the call may still look at, so that the last part doesn't take long either.
+    let most = b.steps.get() / STEPS
+    let read = try opc.Tree.read(name, xml, d.spaces, opc.Limits { elements: std.num.min(most, d.limits.package.elements), ..d.limits.package })
+    if read is .Err(refused) && refused.why == .TooLarge && most < d.limits.package.elements { b.end(.Elements); settle(d, b)? }
+    let t = checked(move read)?
+    let _ = b.look(t.count())
+    PartXml { t, budget: b, known: d.known, is_strict: d.is_strict, pens: Map.new<u64, Pen>() }
+}
+
+/// Makes the changes to a part and reads what came out, so XML that nobody could read never gets into a deck, and each limit counts for it.
+priv fn xml_after(d: Deck, b: Budget, name: opc.PartName, move p: PartXml, move changes: Changes) -> PartXml from { b } fails { FileRefusal } {
+    settle(d, b)?
+    let PartXml { t, .. } = move p
+    let Changes { cuts, .. } = move changes
+    let length = cuts.length(t)
+    check_length_of(d, name, length)?
+    let _ = b.walk(length / BYTES)
+    read_new(d, b, name, applied(move t, move cuts))?
+}
+
+/// Reads the XML of a part that this package made alone, for the same reason.
+priv fn new_xml(d: Deck, b: Budget, name: opc.PartName, move xml: Draft) -> PartXml from { b } fails { FileRefusal } {
+    settle(d, b)?
+    let bytes = xml.into_bytes()
+    check_length_of(d, name, bytes.len())?
+    read_new(d, b, name, bytes)?
+}
+
+priv fn check_length_of(d: Deck, name: opc.PartName, length: u64) fails { FileRefusal } {
+    let most = d.limits.package.whole_bytes
+    if length > most { fail refuse_file(.TooLarge, name.text(), 0, "With this change, ${opc.short(name.text())} would have ${opc.grouped(length)} bytes. `Limits.package.whole_bytes` allows ${opc.grouped(most)} for one part.") }
+}
+
+priv fn read_new(d: Deck, b: Budget, name: opc.PartName, move xml: Vec<u8>) -> PartXml from { b } fails { FileRefusal } {
+    let new = try read_xml(d, b, name, xml)
+    if new is .Err(refused) && refused.code == .TooLarge && b.ended.get() == .No {
+        fail refuse_file(.TooLarge, name.text(), 0, "With this change, ${opc.short(name.text())} would have more than ${opc.grouped(d.limits.package.elements)} elements and attributes. `Limits.package.elements` allows that many for one part.")
+    }
+    new?
+}
+
+/// The tree goes here, so that a large slide isn't in memory three times.
+priv fn applied(move t: opc.Tree, move cuts: opc.Cuts) -> Vec<u8> { cuts.apply(t) }
+
+/// The XML of a part, when nobody needs its places any more.
+fn PartXml.take(move p: PartXml) -> Vec<u8> { let PartXml { t, .. } = move p; t.into_xml() }
+
+/// Whether the XML of a part has these letters anywhere, for a call that has to know which of many parts to read.
+priv fn part_says(d: Deck, b: Budget, part: u32, word: [u8]) -> bool fails { FileRefusal } {
+    let xml = d.open.lookup(part) ?? checked(try d.change.xml(name_of(d, part)))?
+    b.walk(1 + xml.len() / BYTES) && std.bytes.find(xml, 0, xml.len(), word) < xml.len()
+}
+
+// ---- Ways through a part
+
+fn PartXml.root(p: PartXml) -> opc.Element { p.t.root() }
+
+@inline
+fn PartXml.is(p: PartXml, e: opc.Element, space: opc.Space, name: str) -> bool { p.t.is(e, space, name) }
+
+@inline
+fn PartXml.name(p: PartXml, e: opc.Element) -> [u8] { p.t.name(e) }
+
+@inline
+fn PartXml.space(p: PartXml, e: opc.Element) -> opc.Space { p.t.space(e) }
+
+fn PartXml.place(p: PartXml, e: opc.Element) -> (u64, u64) { p.t.place(e) }
+
+fn PartXml.place_inside(p: PartXml, e: opc.Element) -> (u64, u64) { p.t.place_inside(e) }
+
+/// How many bytes the part had when it was read.
+fn PartXml.length(p: PartXml) -> u64 { p.t.xml().len }
+
+fn PartXml.parent(p: PartXml, e: opc.Element) -> Option<opc.Element> { if p.budget.walk(1) { p.t.parent(e) } else { .None } }
+
+/// Elements of a part, one after the other.
+struct Steps { priv all: opc.Elements, priv budget: view Budget }
+
+fn PartXml.children(p: PartXml, e: opc.Element) -> Steps { Steps { all: p.t.children(e), budget: p.budget } }
+
+fn PartXml.inside(p: PartXml, e: opc.Element) -> Steps { Steps { all: p.t.inside(e), budget: p.budget } }
+
+/// The rest of them in a list, for a loop that changes something.
+fn Steps.listed(move s: Steps) -> Vec<opc.Element> { let out: Vec<opc.Element> = []; while s.next() is .Some(e) { out.push(e) }; out }
+
+@inline
+fn Steps.next(mut s: Steps) -> Option<opc.Element> { if s.budget.walk(1) { s.all.next() } else { .None } }
+
+fn PartXml.child(p: PartXml, e: opc.Element, space: opc.Space, name: str) -> Option<opc.Element> {
+    let steps: u64 = 1
+    let found: Option<opc.Element> = .None
+    let children = p.t.children(e)
+    while children.next() is .Some(x) { steps += 1; if p.t.is(x, space, name) { found = .Some(x); break } }
+    if p.budget.walk(steps) { found } else { .None }
+}
+
+fn PartXml.follow(p: PartXml, e: opc.Element, space: opc.Space, names: [str]) -> Option<opc.Element> {
+    let at = e
+    for name in names { at = p.child(at, space, name)? }
+    .Some(at)
+}
+
+fn PartXml.attribute(p: PartXml, e: opc.Element, space: opc.Space, name: str) -> Option<str> {
+    if !p.budget.walk(1 + p.t.attribute_count(e)) { return .None }
+    let value = p.t.attribute(e, space, name)?
+    if p.budget.walk(value.len() / BYTES) { .Some(value) } else { .None }
+}
+
+fn PartXml.attribute_place(p: PartXml, e: opc.Element, space: opc.Space, name: str) -> Option<(u64, u64)> { if p.budget.walk(1 + p.t.attribute_count(e)) { p.t.attribute_place(e, space, name) } else { .None } }
+
+/// Some attributes of an element as they go into a new tag, for those of these names that it has.
+fn PartXml.attributes_again(p: PartXml, e: opc.Element, names: [str]) -> str {
+    let out = new_draft()
+    for name in names {
+        let .Some(value) = p.attribute(e, opc.Space.other(), name) else { continue }
+        for piece in [" $name=\"", opc.escape_attribute(value), "\""] { out.put(p.budget, piece) }
+    }
+    out.into_text()
+}
+
+/// The values of all attributes in one namespace, of an element and of everything in it.
+fn PartXml.values_in(p: PartXml, e: opc.Element, space: opc.Space) -> Vec<str> {
+    let (from, to) = p.t.place(e)
+    if p.budget.walk(1 + p.t.attributes_inside(e) + (to - from) / BYTES) { p.t.values_in(e, space) } else { [] }
+}
+
+fn PartXml.text(p: PartXml, e: opc.Element) -> str {
+    let (from, to) = p.t.place_inside(e)
+    if p.budget.walk(1 + (to - from) / BYTES) { p.t.text(e) } else { "" }
+}
+
+/// Whether some letters stand between two places.
+priv fn PartXml.says(p: PartXml, from: u64, to: u64, word: str) -> bool { from < to && p.budget.walk(1 + (to - from) / BYTES) && std.bytes.find(p.t.xml(), from, to, word) < to }
+
+// ---- Prefixes
+
+/// The prefixes for new XML directly inside one element, each with its colon. `names` declares those that the file doesn't have there, on
+/// each new element that stands there itself. The last four are rarer, so what needs one declares it with `Name.names`.
+///
+/// This is the one rule for all new XML: a prefix comes from the place where the XML lands, or the new element declares its own.
+priv struct Pen { at: Option<opc.Element>, a: str, p: str, r: str, names: str, new: Vec<(str, str)>, p14: Name, a16: Name, adec: Name, c: Name, is_strict: bool }
+
+priv struct Name { prefix: str, names: str }
+
+/// The prefixes that this package gives to a namespace, each to one alone. So a prefix of the file that is one of these and stands for
+/// something else is never used for new XML, and what a new element declares can't take the meaning from another prefix in it.
+priv const OWN: [str; 10] = ["a", "p", "r", "p14", "a16", "adec", "c", "mc", "asvg", "p159"]
+
+/// A longer prefix is left alone, because every new element would repeat it. PowerPoint's own have eight letters at most.
+priv const LONGEST_PREFIX: u64 = 20
+
+/// The prefixes in a part that this package wrote, whose first element declares them.
+priv fn own_pen(d: Deck) -> Pen { Pen { at: .None, a: "a:", p: "p:", r: "r:", names: "", new: [], p14: own_name("p14"), a16: own_name("a16"), adec: own_name("adec"), c: own_name("c"), is_strict: d.is_strict } }
+
+priv fn own_name(prefix: str) -> Name { Name { prefix: "$prefix:", names: "" } }
+
+/// The prefixes for new XML directly inside an element.
+fn PartXml.pen(mut p: PartXml, at: opc.Element) -> Pen {
+    let home = declaring(p, .Some(at))
+    let key = if home is .Some(e) { p.t.place(e).0 } else { 0xffffffffffffffff }
+    if !p.pens.contains(key) { let new = find_pen(p, home); p.pens.insert(key, new) }
+    let pen = p.pens.get_cloned(key) ?? find_pen(p, .None)
+    pen.at = .Some(at)
+    pen
+}
+
+/// A prefix that an element declares. Thousands of places can ask for the same one, and it can be long.
+priv fn PartXml.prefix_of(p: PartXml, d: opc.Declared) -> str {
+    let (from, to) = d.prefix
+    if p.budget.walk(1 + (to - from) / BYTES) { as_text(p.t.xml()[from..to]) } else { "" }
+}
+
+/// The nearest element that declares a prefix: this one, or one around it.
+priv fn declaring(p: PartXml, e: Option<opc.Element>) -> Option<opc.Element> {
+    let at = e?
+    while p.budget.walk(1) {
+        if p.t.declares(at) { return .Some(at) }
+        at = p.t.parent(at)?
+    }
+    .None
+}
+
+/// The nearest one around it.
+priv fn declaring_around(p: PartXml, e: opc.Element) -> Option<opc.Element> { declaring(p, p.parent(e)) }
+
+priv fn find_pen(p: PartXml, home: Option<opc.Element>) -> Pen {
+    let k = p.known
+    let (a, slides, r) = if p.is_strict { (A_STRICT, P_STRICT, R_STRICT) } else { (A, P, R) }
+    let wanted = [("a", k.a, a), ("p", k.p, slides), ("r", k.r, r), ("p14", k.p14, P14), ("a16", k.a16, A16), ("adec", k.adec, ADEC), ("c", k.c, if p.is_strict { C_STRICT } else { C })]
+    let found = ["", "", "", "", "", "", ""]
+    // The prefixes that an element further inside has given to something else.
+    let hidden = std.BTreeMap.new<str, bool>()
+    let at = home
+    while at is .Some(e) {
+        let all = p.t.declared(e)
+        if !p.budget.look(all.len()) { break }
+        for d in all {
+            let (from, to) = d.prefix
+            // An attribute can't use the namespace that stands without a prefix.
+            if from == to || to - from > LONGEST_PREFIX { continue }
+            let prefix = p.prefix_of(d)
+            if hidden.contains(prefix) { continue }
+            hidden.insert(prefix.clone(), true)
+            for i in 0..wanted.len() { if d.space == wanted[i].1 && found[i].len() == 0 && (prefix == wanted[i].0 || !is_among(OWN, prefix)) { found[i] = "$prefix:" } }
+        }
+        at = declaring_around(p, e)
+    }
+    let out = Pen { at: .None, a: "", p: "", r: "", names: "", new: [], p14: Name { prefix: "", names: "" }, a16: Name { prefix: "", names: "" }, adec: Name { prefix: "", names: "" }, c: Name { prefix: "", names: "" }, is_strict: p.is_strict }
+    let names: Vec<Name> = []
+    for i in 0..wanted.len() {
+        let (short, _, address) = wanted[i]
+        if found[i].len() > 0 { names.push(Name { prefix: found[i].clone(), names: "" }); continue }
+        let declares = " xmlns:$short=\"$address\""
+        if i < 3 { out.names.push(declares); out.new.push((short.clone(), address.clone())) }
+        names.push(Name { prefix: "$short:", names: declares })
+    }
+    out.a = names[0].prefix.clone()
+    out.p = names[1].prefix.clone()
+    out.r = names[2].prefix.clone()
+    out.p14 = names[3].clone()
+    out.a16 = names[4].clone()
+    out.adec = names[5].clone()
+    out.c = names[6].clone()
+    out
+}
+
+/// The place of the address that a prefix has in an element, or `.None` when it has none there.
+priv fn meaning(p: PartXml, inside: Option<opc.Element>, prefix: str) -> Option<(u64, u64)> {
+    let at = inside
+    while at is .Some(e) {
+        let all = p.t.declared(e)
+        if !p.budget.walk(1 + all.len()) { return .None }
+        for d in all {
+            let (from, to) = d.prefix
+            // Only two of the same length are compared.
+            if to - from == prefix.len() && p.budget.walk((to - from) / BYTES) && std.bytes.eq(p.t.xml()[from..to], prefix) { return .Some(d.address) }
+        }
+        at = declaring_around(p, e)
+    }
+    .None
+}
+
+/// A prefix for relations that an element can use for an attribute of its own, and its declaration, which goes into the same tag.
+priv fn name_in_tag(p: PartXml, e: opc.Element, pen: Pen) -> Name {
+    if (try [x.0.clone() for x in pen.new].index_of("r")).is_err() { return Name { prefix: pen.r.clone(), names: "" } }
+    // The tag and what is inside go on meaning the same, so it is one that nobody has given a meaning.
+    let n: u64 = 0
+    let short = "r"
+    while meaning(p, declaring(p, .Some(e)), short).is_some() { n += 1; short = "r$n" }
+    Name { prefix: "$short:", names: " xmlns:$short=\"${if p.is_strict { R_STRICT } else { R }}\"" }
+}
+
+// ---- Copies
+
+/// An element of a part to copy, with everything in it. `name` is another name for it, or nothing. `names` declares what its prefixes
+/// would no longer mean where it lands.
+priv struct Excerpt { e: opc.Element, name: str, names: str }
+
+/// Prepares to copy an element to a place directly inside `at`, or inside a new element there that declares `new` itself. A loop that
+/// copies one many times prepares it once.
+fn PartXml.excerpt(p: PartXml, e: opc.Element, name: str, at: Option<opc.Element>, new: Vec<(str, str)>) -> Excerpt {
+    let out = Excerpt { e, name: name.clone(), names: "" }
+    let (old, now) = (declaring_around(p, e), declaring(p, at))
+    let (from, to) = p.t.place(e)
+    let own = p.t.declared(e)
+    if !p.budget.walk(1 + own.len()) { return out }
+    // What the elements around it declare, up to the first one that is around both places.
+    let hidden = std.BTreeMap.new<str, bool>()
+    for d in own { hidden.insert(p.prefix_of(d), true) }
+    let up = old
+    while up is .Some(around) && up != now {
+        let all = p.t.declared(around)
+        if !p.budget.look(all.len()) { return out }
+        for d in all {
+            let prefix = p.prefix_of(d)
+            if hidden.contains(prefix) { continue }
+            hidden.insert(prefix.clone(), true)
+            carry(p, mut out, prefix, d.address, from, to, now, new)
+        }
+        up = declaring_around(p, around)
+    }
+    // Where nothing is around both, a namespace without a prefix can hold there and not here.
+    if up.is_none() && now.is_some() && !hidden.contains("") && meaning(p, now, "") is .Some(there) && there.0 < there.1 { out.names.push(" xmlns=\"\"") }
+    if up.is_none() { return out }
+    // Further out, only a new element around the copy can change what a prefix means.
+    for x in new { if !hidden.contains(x.0) && meaning(p, up, x.0) is .Some(address) { carry(p, mut out, x.0, address, from, to, now, new) } }
+    out
+}
+
+/// Declares a prefix on a copy when it means something else there and the copy has it.
+priv fn carry(p: PartXml, mut out: Excerpt, prefix: str, address: (u64, u64), from: u64, to: u64, now: Option<opc.Element>, new: Vec<(str, str)>) {
+    let old = p.t.xml()[address.0..address.1]
+    let there: Option<bool> = .None
+    for x in new { if x.0 == prefix { there = .Some(std.bytes.eq(old, x.1)) } }
+    if there.is_none() && meaning(p, now, prefix) is .Some(at) { there = .Some(std.bytes.eq(old, p.t.xml()[at.0..at.1])) }
+    if there == .Some(true) || prefix.len() > 0 && !p.says(from, to, prefix) || !p.budget.walk(old.len / BYTES) { return }
+    out.names.push(if prefix.len() > 0 { " xmlns:$prefix=\"" } else { " xmlns=\"" })
+    out.names.push(as_text(old).replace("\"", "&quot;"))
+    out.names.push("\"")
+}
+
+// ---- New XML
+
+/// New XML for a part. Whatever goes into it is taken from the budget, so nothing is built that is larger than a call may write.
+struct Draft { priv out: std.bytes.Bytes }
+
+priv fn new_draft() -> Draft { Draft { out: std.bytes.Bytes.new() } }
+
+fn Draft.put(mut x: Draft, b: Budget, xml: str) { if b.write(xml.len()) { x.out.push_str(xml) } }
+
+/// A text, in the form that XML wants.
+fn Draft.words(mut x: Draft, b: Budget, text: str) {
+    if !b.write(text.len()) { return }
+    let before = x.out.len()
+    opc.push_text(mut x.out, text)
+    let _ = b.write((x.out.len() - before).saturating_sub(text.len()))
+}
+
+priv fn Draft.copy_places(mut x: Draft, p: PartXml, from: u64, to: u64) { if p.budget.write(to - from) { x.out.push_bytes(p.t.xml()[from..to]) } }
+
+/// The first tag of an element as the file has it, so that something goes in behind it.
+fn Draft.open_as(mut x: Draft, p: PartXml, e: opc.Element) {
+    let ((from, to), (open, close)) = (p.t.place(e), p.t.place_inside(e))
+    if close != to { x.copy_places(p, from, open); return }
+    x.copy_places(p, from, open - 2)
+    x.put(p.budget, ">")
+}
+
+/// The last tag of an element.
+fn Draft.close_as(mut x: Draft, p: PartXml, e: opc.Element) {
+    let (from, _) = p.t.place(e)
+    x.put(p.budget, "</")
+    x.copy_places(p, from + 1, behind_name(p, e))
+    x.put(p.budget, ">")
+}
+
+/// The end of the name in the first tag of an element, where a new attribute can go.
+priv fn behind_name(p: PartXml, e: opc.Element) -> u64 { p.t.place(e).0 + 1 + p.t.prefix(e).len + p.t.name(e).len }
+
+fn Draft.paste(mut x: Draft, p: PartXml, copy: Excerpt) {
+    let ((from, to), (_, close)) = (p.t.place(copy.e), p.t.place_inside(copy.e))
+    let behind = behind_name(p, copy.e)
+    let name_at = from + 1 + p.t.prefix(copy.e).len
+    x.copy_places(p, from, if copy.name.len() > 0 { name_at } else { behind })
+    x.put(p.budget, copy.name)
+    x.put(p.budget, copy.names)
+    if copy.name.len() == 0 || close == to { x.copy_places(p, behind, to); return }
+    x.copy_places(p, behind, close)
+    x.put(p.budget, "</")
+    x.copy_places(p, from + 1, name_at)
+    x.put(p.budget, copy.name)
+    x.put(p.budget, ">")
+}
+
+/// The elements from one on to the end of the element around them, with what stands between them, for a place directly inside `at`.
+fn Draft.paste_rest(mut x: Draft, p: PartXml, first: opc.Element, at: opc.Element) {
+    let .Some(around) = p.parent(first) else { return }
+    let last = p.t.place(first).0
+    let all = p.children(around)
+    while all.next() is .Some(e) {
+        let (from, to) = p.t.place(e)
+        if from < last { continue }
+        x.copy_places(p, last, from)
+        x.paste(p, p.excerpt(e, "", .Some(at), []))
+        last = to
+    }
+    x.copy_places(p, last, p.t.place_inside(around).1)
+}
+
+priv fn Draft.holds(x: Draft, b: Budget, word: str) -> bool { b.walk(1 + x.out.len() / BYTES) && std.bytes.find(x.out.view_of(), 0, x.out.len(), word) < x.out.len() }
+
+fn Draft.into_text(move x: Draft) -> str { let Draft { out, .. } = move x; out.into_str_lossy() }
+
+fn Draft.into_bytes(move x: Draft) -> Vec<u8> { std.bytes.of_str(x.into_text()) }
+
+// ---- Changes
+
+/// The changes that a call makes to a part. Nothing happens before `xml_after`.
+struct Changes { priv cuts: opc.Cuts }
+
+priv fn no_changes() -> Changes { Changes { cuts: opc.Cuts.new() } }
+
+/// How many bytes a held part currently takes in `d.open`, without exposing its XML.
+priv fn open_len(d: Deck, part: u32) -> u64 { if d.open.lookup(part) is .Some(old) { old.len() } else { 0 } }
+
+fn Changes.is_empty(c: Changes) -> bool { c.cuts.is_empty() }
+
+/// Puts new XML in place of what stands between two places.
+fn Changes.replace(mut c: Changes, t: PartXml, from: u64, to: u64, move new: Draft) { if t.budget.walk(1) { c.cuts.replace(from, to, new.into_text()) } }
+
+fn Changes.put_before(mut c: Changes, t: PartXml, e: opc.Element, move new: Draft) { let (at, _) = t.place(e); c.replace(t, at, at, move new) }
+
+fn Changes.put_behind(mut c: Changes, t: PartXml, e: opc.Element, move new: Draft) { let (_, at) = t.place(e); c.replace(t, at, at, move new) }
+
+/// Puts new XML at the end of an element, behind what is inside it.
+fn Changes.append(mut c: Changes, t: PartXml, e: opc.Element, move new: Draft) { if t.budget.walk(1) { c.cuts.append(t.t, e, new.into_text()) } }
+
+fn Changes.remove(mut c: Changes, t: PartXml, e: opc.Element) { if t.budget.walk(1) { c.cuts.remove(t.t, e) } }
+
+/// Takes away what stands between two places.
+fn Changes.cut(mut c: Changes, t: PartXml, from: u64, to: u64) { if t.budget.walk(1) { c.cuts.replace(from, to, "") } }
+
+fn Changes.set_attribute(mut c: Changes, t: PartXml, e: opc.Element, name: str, value: str) { if t.budget.walk(1 + t.t.attribute_count(e)) && t.budget.write(value.len()) { c.cuts.set_attribute(t.t, e, name, value) } }
+
+fn Changes.remove_attribute(mut c: Changes, t: PartXml, e: opc.Element, space: opc.Space, name: str) {
+    let ((from, _), (open, _)) = (t.place(e), t.place_inside(e))
+    if t.budget.walk(1 + t.t.attribute_count(e) + (open - from) / BYTES) { c.cuts.remove_attribute(t.t, e, space, name) }
+}
+
+/// Whether one of two forms can stand without the two tags around it: nothing in it has a prefix that it requires, or one that only these
+/// two tags declare. `from..to` goes, and `new` comes. With more than a few of them the answer is no, so that a file can't make this
+/// search for thousands of words.
+priv fn stands_alone(p: PartXml, both: opc.Element, form: opc.Element, from: u64, to: u64, new: Option<view Draft>) -> bool {
+    let words = (p.attribute(form, opc.Space.other(), "Requires") ?? "").split(" ")
+    for tag in [both, form] {
+        for d in p.t.declared(tag) {
+            if d.prefix.0 == d.prefix.1 || words.len() >= 8 { return false }
+            words.push("${p.prefix_of(d)}:")
+        }
+    }
+    if words.len() > 8 { return false }
+    let (open, close) = p.t.place_inside(form)
+    for word in words {
+        if word.len() == 0 { continue }
+        if word.len() > 40 || p.says(open, std.num.max(open, from), word) || p.says(std.num.max(open, to), close, word) { return false }
+        if new is .Some(new) && new.holds(p.budget, word) { return false }
+    }
+    true
+}

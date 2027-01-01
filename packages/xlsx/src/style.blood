@@ -1,0 +1,64 @@
+/// How a cell looks. The same shape says how a new cell looks and what changes in an old one.
+namespace xlsx_blood
+
+/// A colour in red, green and blue. It has nothing else, and never will.
+@derive(Copy, Eq, Hash, Show)
+pub struct Color { pub red: u8, pub green: u8, pub blue: u8 }
+
+/// The line on one side of a cell. Excel has more of them, which a later version can add, so end a `match` over them with `_`.
+@derive(Copy, Eq, Hash, Show)
+pub enum Line { None, Thin, Medium, Thick, Double }
+
+/// Where a text stands between the left and the right side of its cell. A later version can have more of Excel's ways, so end a
+/// `match` over them with `_`.
+@derive(Copy, Eq, Hash, Show)
+pub enum Horizontal { Left, Center, Right }
+
+/// Where a text stands between the top and the bottom of its cell. A later version can have more of Excel's ways, so end a `match`
+/// over them with `_`.
+@derive(Copy, Eq, Hash, Show)
+pub enum Vertical { Top, Center, Bottom }
+
+/// How a cell looks. What isn't named stays as it is in a cell that exists, and is Excel's default in a new one. A later version can
+/// have more fields, so end one that you write out with `..xlsx_blood.Style {}`.
+@derive(Eq, Hash, Show)
+pub struct Style {
+    /// The format of numbers in Excel's own code, such as `#,##0.00` or `yyyy-mm-dd`.
+    pub format: Option<str> = .None
+    pub bold: Option<bool> = .None
+    pub italic: Option<bool> = .None
+    /// The size of the letters in half points, so 22 is Excel's usual 11.
+    pub half_points: Option<u32> = .None
+    pub font: Option<str> = .None
+    pub color: Option<Color> = .None
+    pub fill: Option<Color> = .None
+    pub top: Option<Line> = .None
+    pub right: Option<Line> = .None
+    pub bottom: Option<Line> = .None
+    pub left: Option<Line> = .None
+    pub horizontal: Option<Horizontal> = .None
+    pub vertical: Option<Vertical> = .None
+    pub wrap: Option<bool> = .None
+}
+
+/// What Excel has against a style, as a sentence, or `.None`.
+priv fn style_fault(s: Style) -> Option<str> {
+    if s.format is .Some(code) && format_fault(code) is .Some(what) { return .Some("Excel can't read the number format ${opc.short(code)}, because $what. Words stand in quotation marks, as in 0 \"km\".") }
+    if s.half_points is .Some(n) && (n < 2 || n > 819) { return .Some("Letters have a size from 1 to 409.5, and ${n / 2}${if n % 2 == 1 { ".5" } else { "" }} isn't one.") }
+    if s.font is .Some(name) {
+        if name.len() == 0 || length_in_excel(name) > 31 { return .Some("The name of a font has 1 to 31 characters.") }
+        if is_unwritable(name) || has_break(name) { return .Some("The name of a font can't have a line break or the like in it.") }
+    }
+    .None
+}
+
+/// `FF1F4E79`, as the file writes a colour. The first two digits say that nothing shines through.
+priv fn color_code(c: Color) -> str {
+    let out = std.bytes.Bytes.new()
+    for part in [255u8, c.red, c.green, c.blue] { out.push_hex(part.to_u64(), 2, .Upper) }
+    out.into_str_lossy()
+}
+
+priv fn line_word(l: Line) -> str { match l { .None => "none", .Thin => "thin", .Medium => "medium", .Thick => "thick", .Double => "double" } }
+priv fn horizontal_word(h: Horizontal) -> str { match h { .Left => "left", .Center => "center", .Right => "right" } }
+priv fn vertical_word(v: Vertical) -> str { match v { .Top => "top", .Center => "center", .Bottom => "bottom" } }

@@ -1,0 +1,419 @@
+/// Reads and changes decks for the tests: `checks deck read FOLDER FILE...` writes what the PowerPoint package reads from each file
+/// into FOLDER as 0.json, 1.json and so on, and a line for each that says whether it was refused. With another word in place of `read`
+/// it makes that change and writes 0.pptx, 1.pptx and so on. `checks deck cost all FILE...` measures each call.
+namespace checks.pptx
+
+@derive(std.Json) struct Series { name: str, values: Vec<Option<f64>> }
+@derive(std.Json) struct Shape { name: str, holds: str, place: str, area: Vec<i64>, text: str, rows: Vec<Vec<str>>, categories: Vec<str>, series: Vec<Series>, inside: Vec<Shape> }
+@derive(std.Json) struct Slide { layout: str, hidden: bool, notes: Option<str>, transition: str, animation: bool, shapes: Vec<Shape> }
+@derive(std.Json) struct Layout { name: str, places: u64 }
+@derive(std.Json) struct Deck { slides: Vec<Slide>, layouts: Vec<Layout> }
+@derive(std.Json) struct Done { file: str, refused: str, us: u64, change: Change }
+/// What was done: to which slide, counted from 0, and to which shape. Without a `note`, the deck has nothing to change that way.
+@derive(std.Json) pub struct Change { note: str = "", slide: u64 = 0, shape: str = "", count: u64 = 0, changed: Vec<str> = [] }
+
+/// A text with a break as U+000B, as python-pptx writes it, and without slide numbers.
+fn words(text: pptx_blood.Text) -> str {
+    let out = ""
+    for i in 0..text.paragraphs.len() {
+        if i > 0 { out.push("\n") }
+        for piece in text.paragraphs[i].pieces { match piece { .Run { text, .. } | .Other { text, .. } => out.push(text), .Break { .. } => out.push("\u{b}"), _ => {} } }
+    }
+    out
+}
+
+fn shape_of(s: pptx_blood.Shape) -> Shape {
+    let out = Shape { name: s.name.clone(), holds: "", place: if s.kind is .Some(kind) { "$kind".replace("PlaceKind.", "") } else { "" }, area: [], text: "", rows: [], categories: [], series: [], inside: [] }
+    if s.place.is_some() { out.place.push("!") }
+    if s.area is .Some(a) { out.area = [a.x().to_emu(), a.y().to_emu(), a.width().to_emu(), a.height().to_emu()] }
+    match s.holds {
+        .Text(text) => { out.holds = "text"; out.text = words(text) },
+        .Picture(_) => out.holds = "picture",
+        .Table(rows) => { out.holds = "table"; for row in rows { out.rows.push([words(cell) for cell in row]) } },
+        .Chart(data) => {
+            out.holds = "chart"
+            let .Some(data) = data else { out.holds = "chart unread"; return out }
+            for c in data.categories() { out.categories.push(c.clone()) }
+            for x in data.series() { out.series.push(Series { name: x.name.clone(), values: [if v is .Some(n) { .Some(n.value()) } else { .None } for v in x.values] }) }
+        },
+        .Group(inside) => { out.holds = "group"; for x in inside { out.inside.push(shape_of(x)) } },
+        .Other(name) => out.holds = "other $name",
+    }
+    out
+}
+
+fn read(move file: Vec<u8>) -> Deck fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let deck = pptx_blood.Deck.open(move file, pptx_blood.Limits {})?
+    let layouts = deck.layouts()
+    let out = Deck { slides: [], layouts: [Layout { name: l.name.clone(), places: l.places.len() } for l in layouts] }
+    for id in deck.slides() {
+        let slide = deck.read(id)?
+        let name = ""
+        for l in layouts { if slide.layout == .Some(l.id) { name = l.name.clone() } }
+        out.slides.push(Slide {
+            layout: name, hidden: slide.is_hidden, notes: if slide.notes is .Some(notes) { .Some(words(notes)) } else { .None },
+            transition: if slide.transition is .Some(x) { "$x" } else { "" }, animation: slide.has_animation, shapes: [shape_of(s) for s in slide.shapes],
+        })
+    }
+    out
+}
+
+/// A picture of one pixel.
+pub const PNG: [u8; 70] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\0\x05\0\x01\xff\x89\x99=\x1d\0\0\0\0IEND\xaeB`\x82"
+
+fn change(op: str, move file: Vec<u8>, mut c: Change) -> Vec<u8> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    if op == "every" { every(move file, mut c)?; return [] }
+    let heaviest = match try heaviest_slide(file.clone()) { .Ok(at) => at, .Err(_) => 0 }
+    let again = if op == "text" { file.clone() } else { [] }
+    let d = pptx_blood.Deck.open(move file, pptx_blood.Limits {})?
+    let slides = d.slides()
+    let kind: pptx_blood.FinishKind = if op == "add" { .Presentation } else { .AsItWas }
+    match op {
+        "same" => c.note = "same",
+        "add" => add(mut d, mut c)?,
+        "delete" | "copy" | "move" => {
+            if slides.len() < 2 { return [] }
+            c.note = op.clone()
+            c.slide = heaviest
+            match op { "delete" => d.delete_slide(slides[heaviest])?, "copy" => { let _ = d.copy_slide(slides[heaviest])? }, _ => { c.slide = slides.len() - 1; d.move_slide(slides[slides.len() - 1], 0)? } }
+        },
+        "mix" => mix(mut d, mut c)?,
+        "numbers" | "grow" | "shrink" => for i in 0..slides.len() { for shape in d.read(slides[i])?.shapes { renumber(mut d, op, shape, mut c) } },
+        "charts" => {
+            if slides.is_empty() { return [] }
+            c.slide = heaviest
+            for s in new_charts()? { let _ = d.add_shape(slides[heaviest], s)?; c.count += 1 }
+            c.note = "charts"
+        },
+        "shapes" => {
+            if slides.is_empty() { return [] }
+            c.slide = heaviest
+            for s in new_shapes(d.add_picture(PNG)?)? { let _ = d.add_shape(slides[heaviest], s)?; c.count += 1 }
+            c.note = "shapes"
+        },
+        "remove" => for i in 0..slides.len() {
+            for shape in d.read(slides[i])?.shapes {
+                if c.note.len() > 0 { break }
+                let refused = remove(mut d, shape.id)
+                if refused != "USED_ELSEWHERE" { c.note = "remove $refused"; c.slide = i; c.shape = shape.name.clone() }
+            }
+            if c.note.len() > 0 { break }
+        },
+        "section" => {
+            if slides.is_empty() { return [] }
+            c.slide = slides.len() / 2
+            c.note = "Part & 2"
+            d.start_section(slides[c.slide], c.note)?
+        },
+        _ => for i in 0..slides.len() {
+            let slide = d.read(slides[i])?
+            if op == "notes" { c.note = "notes"; c.slide = i; d.set_notes(slide.id, pptx_blood.Text.plain("Changed & <checked>\nSecond line"))?; break }
+            if op == "next" { c.note = "next"; c.slide = i; d.set_transition(slide.id, .Some(.Morph))?; break }
+            for shape in slide.shapes { if c.note.len() == 0 { try_shape(mut d, op, shape, mut c)? } }
+            if c.note.len() > 0 { c.slide = i; break }
+        },
+    }
+    // A deck whose only words are numbers of slides, or none.
+    if op == "text" && c.note.len() == 0 { return change("any text", move again, mut c)? }
+    if c.note.len() == 0 { return [] }
+    let done = d.finish(kind)?
+    c.changed = done.changed_parts.clone()
+    done.file.clone()
+}
+
+/// Other numbers for a chart: a new name and new values, or one more row and column, or one less. `c.note` has each refusal, and `c.count` says how
+/// many charts got them.
+fn renumber(mut d: pptx_blood.Deck, op: str, shape: pptx_blood.Shape, mut c: Change) {
+    match shape.holds {
+        .Group(inside) => for s in inside { renumber(mut d, op, s, mut c) },
+        .Chart(.Some(old)) => {
+            let refused = try { d.set_chart(shape.id, other_numbers(op, old)?)?; "" } catch {
+                pptx_blood.FileRefusal { code, .. } => code.name(),
+                pptx_blood.ChangeRefusal { code, .. } => code.name(),
+            }
+            if refused.len() == 0 { c.count += 1 }
+            c.note.push(if refused.len() == 0 { "done " } else { "$refused " })
+        },
+        _ => {},
+    }
+}
+
+/// The last two charts of a slide, the last one first. A slide can have thousands of them, and each change looks through the whole slide.
+fn last_charts(shapes: Vec<pptx_blood.Shape>, mut out: Vec<pptx_blood.Shape>) {
+    let i = shapes.len()
+    while i > 0 && out.len() < 2 {
+        i -= 1
+        match shapes[i].holds { .Group(inside) => last_charts(inside, mut out), .Chart(.Some(_)) => out.push(shapes[i].clone()), _ => {} }
+    }
+}
+
+fn other_numbers(op: str, old: pptx_blood.ChartData) -> pptx_blood.ChartData fails { pptx_blood.ChangeRefusal } {
+    let names = old.categories().to_vec()
+    let series = [s.clone() for s in old.series()]
+    match op {
+        "numbers" => for i in 0..series.len() {
+            for k in 0..series[i].values.len() { if series[i].values[k] is .Some(n) { series[i].values[k] = xlsx_blood.Finite.of(n.value() + 1.5) } }
+            series[i].name = "${series[i].name} & <${i + 1}>"
+        },
+        "grow" => {
+            names.push("New & <row>")
+            for i in 0..series.len() { series[i].values.push(.Some(xlsx_blood.Finite.whole(i.to_i64() + 7))) }
+            series.push(pptx_blood.Series { name: "New & <series>", values: [xlsx_blood.Finite.of(k.to_f64() / 4.0) for k in 0..names.len()], fill: .Some(.Theme(.Accent4)) })
+        },
+        _ => {
+            if names.len() > 1 { let _ = try names.pop(); for i in 0..series.len() { let _ = try series[i].values.pop() } }
+            if series.len() > 1 { let _ = try series.pop() }
+        },
+    }
+    pptx_blood.ChartData.of(names, series)?
+}
+
+/// One chart of each kind.
+pub fn new_charts() -> Vec<pptx_blood.NewShape> fails { pptx_blood.ChangeRefusal } {
+    let first = pptx_blood.Series { name: "North & <1>", values: [.Some(xlsx_blood.Finite.whole(3)), .None, .Some(xlsx_blood.Finite.whole(-2))] }
+    let second = pptx_blood.Series { name: "South", values: [xlsx_blood.Finite.of(1.25), .Some(xlsx_blood.Finite.whole(4)), .Some(xlsx_blood.Finite.whole(5))], fill: .Some(.Theme(.Accent2)) }
+    let months: Vec<str> = ["Jan", "Feb & <2>", "2026"]
+    let (both, one) = (pptx_blood.ChartData.of(months, [first.clone(), second.clone()])?, pptx_blood.ChartData.of(months, [second.clone()])?)
+    let out: Vec<pptx_blood.NewShape> = []
+    let kinds: Vec<pptx_blood.ChartKind> = [.Columns(.Beside), .Columns(.Stacked), .Columns(.Shares), .Bars(.Beside), .Bars(.Stacked), .Bars(.Shares), .Lines, .Pie]
+    for i in 0..kinds.len() {
+        let at = emu(i.to_i64() * 700000)
+        let chart = pptx_blood.NewChart { kind: kinds[i], data: if kinds[i] == .Pie { one.clone() } else { both.clone() }, format: "0.0", has_labels: i % 2 == 0, legend: if i % 3 == 0 { .None } else { .Some(.Below) }, size: pptx_blood.FontSize.points(10.0) }
+        out.push(pptx_blood.NewShape { name: "New chart $i", description: .Says("Sales & more"), area: pptx_blood.Area.of(at, at, emu(3000000), emu(2000000)), holds: .Chart(chart) })
+    }
+    out
+}
+
+/// Takes a shape away, and gives the refusal if there is one. The one for a shape in an animation is an answer that any deck can give.
+fn remove(mut d: pptx_blood.Deck, id: pptx_blood.ShapeId) -> str { try { d.remove_shape(id)?; "" } catch { pptx_blood.FileRefusal { code, .. } => code.name(), pptx_blood.ChangeRefusal { code, .. } => code.name() } }
+
+fn emu(n: i64) -> pptx_blood.Length { pptx_blood.Length.emu(n) ?? emu(0) }
+
+/// One of each kind, side by side.
+pub fn new_shapes(picture: pptx_blood.MediaId) -> Vec<pptx_blood.NewShape> fails { pptx_blood.ChangeRefusal } {
+    let plain = pptx_blood.Text.plain("New & <shape>\nSecond line")
+    let stroke = pptx_blood.Stroke { color: .Theme(.Accent2), width: emu(12700), dash: .Some(.Dash) }
+    let cell = pptx_blood.Cell { text: pptx_blood.Text.plain("New cell"), fill: .Some(.Theme(.Accent3)) }
+    let column = pptx_blood.Column { width: emu(900000) }
+    let table = pptx_blood.Table.of([pptx_blood.Column { id: .Some(1), ..column }, column], [pptx_blood.Row { cells: [cell.clone(), cell.clone()], height: emu(300000), id: .Some(2) }], true)?
+    let words = pptx_blood.Text { frame: pptx_blood.Frame { anchor: .Some(.Middle), wraps: .Some(true), fit: .Some(.Grow) }, ..plain.clone() }
+    let out: Vec<pptx_blood.NewShape> = []
+    let kinds: Vec<(str, pptx_blood.New)> = [
+        ("words", .Text(plain)), ("form", .Preset { preset: .RoundedRectangle, fill: .Some(.Theme(.Accent1)), line: .Some(stroke), text: .Some(words) }), ("line", .Line(stroke)), ("photo", .Picture { picture }), ("table", .Table(table)),
+    ]
+    for i in 0..kinds.len() {
+        let at = emu(i.to_i64() * 1000000)
+        let new = pptx_blood.NewShape { name: "New ${kinds[i].0}", description: .Says("Says & more"), area: pptx_blood.Area.of(at, at, emu(1800000), emu(900000)), holds: kinds[i].1.clone(), tags: [("KEY", "value")], id: .Some(std.Uuid { hi: i + 1, lo: 7 }) }
+        out.push(new)
+    }
+    let inside = [out[0].clone(), pptx_blood.NewShape { description: .Decorative, angle: pptx_blood.Angle.degrees(30.0), ..out[3].clone() }].to_vec()
+    out.push(pptx_blood.NewShape { name: "New group", holds: .Group(inside), is_mirrored: true, ..out[1].clone() })
+    out
+}
+
+/// Makes the change when the shape is one for it.
+fn try_shape(mut d: pptx_blood.Deck, op: str, shape: pptx_blood.Shape, mut c: Change) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    match shape.holds {
+        .Text(text) => {
+            if op == "any text" || op == "text" && text.words().trim().len() > 0 { d.set_text(shape.id, "Changed & <checked>\nSecond \"line\"")?; c.note = "Changed & <checked>\nSecond \"line\"" }
+            if op == "twice" && text.words().trim().len() > 0 { for words in ["First", "", "Changed\nagain"] { d.set_text(shape.id, words)? }; c.note = "Changed\nagain" }
+            if op == "fill" && split_word(text) is .Some(word) { c.count = d.fill(.Some(shape.id.slide()), word, "FILLED")?; c.note = word }
+        },
+        .Table(rows) => {
+            if op == "cell" && rows.len() > 0 && rows[0].len() > 0 { d.set_cell(shape.id, 0, 0, "Changed & <checked>")?; c.note = "Changed & <checked>" }
+            if op == "fill" { for row in rows { for cell in row { if c.note.len() == 0 && split_word(cell) is .Some(word) { c.count = d.fill(.Some(shape.id.slide()), word, "FILLED")?; c.note = word } } } }
+        },
+        .Picture(_) => if op == "picture" { let new = d.add_picture(PNG)?; d.set_picture(shape.id, new)?; c.note = "picture" },
+        .Group(inside) => for s in inside { if c.note.len() == 0 { try_shape(mut d, op, s, mut c)? } },
+        _ => {},
+    }
+    if c.note.len() > 0 && c.shape.len() == 0 { c.shape = shape.name.clone() }
+}
+
+/// A few letters that stand in two runs beside each other, as a word does after somebody has edited it.
+fn split_word(text: pptx_blood.Text) -> Option<str> {
+    for p in text.paragraphs {
+        for i in 1..p.pieces.len() {
+            if p.pieces[i - 1] is .Run { text: first, .. } && p.pieces[i] is .Run { text: second, .. } {
+                let (from, to) = (first.len().saturating_sub(4), std.num.min(second.len(), 4))
+                while !first.is_char_boundary(from) { from += 1 }
+                while !second.is_char_boundary(to) { to -= 1 }
+                if from < first.len() && to > 0 && first[from..first.len()].trim().len() > 0 { return .Some("${first[from..first.len()]}${second[0..to]}") }
+            }
+        }
+    }
+    .None
+}
+
+/// Fills every place for text of the layout that has the most of them.
+pub fn add(mut d: pptx_blood.Deck, mut c: Change) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let layouts = d.layouts()
+    if layouts.len() == 0 { return }
+    let best = layouts[0].clone()
+    for l in layouts { if l.places.len() > best.places.len() { best = l.clone() } }
+    let new = pptx_blood.NewSlide { layout: best.id }
+    for p in best.places {
+        if p.kind is .Picture | .Table | .Chart | .Media | .Date | .Footer | .SlideNumber { continue }
+        new.fills.push((p.id, pptx_blood.Text.plain("Filled & <${p.kind}>\nSecond line")))
+    }
+    c.count = new.fills.len()
+    c.note = "${best.name} "
+    c.slide = d.slides().len()
+    let _ = d.add_slide(new)?
+}
+
+/// Many changes to one deck, one after the other. The deck itself decides which, so every run does the same.
+fn mix(mut d: pptx_blood.Deck, mut c: Change) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let state = d.slides().len() * 7919 + d.layouts().len() + 1
+    let picture = d.add_picture(PNG)?
+    for step in 0u64..24 {
+        state = (state * 1103515245 + 12345) % 2147483648
+        let slides = d.slides()
+        let at = if slides.is_empty() { 0 } else { (state >> 8) % slides.len() }
+        let what = if slides.is_empty() { 0 } else { (state >> 16) % 12 }
+        if what == 0 { add(mut d, mut c)?; continue }
+        let slide = slides[at]
+        match what {
+            1 => { let _ = d.copy_slide(slide)? },
+            2 => d.delete_slide(slide)?,
+            3 => d.move_slide(slide, ((state >> 4) % slides.len()).to_u32())?,
+            4 => d.set_notes(slide, pptx_blood.Text.plain("Note $step"))?,
+            5 => d.set_transition(slide, match state % 3 { 0 => .Some(.Fade), 1 => .Some(.Morph), _ => .None })?,
+            6 => { let _ = d.fill(.None, "e", "e")? },
+            7 => for s in new_shapes(picture)? { let _ = d.add_shape(slide, s)? },
+            8 => for shape in d.read(slide)?.shapes { if remove(mut d, shape.id) == "" { break } },
+            9 => d.start_section(slide, "Part $step")?,
+            _ => for shape in d.read(slide)?.shapes {
+                if shape.holds is .Text(_) { d.set_text(shape.id, "Step $step\nand more")? }
+                if shape.holds is .Picture(_) { d.set_picture(shape.id, picture)? }
+                if shape.holds is .Table(rows) && rows.len() > 0 && rows[0].len() > 0 { d.set_cell(shape.id, 0, 0, "Step $step")? }
+            },
+        }
+    }
+    c.note = "mix"
+    c.count = d.slides().len()
+}
+
+/// Reads everything in a deck, and then makes every kind of change to it. A refusal of one doesn't stop the others. This is for files
+/// that are made to do harm.
+fn every(move file: Vec<u8>, mut c: Change) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let d = pptx_blood.Deck.open(move file, pptx_blood.Limits {})?
+    c.count = d.layouts().len()
+    // A list can name one slide thousands of times, and reading it again shows nothing new.
+    let before: Option<pptx_blood.SlideId> = .None
+    for slide in d.slides() { if before == .Some(slide) { continue }; before = .Some(slide); if (try { c.count += d.read(slide)?.shapes.len(); true } catch { pptx_blood.FileRefusal { .. } => false, pptx_blood.ChangeRefusal { .. } => false }) == false { c.shape = "unread" } }
+    let picture = d.add_picture(PNG)?
+    for step in ["words", "twice", "paragraphs", "cell", "picture", "fill", "notes", "next", "shapes", "place", "section", "copy", "delete", "move", "add", "remove", "charts", "numbers", "grow", "shrink"] {
+        try { one_of_each(mut d, step, picture)? } catch {
+            pptx_blood.FileRefusal { code, .. } => c.changed.push("$step ${code.name()}"),
+            pptx_blood.ChangeRefusal { code, .. } => c.changed.push("$step ${code.name()}"),
+        }
+    }
+    c.slide = d.finish(.Presentation)?.file.len()
+}
+
+fn one_of_each(mut d: pptx_blood.Deck, step: str, picture: pptx_blood.MediaId) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let slides = d.slides()
+    if slides.is_empty() { return }
+    let first = slides[0]
+    match step {
+        "fill" => { let _ = d.fill(.None, "{{x}}", "1\n2")? },
+        "notes" => d.set_notes(first, pptx_blood.Text.plain("a\nb"))?,
+        "next" => d.set_transition(first, .Some(.Morph))?,
+        "shapes" => for s in new_shapes(picture)? { let _ = d.add_shape(first, s)? },
+        // Every kind goes the same way through a deck, so the one with two series and the one with one are enough.
+        "charts" => { let new = new_charts()?; for i in [0u64, new.len() - 1] { let _ = d.add_shape(first, new[i].clone())? } },
+        "numbers" | "grow" | "shrink" => {
+            let c = Change {}
+            let before: Option<pptx_blood.SlideId> = .None
+            for slide in slides {
+                if before == .Some(slide) { continue }
+                before = .Some(slide)
+                let charts: Vec<pptx_blood.Shape> = []
+                last_charts(d.read(slide)?.shapes, mut charts)
+                for shape in charts { renumber(mut d, step, shape, mut c) }
+            }
+        },
+        "place" => {
+            let own = d.read(first)?.layout
+            for layout in d.layouts() {
+                if own != .Some(layout.id) || layout.places.is_empty() { continue }
+                let _ = d.add_shape(first, pptx_blood.NewShape { place: .Some(layout.places[layout.places.len() - 1].id), ..new_shapes(picture)?[0].clone() })?
+            }
+        },
+        "section" => { d.start_section(first, "one")?; d.start_section(slides[slides.len() - 1], "two")? },
+        "remove" => for shape in d.read(first)?.shapes { d.remove_shape(shape.id)?; return },
+        "copy" => { let _ = d.copy_slide(first)?; let _ = d.copy_slide(first)? },
+        "delete" => { d.delete_slide(first)?; d.delete_slide(d.slides()[0])? },
+        "move" => d.move_slide(slides[slides.len() - 1], 0)?,
+        "add" => { let c = Change {}; add(mut d, mut c)? },
+        _ => for shape in d.read(first)?.shapes {
+            if step == "words" && shape.holds is .Text(_) { d.set_text(shape.id, "a\nb\nc")?; return }
+            if step == "twice" && shape.holds is .Text(_) { let lines = "a"; for _ in 0..12 { lines = "$lines\n$lines" }; d.set_text(shape.id, lines)?; return }
+            if step == "paragraphs" && shape.holds is .Text(_) {
+                let look = pptx_blood.Look { bold: .Some(true), link: .Some(.Web("https://example.com/")) }
+                d.set_paragraphs(shape.id, pptx_blood.Text { paragraphs: [pptx_blood.Paragraph { pieces: [.Run { text: "{{x}}", look }] }] })?
+                return
+            }
+            if step == "cell" && shape.holds is .Table(rows) && rows.len() > 0 && rows[0].len() > 0 { d.set_cell(shape.id, 0, 0, "a\nb")?; return }
+            if step == "picture" && shape.holds is .Picture(_) { d.set_picture(shape.id, picture)?; return }
+        },
+    }
+}
+
+/// The place of the slide whose part has the most relations.
+fn heaviest_slide(move file: Vec<u8>) -> u64 fails { opc.Refused } {
+    let package = opc.Package.open(move file, opc.Limits {})?
+    let main = package.main_part()?
+    let spaces = opc.Spaces.new()
+    let (p, r) = (spaces.add("http://schemas.openxmlformats.org/presentationml/2006/main"), spaces.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships"))
+    let (tree, relations) = (package.tree(main, spaces)?, package.relations(main)?)
+    let (best, most, at): (u64, u64, u64) = (0, 0, 0)
+    let all = tree.inside(tree.root())
+    while all.next() is .Some(e) {
+        if !tree.is(e, p, "sldId") { continue }
+        if relations.by_id(tree.attribute(e, r, "id") ?? "") is .Some(x) {
+            let n = package.relations(relations.part(x)?)?.all().len
+            if n > most { most = n; best = at }
+        }
+        at += 1
+    }
+    best
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { checks.main.Processor, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args[0] == "cost" { return checks.deck_cost.run(args[1], args[2..args.len()])? }
+    if args[0] == "copies" { return checks.deck_cost.run_copies(args[1..args.len()])? }
+    if args[0] == "most" { return checks.deck_cost.run_most(args[1..args.len()])? }
+    let (op, folder) = (args[0].clone(), args[1].clone())
+    for i in 2..args.len() {
+        let file = std.sys.Fs.read(args[i])?
+        // The time of the processor, because a busy computer makes the clock say anything.
+        let start = checks.main.processor_time()
+        let refused = ""
+        let out: Vec<u8> = []
+        let done = Change {}
+        match op {
+            "read" => try { let deck = read(move file)?; out = std.bytes.of_str(std.json.encode<Deck>(deck)) } catch {
+                pptx_blood.FileRefusal { code, message, .. } => refused = "${code.name()}: $message",
+                pptx_blood.ChangeRefusal { code, message, .. } => refused = "${code.name()}: $message",
+            },
+            _ => try { out = change(op, move file, mut done)? } catch {
+                pptx_blood.FileRefusal { code, message, .. } => refused = "${code.name()}: $message",
+                pptx_blood.ChangeRefusal { code, message, .. } => refused = "${code.name()}: $message",
+            },
+        }
+        let us = (checks.main.processor_time() - start) / 1000
+        if refused.len() == 0 && out.len() > 0 { save("$folder/${i - 2}.${if op == "read" { "json" } else { "pptx" }}", out)? }
+        std.sys.Stdio.write_out("${std.json.encode<Done>(Done { file: args[i].clone(), refused, us, change: done })}\n")?
+    }
+    0
+}
+
+/// Writes a file without waiting for the disk, as `Fs.write` does. The tests write thousands of them.
+pub fn save(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Truncate)?
+    let written = try std.sys.Fs.write_all(file, bytes)
+    std.sys.Fs.close(move file)?
+    match written { .Ok(_) => {}, .Err(e) => fail e }
+}

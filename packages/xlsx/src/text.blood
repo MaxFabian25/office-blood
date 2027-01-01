@@ -1,0 +1,114 @@
+/// Texts as Excel stores them. A file can't hold every character as it is, and Excel has its own way around that.
+namespace xlsx_blood
+
+/// The most characters that a cell holds, counted in UTF-16 as Excel does. An emoji counts as two.
+priv const MAX_TEXT: u64 = 32767
+
+@inline
+priv fn is_space(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 13 }
+
+/// Cuts what XML calls space from both ends. A space without a break stays, as in Excel.
+@inline
+priv fn trim(s: [u8]) -> [u8] {
+    let from: u64 = 0
+    let to = s.len
+    while from < to && is_space(s[from]) { from += 1 }
+    while to > from && is_space(s[to - 1]) { to -= 1 }
+    s[from..to]
+}
+
+/// The character that `_xHHHH_` at `at` stands for.
+@inline
+priv fn escape_at(s: [u8], at: u64) -> Option<u32> { if s.len - at < 7 || s[at + 6] != '_' { .None } else { code_at(s, at) } }
+
+/// The number in `_xHHHH` at `at`, whatever follows it.
+priv fn code_at(s: [u8], at: u64) -> Option<u32> {
+    if s.len - at < 6 || s[at] != '_' || s[at + 1] != 'x' { return .None }
+    let code: u32 = 0
+    for i in 2..6 {
+        let b = s[at + i]
+        let digit = if b >= '0' && b <= '9' { b - 48 } else if (b | 32) >= 'a' && (b | 32) <= 'f' { (b | 32) - 87 } else { return .None }
+        code = code * 16 + digit.to_u32()
+    }
+    .Some(code)
+}
+
+/// Adds a text from a file to `out`, with `_x000D_` and the like turned into the characters that they stand for.
+@inline
+priv fn push_unescaped(mut out: std.bytes.Bytes, s: [u8]) {
+    let at = std.bytes.find_byte(s, 0, s.len, '_')
+    if at == s.len { out.push_bytes(s) } else { unescape(mut out, s, at) }
+}
+
+priv fn unescape(mut out: std.bytes.Bytes, s: [u8], first: u64) {
+    let from: u64 = 0
+    let at = first
+    while at < s.len {
+        let .Some(code) = escape_at(s, at) else { at = std.bytes.find_byte(s, at + 1, s.len, '_'); continue }
+        out.push_bytes(s[from..at])
+        at += 7
+        if code >= 0xd800 && code < 0xdc00 && at < s.len {
+            // Two halves of one character, each with an escape of its own.
+            if escape_at(s, at) is .Some(low) && low >= 0xdc00 && low < 0xe000 { code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00); at += 7 }
+        }
+        // Half a character alone can't be a `str`.
+        let _ = out.push_scalar(if code >= 0xd800 && code < 0xe000 { 0xfffd } else { code })
+        from = at
+        at = std.bytes.find_byte(s, at, s.len, '_')
+    }
+    out.push_bytes(s[from..s.len])
+}
+
+/// The text of an attribute, such as the name of a column with a line break in it.
+priv fn unescaped(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    push_unescaped(mut out, text)
+    out.into_str_lossy()
+}
+
+/// Whether no XML can hold the character at `i` as it is, or changes it as it does with `\r`.
+@inline
+priv fn needs_escape(s: [u8], i: u64) -> bool { if s[i] == 0xef { s[i + 1] == 0xbf && s[i + 2] >= 0xbe } else { s[i] < 32 && s[i] != 9 && s[i] != 10 } }
+
+/// Writes a text for a `<t>` with `xml:space="preserve"`. Excel and this package read the same text back.
+priv fn push_text(mut out: std.bytes.Bytes, s: [u8]) {
+    let from: u64 = 0
+    for i in 0..s.len {
+        let b = s[i]
+        // Most characters end here. 0xEF starts U+FFFE and U+FFFF, which no XML can hold.
+        if b > '>' && b != '_' && b != 0xef { continue }
+        let with = match b {
+            '&' => "&amp;", '<' => "&lt;", '>' => "&gt;",
+            // It would be read as an escape, also when the escape of the next character gives it its end.
+            '_' => if code_at(s, i).is_some() && i + 6 < s.len && (s[i + 6] == '_' || needs_escape(s, i + 6)) { "_x005F_" } else { continue },
+            0xef => if needs_escape(s, i) { if s[i + 2] == 0xbe { "_xFFFE_" } else { "_xFFFF_" } } else { continue },
+            _ => if needs_escape(s, i) { "" } else { continue },
+        }
+        out.push_bytes(s[from..i])
+        if with.len() > 0 { out.push_str(with) } else { out.push_str("_x00"); out.push_hex(b.to_u64(), 2, .Upper); out.push_str("_") }
+        from = if b == 0xef { i + 3 } else { i + 1 }
+    }
+    out.push_bytes(s[from..s.len])
+}
+
+/// Whether a text has a character that no XML holds, such as U+0001 or U+FFFF. Only the text of a cell has a way around that.
+priv fn is_unwritable(s: [u8]) -> bool {
+    for i in 0..s.len { if (s[i] < 32 && !is_space(s[i])) || (s[i] == 0xef && s[i + 1] == 0xbf && s[i + 2] >= 0xbe) { return true } }
+    false
+}
+priv const UNWRITABLE: str = "it has a character that no file can hold"
+
+/// Whether a name goes on in another line, or has a tab in it.
+priv fn has_break(s: [u8]) -> bool {
+    for i in 0..s.len { if s[i] < 32 { return true } }
+    false
+}
+
+/// How many characters Excel counts. It counts in UTF-16.
+@overflow(wrap)
+priv fn length_in_excel(s: [u8]) -> u64 {
+    let n: u64 = 0
+    // Every byte that starts a character counts, and one that starts a character of four bytes counts twice.
+    for i in 0..s.len { n += (if (s[i] & 0xc0) != 0x80 { 1 } else { 0 }) + (if s[i] >= 0xf0 { 1 } else { 0 }) }
+    n
+}

@@ -1,0 +1,179 @@
+/// Reads the paragraphs of a shape, a cell or the notes.
+namespace pptx_blood
+
+/// Where a text stands, for the links in it: the deck, and the relations of its part.
+@derive(Copy)
+priv struct Source { deck: view Deck, relations: view opc.Relations }
+
+/// The paragraphs directly inside an element, such as `<p:txBody>`.
+priv fn read_text(s: Source, t: PartXml, body: opc.Element) -> Text {
+    let k = s.deck.known
+    let out = Text { paragraphs: Vec.with_capacity<Paragraph>(count_in(t, body, k.a, "p")) }
+    let children = t.children(body)
+    while children.next() is .Some(e) {
+        if t.is(e, k.a, "p") { out.paragraphs.push(read_paragraph(s, t, e)) }
+        if t.is(e, k.a, "bodyPr") { out.frame = read_frame_of(t, k, e) }
+    }
+    out
+}
+
+/// `<a:bodyPr>`, which says how the words of a shape stand in it.
+priv fn read_frame_of(t: PartXml, k: Known, e: opc.Element) -> Frame {
+    let out = Frame { left: read_length(t, e, "lIns"), top: read_length(t, e, "tIns"), right: read_length(t, e, "rIns"), bottom: read_length(t, e, "bIns"), anchor: anchor_of(plain(t, e, "anchor")) }
+    out.wraps = match plain(t, e, "wrap") ?? "" { "square" => .Some(true), "none" => .Some(false), _ => .None }
+    let inside = t.children(e)
+    while inside.next() is .Some(x) {
+        if t.is(x, k.a, "noAutofit") { out.fit = .Some(.Overflow) }
+        if t.is(x, k.a, "spAutoFit") { out.fit = .Some(.Grow) }
+        if t.is(x, k.a, "normAutofit") && parse_percent(plain(t, x, "fontScale") ?? "100000") is .Some(letters) && parse_percent(plain(t, x, "lnSpcReduction") ?? "0") is .Some(closer) {
+            out.fit = .Some(.Shrink { letters, closer })
+        }
+    }
+    out
+}
+
+priv fn anchor_of(word: Option<str>) -> Option<Anchor> { match word ?? "" { "t" => .Some(.Top), "ctr" => .Some(.Middle), "b" => .Some(.Bottom), _ => .None } }
+
+priv fn read_paragraph(s: Source, t: PartXml, p: opc.Element) -> Paragraph {
+    let k = s.deck.known
+    let _ = t.budget.look(ITEM)
+    let count: u64 = 0
+    let children = t.children(p)
+    while children.next() is .Some(e) { if !t.is(e, k.a, "pPr") && !t.is(e, k.a, "endParaRPr") { count += 1 } }
+    let out = Paragraph { pieces: Vec.with_capacity<Piece>(count) }
+    children = t.children(p)
+    while children.next() is .Some(e) {
+        let _ = t.budget.look(ITEM)
+        if t.space(e) != k.a { if other_piece(t, k, e) is .Some(piece) { out.pieces.push(move piece) }; continue }
+        match as_text(t.name(e)) {
+            "pPr" => {
+                out.align = match plain(t, e, "algn") ?? "" { "l" => .Some(.Left), "ctr" => .Some(.Center), "r" => .Some(.Right), "just" => .Some(.Justified), "dist" => .Some(.Distributed), "justLow" | "thaiDist" => .Some(.Other), _ => .None }
+                out.level = level_of(number(plain(t, e, "lvl")) ?? 0)
+                out.bullet = read_bullet(t, k, e)
+                out.left = read_length(t, e, "marL")
+                out.right = read_length(t, e, "marR")
+                out.first_line = read_length(t, e, "indent")
+                out.line_spacing = read_spacing(t, k, e, "lnSpc")
+                out.before = read_spacing(t, k, e, "spcBef")
+                out.after = read_spacing(t, k, e, "spcAft")
+            },
+            "endParaRPr" => out.end = .Some(read_properties(s, t, .Some(e))),
+            "r" => out.pieces.push(.Run { text: words_of(t, k, e), look: read_look(s, t, e) }),
+            "br" => out.pieces.push(.Break { look: read_look(s, t, e) }),
+            "fld" => {
+                let kind = plain(t, e, "type") ?? ""
+                if kind == "slidenum" { out.pieces.push(.SlideNumber { look: read_look(s, t, e), id: uuid_of(plain(t, e, "id") ?? "") }) } else { out.pieces.push(.Other { name: kind, text: words_of(t, k, e) }) }
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
+/// A piece from another namespace, such as a formula. Where the file offers two forms of it, the new one gives the name.
+priv fn other_piece(t: PartXml, k: Known, e: opc.Element) -> Option<Piece> {
+    let at = chosen(t, k, e)?
+    if at != e { let inside = t.children(at); at = inside.next()? }
+    .Some(.Other { name: as_text(t.name(at)), text: "" })
+}
+
+/// An ID as Office writes it, in capitals and between braces.
+priv fn uuid_xml(id: std.Uuid) -> str { "{${std.text.ascii_upper_str(id.text())}}" }
+
+priv fn uuid_of(text: str) -> Option<std.Uuid> { let id: Option<std.Uuid> = try std.Uuid.parse(text.replace("{", "").replace("}", "")); id }
+
+priv fn words_of(t: PartXml, k: Known, run: opc.Element) -> str { if t.child(run, k.a, "t") is .Some(words) { t.text(words) } else { "" } }
+
+priv const LEVELS: [Level; 9] = [.One, .Two, .Three, .Four, .Five, .Six, .Seven, .Eight, .Nine]
+
+priv fn level_of(n: u64) -> Level { LEVELS[std.num.min(n, 8)] }
+
+priv fn read_bullet(t: PartXml, k: Known, properties: opc.Element) -> Option<Bullet> {
+    let children = t.children(properties)
+    while children.next() is .Some(e) {
+        if t.space(e) != k.a { continue }
+        match as_text(t.name(e)) {
+            "buNone" => return .Some(.None),
+            "buAutoNum" => return .Some(.Numbers),
+            "buChar" => return .Some(.Sign(plain(t, e, "char") ?? "")),
+            "buBlip" => return .Some(.Other),
+            _ => {},
+        }
+    }
+    .None
+}
+
+priv fn read_spacing(t: PartXml, k: Known, properties: opc.Element, name: str) -> Option<Spacing> {
+    let e = t.child(properties, k.a, name)?
+    if t.child(e, k.a, "spcPct") is .Some(part) { return .Some(.Lines(parse_percent(plain(t, part, "val")?)?)) }
+    let hundredths = number(plain(t, t.child(e, k.a, "spcPts")?, "val"))?
+    if hundredths <= 158400 { .Some(.Exact(Length { emu: hundredths.to_i64() * 127 })) } else { .None }
+}
+
+/// The look of a run or a field, whose properties are the first thing in it.
+priv fn read_look(s: Source, t: PartXml, run: opc.Element) -> Look { read_properties(s, t, t.child(run, s.deck.known.a, "rPr")) }
+
+priv fn read_properties(s: Source, t: PartXml, properties: Option<opc.Element>) -> Look {
+    let k = s.deck.known
+    let out = Look {}
+    let .Some(e) = properties else { return out }
+    out.size = read_size(t, e, "sz")
+    out.kerning = if number(plain(t, e, "kern")) == .Some(0) { .Some(.Off) } else if read_size(t, e, "kern") is .Some(size) { .Some(.From(size)) } else { .None }
+    if plain(t, e, "b") is .Some(yes) { out.bold = .Some(says_yes(yes)) }
+    if plain(t, e, "i") is .Some(yes) { out.italic = .Some(says_yes(yes)) }
+    out.language = plain(t, e, "lang")
+    out.color = read_fill(t, k, e)
+    if t.child(e, k.a, "latin") is .Some(font) { out.font = plain(t, font, "typeface") }
+    if t.child(e, k.a, "hlinkClick") is .Some(link) { out.link = .Some(read_link(s, t, link)) }
+    out
+}
+
+priv fn read_size(t: PartXml, e: opc.Element, name: str) -> Option<FontSize> {
+    let n = number(plain(t, e, name))?
+    if n >= 100 && n <= 400000 { .Some(FontSize { hundredths: n.to_u32() }) } else { .None }
+}
+
+/// The colour that fills letters or a shape, or `.None` when the file says nothing about it.
+priv fn read_fill(t: PartXml, k: Known, properties: opc.Element) -> Option<Color> {
+    let children = t.children(properties)
+    while children.next() is .Some(e) {
+        if t.is(e, k.a, "solidFill") { let inside = t.children(e); return if inside.next() is .Some(color) { .Some(read_color(t, k, color)) } else { .None } }
+        for name in ["noFill", "gradFill", "blipFill", "pattFill", "grpFill"] { if t.is(e, k.a, name) { return .Some(.Other) } }
+    }
+    .None
+}
+
+priv const THEME: [(str, ThemeColor); 16] = [
+    ("tx1", .Text1), ("bg1", .Background1), ("tx2", .Text2), ("bg2", .Background2), ("dk1", .Dark1), ("lt1", .Light1), ("dk2", .Dark2), ("lt2", .Light2),
+    ("accent1", .Accent1), ("accent2", .Accent2), ("accent3", .Accent3), ("accent4", .Accent4), ("accent5", .Accent5), ("accent6", .Accent6), ("hlink", .Link), ("folHlink", .FollowedLink),
+]
+
+priv fn read_color(t: PartXml, k: Known, e: opc.Element) -> Color {
+    // What stands inside makes it lighter, darker or thinner.
+    let inside = t.children(e)
+    if inside.next().is_some() { return .Other }
+    let value = plain(t, e, "val") ?? ""
+    if t.is(e, k.a, "srgbClr") && value.len() == 6 { if hex_color(value) is .Some(color) { return color } }
+    if t.is(e, k.a, "schemeClr") { for x in THEME { if x.0 == value { return .Theme(x.1) } } }
+    .Other
+}
+
+priv fn hex_color(s: str) -> Option<Color> {
+    let n: u32 = 0
+    for i in 0..6 {
+        n = n * 16 + hex_value(s.byte(i))?.to_u32()
+    }
+    .Some(.Rgb { red: (n >> 16).to_u8(), green: (n >> 8 & 255).to_u8(), blue: (n & 255).to_u8() })
+}
+
+/// Where a link leads. Its address can be long, and many words can share it.
+priv fn read_link(s: Source, t: PartXml, link: opc.Element) -> Link {
+    let action = plain(t, link, "action") ?? ""
+    let id = t.attribute(link, s.deck.known.r, "id") ?? ""
+    let .Some(r) = s.relations.by_id(id) else { return .Other(action) }
+    match r.target {
+        .Outside(address) => { if action.len() > 0 { return .Other(action) }; .Web(t.budget.repeated(address)) },
+        .Part(name) => if action.starts_with("ppaction://hlinksldjump") && slide_at(s.deck, name) is .Some(slide) { .Slide(slide) } else { .Other(action) },
+        _ => .Other(action),
+    }
+}

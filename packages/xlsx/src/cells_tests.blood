@@ -1,0 +1,167 @@
+namespace xlsx_blood
+
+test "a cell without a place follows the one before it, and an empty place is none" {
+    assert cells_of(row_of("<c><v>1</v></c><c r=\"D1\"><v>2</v></c><c><v>3</v></c><c r=\"\"><v>4</v></c>")) == "A1=1 D1=2 E1=3 F1=4"
+    assert cells_of(one_sheet("<row><c><v>1</v></c></row><row r=\"5\"><c><v>2</v></c></row><row r=\"\"><c><v>3</v></c></row><row r=\"9\"/><row><c><v>4</v></c></row>")) == "A1=1 A5=2 A6=3 A10=4"
+    assert cells_of(row_of("<c r=\"$$b$$1\"><v>1</v></c>")) == "B1=1"
+    // Excel takes one that it can't read as none too.
+    assert cells_of(row_of("<c r=\"C1\"/><c r=\"H\"/><c r=\"7\"/><c r=\"B2x\"/><c r=\" A1\"/>")) == "C1= D1= E1= F1= G1="
+    assert cells_of(one_sheet("<row r=\"2\"/><row r=\" 9\"><c/></row><row r=\"7x\"><c/></row>")) == "A3= A4="
+}
+
+test "a cell twice, before the one to its left or in another row is refused" {
+    assert cells_of(row_of("<c r=\"B1\"/><c r=\"B1\"/>")) == "B1= CELL_ORDER: Cell B1 of \"Data\" comes twice. Excel would repair this file."
+    assert cells_of(row_of("<c r=\"D1\"/><c r=\"C1\"/>")) == "D1= CELL_ORDER: Cell C1 of \"Data\" comes after D1. Excel would repair this file."
+    assert cells_of(one_sheet("<row r=\"3\"><c/></row><row r=\"2\"><c/></row>")) == "A3= CELL_ORDER: Row 2 of \"Data\" comes after row 3. Excel would repair this file."
+    assert cells_of(one_sheet("<row r=\"3\"/><row r=\"2\"/>")) == "CELL_ORDER: Row 2 of \"Data\" comes after row 3. Excel would repair this file."
+    assert cells_of(one_sheet("<row r=\"3\"><c r=\"A3\"/></row><row r=\"3\"><c r=\"C3\"/></row>")) == "A3= C3="
+    assert cells_of(one_sheet("<row r=\"3\"><c r=\"A4\"/></row>")) == "CELL_ORDER: Cell A4 of \"Data\" stands in row 3. Excel would repair this file."
+}
+
+test "a place that Excel doesn't have is refused" {
+    let last = "The last one is 1,048,576."
+    assert cells_of(one_sheet("<row r=\"1048576\"><c r=\"XFD1048576\"><v>1</v></c></row>")) == "XFD1048576=1"
+    assert cells_of(one_sheet("<row r=\"1048577\"/>")) == "BAD_VALUE: \"Data\" has a row that Excel doesn't have. $last"
+    assert cells_of(one_sheet("<row r=\"1048576\"/><row/>")) == "BAD_VALUE: \"Data\" has a row that Excel doesn't have. $last"
+    assert cells_of(one_sheet("<row r=\"0\"/>")) == "BAD_VALUE: \"Data\" has a row that Excel doesn't have. $last"
+    assert cells_of(row_of("<c r=\"XFD1\"/><c/>")) == "XFD1= BAD_VALUE: \"Data\" has a cell behind the last column, XFD."
+}
+
+/// What a cell with this type and value reads as.
+fn reads(kind: str, value: str) -> str {
+    let text = cells_of(with(row_of("<c t=\"$kind\"><v>$value</v></c>"), shared_texts("<si><t>first</t></si><si><t>second</t></si>")))
+    if text.starts_with("A1=") { text[3..].clone() } else { text }
+}
+
+test "a number is read as Excel reads it" {
+    for x in [
+        ("12", "12"), ("-0.5", "-0.5"), (" 7\n", "7"), ("1E3", "1000"), ("-.5e-3", "-0.0005"), ("007", "7"), ("5.", "5"), ("123456789", "123456789"),
+        ("1234567890123", "1234567890123"), ("0.1", "0.1"), ("1e+2", "100"), ("", ""), ("  ", ""), ("12<!-- x -->34", "1234"), ("<![CDATA[42]]>", "42"),
+    ] { assert reads("n", x.0) == x.1 }
+    for bad in ["12,5", "0x10", "NaN", "INF", "+5", "1e999", "1e", "1e+", ".", "-", "1.2.3", "1 2", "e5", "1e5x"] {
+        assert reads("n", bad) == "BAD_VALUE: Cell A1 of \"Data\" says that it is a number, but holds \"$bad\"."
+    }
+    // Excel takes a type that it doesn't know as a number.
+    assert reads("x", "3") == "3"
+}
+
+test "each type of cell gives its own kind of value" {
+    assert reads("s", "1") == "'second'" && reads("s", " 0 ") == "'first'" && reads("s", "") == ""
+    assert reads("str", "a &amp; b") == "'a & b'" && reads("str", " x ") == "'x'" && reads("str", "") == "''" && reads("str", "_x0041_") == "'A'"
+    assert reads("b", "1") == "TRUE" && reads("b", "true") == "TRUE" && reads("b", "0") == "FALSE" && reads("b", "false") == "FALSE"
+    assert reads("e", "#N/A") == "#N/A" && reads("e", " #div/0! ") == "#DIV/0!" && reads("e", "#SPILL!") == "#SPILL!"
+    assert reads("d", "2026-12-24") == "46380" && reads("d", "1899-01-01") == "#VALUE!"
+    assert cells_of(row_of("<c t=\"str\"/><c t=\"inlineStr\"><is><t>a</t></is><v>9</v></c><c t=\"inlineStr\"><v>9</v></c><c t=\"str\"><v xml:space=\"preserve\"> x </v></c>")) == "A1= B1='a' C1= D1=' x '"
+}
+
+test "a value that its type doesn't allow is refused" {
+    let cell = "BAD_VALUE: Cell A1 of \"Data\""
+    assert reads("s", "2") == "$cell points at text 2, which the workbook doesn't have."
+    assert reads("s", "x") == "$cell points at text x, which the workbook doesn't have."
+    assert reads("b", "2") == "$cell says that it is true or false, but holds \"2\"."
+    assert reads("e", "#FOO!") == "$cell says that it is an error, but holds \"#FOO!\"."
+    assert reads("d", "24/12/2026") == "$cell says that it is a date, but holds \"24/12/2026\"."
+    assert cells_of(row_of("<c><v>1</v><v>2</v></c>")) == "$cell has two values."
+    assert cells_of(row_of("<c><v>1</v><f>A2</f></c>")) == "$cell has its formula in the wrong place."
+    assert cells_of(row_of("<c><f>A2</f><f>A3</f></c>")) == "$cell has its formula in the wrong place."
+}
+
+test "a cell has a style that the workbook has" {
+    let two = styles("<cellXfs><xf/><xf numFmtId=\"14\"/></cellXfs>")
+    assert cells_of(with(row_of("<c s=\"1\"/>"), two)) == "A1="
+    assert cells_of(with(row_of("<c s=\"2\"/>"), styles("<cellXfs><xf/><xf numFmtId=\"14\"/></cellXfs>"))) == "BAD_VALUE: Cell A1 of \"Data\" has a style that the workbook doesn't have."
+    assert cells_of(row_of("<c s=\"\"/><c s=\" 5\"/><c s=\"x\"/><c s=\"+5\"/>")) == "A1= B1= C1= D1="
+    assert cells_of(row_of("<c s=\"9999999999\"/>")).starts_with("BAD_VALUE")
+    // Without a list of styles, there is only the first one.
+    assert cells_of(row_of("<c s=\"0\"/>")) == "A1=" && cells_of(row_of("<c s=\"1\"/>")).starts_with("BAD_VALUE")
+}
+
+test "elements that don't belong to a cell are passed over" {
+    assert cells_of(row_of("<x:c xmlns:x=\"urn:x\"><v>9</v></x:c><c x:r=\"Z9\" xmlns:x=\"urn:x\"><extLst><v>8</v></extLst><v>1</v></c>")) == "A1=1"
+    assert cells_of(one_sheet("<sheetData><c/></sheetData>")) == "DAMAGED_XML: xl/worksheets/sheet1.xml is damaged at byte 88: a cell stands outside of a row."
+    assert cells_of(one_sheet("<cols><c r=\"A1\"><v>5</v></c></cols><sheetData/>")) == ""
+}
+
+test "a sheet may have only as many cells as the limits say" {
+    let three = row_of("<c/><c/><c/>")
+    assert refusal_of(three, Limits { cells: 3, ..Limits {} }) == ""
+    assert refusal_of(three, Limits { cells: 2, ..Limits {} }) == "TOO_LARGE: \"Data\" has more than 2 cells, the limit for this read."
+}
+
+test "one text may be only as long as the limits say" {
+    // A text gets a quarter of what the list of sheets leaves.
+    let few = Limits { memory: 1296, ..Limits {} }
+    let (ten, long) = ("0123456789", "TOO_LARGE: Cell A1 of \"Data\" holds a text of more than 64 bytes, the limit for reading it.")
+    let whole = "${ten.repeat(6)}0123"
+    assert refusal_of(row_of("<c t=\"str\"><v>$whole</v></c>"), few) == "" && refusal_of(row_of("<c t=\"str\"><v>${whole}4</v></c>"), few) == long
+    assert refusal_of(row_of("<c t=\"inlineStr\"><is><r><t>$whole</t></r><r><t>4</t></r></is></c>"), few) == long
+}
+
+test "a new error is found through the values that it points at" {
+    let m = with_metadata(row_of("<c t=\"e\" vm=\"1\"><v>#VALUE!</v></c><c t=\"e\" vm=\"2\"><v>#VALUE!</v></c><c t=\"e\"><v>#VALUE!</v></c><c t=\"e\" vm=\"3\"><v>#VALUE!</v></c>"))
+    assert cells_of(m) == "A1=#SPILL! B1=#CALC! C1=#VALUE! D1=#VALUE!"
+}
+
+test "a batch gives the same cells in columns" {
+    let m = with(one_sheet("<row><c><v>1.5</v></c><c t=\"s\"><v>1</v></c><c t=\"str\"><f>A1</f><v>ab</v></c><c t=\"b\"><v>1</v></c><c t=\"e\"><v>#N/A</v></c><c t=\"e\"><v>#CALC!</v></c><c/></row><row r=\"9\"><c r=\"C9\" t=\"str\"><v>cd</v></c></row>"), shared_texts("<si><t>x</t></si><si><t>yz</t></si>"))
+    let book = open_made(m)
+    let out = Batch.new()
+    match try book.cells(book.sheets()[0]) {
+        .Ok(cells) => {
+            assert (try cells.next_batch(7, mut out)) == .Ok(true)
+            assert out.rows == [0u32, 0, 0, 0, 0, 0, 0] && out.columns == [0u16, 1, 2, 3, 4, 5, 6] && out.kinds == [1u8, 2, 131, 4, 5, 6, 0]
+            assert out.values == [1.5f64, 1.0, 0.0, 1.0, 6.0, 5.0, 0.0] && out.lengths == [0u32, 0, 2, 0, 0, 0, 0]
+            assert book.shared_text(1) == "yz" && book.shared_text(2) == ""
+            assert (try cells.next_batch(7, mut out)) == .Ok(true)
+            assert out.rows == [8u32] && out.columns == [2u16] && out.texts.view_of() == b"cd"
+            assert (try cells.next_batch(7, mut out)) == .Ok(false) && out.rows.len() == 0
+        },
+        .Err(_) => assert false,
+    }
+}
+
+/// The formula of one cell in a sheet, with the cells that it fills.
+fn formula_at(m: Made, place: str) -> str {
+    match try find_formula(open_made(m), place) { .Ok(text) => text, .Err(r) => "${r.code.name()}: ${r.message}" }
+}
+
+fn find_formula(book: Book, place: str) -> str fails { FileRefusal } {
+    let cells = book.cells(book.sheets()[0])?
+    while cells.next()? is .Some(cell) {
+        if cell.place.text() != place { continue }
+        let .Some(f) = cells.formula()? else { return "none" }
+        return match f.fills { .Itself => f.text, .Spill(a) => "${f.text} spills ${a.text()}", .Fixed(a) => "${f.text} fixed ${a.text()}", .WhatIf(a) => "${f.text} what-if ${a.text()}" }
+    }
+    "no cell"
+}
+
+test "a shared formula is written out for each cell" {
+    let m = one_sheet("<row r=\"1\"><c r=\"B1\"><f t=\"shared\" ref=\"B1:C2\" si=\"3\">A1*$$A$$1&amp;\"&lt;\"</f></c><c r=\"C1\"><f t=\"shared\" si=\"3\"/></c><c r=\"D1\"><f>D5</f></c></row><row r=\"2\"><c r=\"B2\"><f t=\"shared\" si=\"3\"/></c><c r=\"C2\"><f t=\"shared\" si=\"4\"/></c><c r=\"D2\"><f t=\"shared\" ref=\"D2\" si=\"5\">D9</f></c><c r=\"E2\"><v>1</v></c></row>")
+    assert formula_at(m, "B1") == "A1*$$A$$1&\"<\"" && formula_at(m, "C1") == "B1*$$A$$1&\"<\"" && formula_at(m, "B2") == "A2*$$A$$1&\"<\""
+    assert formula_at(m, "D1") == "D5" && formula_at(m, "D2") == "D9" && formula_at(m, "E2") == "none"
+    let big = one_sheet("<row><c><f t=\"shared\" ref=\"A1:B1\" si=\"9999999999\">C1</f></c><c><f t=\"shared\" si=\"9999999999\"/></c></row>")
+    assert formula_at(big, "A1") == "C1" && formula_at(big, "B1").starts_with("BAD_VALUE: Cell B1 of \"Data\" shares the formula")
+    assert formula_at(m, "C2") == "BAD_VALUE: Cell C2 of \"Data\" shares the formula of a cell that doesn't come before it."
+}
+
+test "a formula says which cells it fills" {
+    let m = one_sheet("<row><c r=\"A1\" cm=\"1\"><f t=\"array\" ref=\"A1:A3\">_xlfn.SEQUENCE(3)</f></c><c r=\"B1\"><f t=\"array\" ref=\"B1:B3\">A1:A3*2</f></c><c r=\"C1\" cm=\"2\"><f t=\"array\" ref=\"C1\">A1</f></c><c r=\"D1\"><f t=\"dataTable\" ref=\"D1:E2\" dt2D=\"1\" dtr=\"1\" r1=\"H1\" r2=\"H2\"/></c><c r=\"F1\"><f t=\"dataTable\" ref=\"F1:F2\" r1=\"H1\"/></c><c r=\"G1\"><f t=\"dataTable\" ref=\"G1:G2\" dtr=\"1\" r1=\"H1\"/></c><c r=\"H1\"><f t=\"dataTable\" ref=\"H1:H2\" dt2D=\"1\" dtr=\"1\" r1=\"I1\" r2=\"I2\" del2=\"1\"/></c></row>")
+    m = with_metadata(move m)
+    assert formula_at(m, "A1") == "SEQUENCE(3) spills A1:A3" && formula_at(m, "B1") == "A1:A3*2 fixed B1:B3" && formula_at(m, "C1") == "A1 fixed C1"
+    assert formula_at(m, "D1") == "TABLE(H1,H2) what-if D1:E2" && formula_at(m, "F1") == "TABLE(,H1) what-if F1:F2" && formula_at(m, "G1") == "TABLE(H1,) what-if G1:G2" && formula_at(m, "H1") == "TABLE(I1,#REF!) what-if H1:H2"
+}
+
+test "an empty formula beside one that fills more cells is none" {
+    let m = with_metadata(one_sheet("<row r=\"1\"><c r=\"A1\" cm=\"1\"><f t=\"array\" ref=\"A1:A2\">_xlfn.RANDARRAY(2)</f><v>1</v></c></row><row r=\"2\"><c r=\"A2\"><f ca=\"1\"/><v>2</v></c><c r=\"B2\"><f></f></c></row>"))
+    assert formula_at(m, "A1") == "RANDARRAY(2) spills A1:A2" && formula_at(m, "A2") == "none" && formula_at(m, "B2") == "none"
+}
+
+test "spaces around a formula count only when the file says so" {
+    assert formula_at(row_of("<c><f> A2 </f></c>"), "A1") == "A2" && formula_at(row_of("<c><f xml:space=\"preserve\"> A2 </f></c>"), "A1") == " A2 "
+}
+
+test "a formula that is far too long is refused" {
+    let long = std.bytes.Bytes.new()
+    for _ in 0..12500 { long.push_str("A1+1") }
+    assert cells_of(row_of("<c><f>${long.to_str() ?? ""}</f></c>")) == "BAD_VALUE: Cell A1 of \"Data\" has a formula of more than 8,192 characters."
+}

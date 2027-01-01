@@ -1,0 +1,74 @@
+/// Changes that the tests make, and what they leave in the file.
+namespace pptx_blood
+
+/// A change to the first slide, whose shapes count from 0.
+enum Do {
+    Words(u64, str)
+    Paragraphs(u64, Text)
+    Cell(u64, u32, u32, str)
+    Fill(str, str)
+    Picture(u64, Vec<u8>)
+    Notes(Text)
+    Next(Option<Transition>)
+}
+
+fn make(mut d: Deck, step: Do) fails { FileRefusal, ChangeRefusal } {
+    let slide = d.slides()[0]
+    match step {
+        .Words(i, text) => d.set_text(d.read(slide)?.shapes[i].id, text)?,
+        .Paragraphs(i, text) => d.set_paragraphs(d.read(slide)?.shapes[i].id, text)?,
+        .Cell(i, row, column, text) => d.set_cell(d.read(slide)?.shapes[i].id, row, column, text)?,
+        .Fill(word, text) => { let _ = d.fill(.None, word, text)? },
+        .Picture(i, bytes) => { let picture = d.add_picture(bytes)?; d.set_picture(d.read(slide)?.shapes[i].id, picture)? },
+        .Notes(text) => d.set_notes(slide, text)?,
+        .Next(transition) => d.set_transition(slide, transition)?,
+    }
+}
+
+/// `""`, or the refusal of a change.
+fn answer(mut d: Deck, step: Do) -> str {
+    try { make(mut d, step)?; "" } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+/// The deck after some changes, opened again, with its file and the parts that changed.
+struct After { deck: Deck, file: Vec<u8>, changed: Vec<str> }
+
+fn after(m: Made, steps: Vec<Do>) -> After {
+    let d = open_made(m)
+    for step in steps { assert answer(mut d, step) == "" }
+    saved(move d)
+}
+
+fn saved(move d: Deck) -> After {
+    try { let done = d.finish(.AsItWas)?; After { deck: Deck.open(done.file.clone(), Limits {})?, file: done.file.clone(), changed: done.changed_parts.clone() } } catch {
+        FileRefusal { message, .. } => { assert message == ""; saved(open_made(one(""))) },
+        ChangeRefusal { message, .. } => { assert message == ""; saved(open_made(one(""))) },
+    }
+}
+
+const SLIDE: str = "ppt/slides/slide1.xml"
+
+/// What stands between the first `from` and the next `to` in the first slide.
+fn between(a: After, from: str, to: str) -> str { part_between(a.file, SLIDE, from, to) }
+
+fn part_between(file: Vec<u8>, part: str, from: str, to: str) -> str {
+    let all = part_text(file, part)
+    let start = std.bytes.find(all, 0, all.len(), from)
+    if start == all.len() { return "no $from in $all" }
+    let start = start + from.len()
+    all[start..std.bytes.find(all, start, all.len(), to)].clone()
+}
+
+/// The paragraphs of the first text.
+fn paragraphs(a: After) -> str { between(a, "<a:bodyPr/>", "</p:txBody>") }
+
+/// A deck with two slides, in which nobody can read which parts the layout leads to. Its slides can be read all the same.
+fn unclear() -> Vec<u8> { swapped_relations(two_pages(), "ppt/slideLayouts/_rels/slideLayout1.xml.rels", "</Relationships>", "") }
+
+/// Whether each change to such a deck is refused, and leaves the deck as it was.
+fn takes_nothing(steps: Vec<Do>) -> bool {
+    let d = open_file(unclear())
+    for step in steps { if !answer(mut d, step).starts_with("DAMAGED_XML: ppt/slideLayouts/_rels/slideLayout1.xml.rels is damaged") { return false } }
+    let done: Option<Saved> = try d.finish(.AsItWas)
+    done is .Some(done) && done.file == unclear() && whole(unclear(), Limits {}) == "read"
+}

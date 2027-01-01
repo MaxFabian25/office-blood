@@ -1,0 +1,272 @@
+/// Changing the words of shapes and cells, and filling in a template.
+namespace pptx_blood
+
+test "new words keep the look of the paragraph and of its first letters" {
+    let old = "<a:p><a:pPr algn=\"ctr\"/><a:r><a:rPr b=\"1\"/><a:t>Old </a:t></a:r><a:r><a:rPr i=\"1\"/><a:t>words</a:t></a:r><a:endParaRPr sz=\"900\"/></a:p>"
+    let a = after(one(sp("A", old)), [.Words(0, "New & <b>")])
+    assert paragraphs(a) == "<a:p><a:pPr algn=\"ctr\"/><a:r><a:rPr b=\"1\"/><a:t>New &amp; &lt;b&gt;</a:t></a:r><a:endParaRPr sz=\"900\"/></a:p>"
+    assert a.changed == [SLIDE]
+}
+
+test "each line gets the look of the paragraph in its place, and one beyond them that of the last" {
+    let old = "<a:p><a:pPr lvl=\"1\"/><a:r><a:t>one</a:t></a:r></a:p><a:p><a:pPr lvl=\"2\"/><a:r><a:rPr b=\"1\"/><a:t>two</a:t></a:r></a:p>"
+    assert paragraphs(after(one(sp("A", old)), [.Words(0, "1\r\n2\r3")])) == "<a:p><a:pPr lvl=\"1\"/><a:r><a:t>1</a:t></a:r></a:p><a:p><a:pPr lvl=\"2\"/><a:r><a:rPr b=\"1\"/><a:t>2</a:t></a:r></a:p><a:p><a:pPr lvl=\"2\"/><a:r><a:rPr b=\"1\"/><a:t>3</a:t></a:r></a:p>"
+    assert paragraphs(after(one(sp("A", old)), [.Words(0, "1")])) == "<a:p><a:pPr lvl=\"1\"/><a:r><a:t>1</a:t></a:r></a:p>"
+}
+
+test "two changes to one shape both hold, and an empty text in between remembers the look" {
+    let old = "<a:p><a:r><a:rPr sz=\"4000\"/><a:t>Old</a:t></a:r><a:endParaRPr sz=\"900\"/></a:p>"
+    let a = after(one("${sp("A", old)}${sp("B", p("untouched"))}"), [.Words(0, ""), .Words(0, "New"), .Words(1, "Also new")])
+    assert words_on(a.deck, 0) == "New|Also new"
+    assert paragraphs(a) == "<a:p><a:r><a:rPr sz=\"4000\"/><a:t>New</a:t></a:r><a:endParaRPr sz=\"4000\"/></a:p>"
+    assert a.changed == [SLIDE]
+}
+
+test "a paragraph without words lends the look that it keeps for them" {
+    let a = after(one(sp("A", "<a:p><a:endParaRPr sz=\"900\"><a:latin typeface=\"X\"/></a:endParaRPr></a:p>")), [.Words(0, "New")])
+    assert paragraphs(a) == "<a:p><a:r><a:rPr sz=\"900\"><a:latin typeface=\"X\"/></a:rPr><a:t>New</a:t></a:r><a:endParaRPr sz=\"900\"><a:latin typeface=\"X\"/></a:endParaRPr></a:p>"
+    let field = "<a:p><a:fld id=\"{1}\" type=\"slidenum\"><a:rPr b=\"1\"/><a:t>7</a:t></a:fld></a:p>"
+    assert paragraphs(after(one(sp("A", field)), [.Words(0, "New")])) == "<a:p><a:r><a:rPr b=\"1\"/><a:t>New</a:t></a:r></a:p>"
+}
+
+test "a shape without a text gets one in the right place" {
+    let a = after(one(sp("A", "").replace("<p:txBody><a:bodyPr/></p:txBody>", "<p:extLst/>")), [.Words(0, "New")])
+    assert between(a, "<p:spPr/>", "</p:sp>") == "<p:txBody><a:bodyPr/><a:lstStyle/>${p("New")}</p:txBody><p:extLst/>"
+    assert paragraphs(after(one(sp("A", "")), [.Words(0, "New")])) == p("New")
+}
+
+test "a namespace that only the old paragraph declares stays with it" {
+    let old = "<b:p xmlns:b=\"$A\"><b:r><b:rPr b=\"1\"/><b:t>Old</b:t></b:r></b:p>"
+    let a = after(one(sp("A", old)), [.Words(0, "1\n2")])
+    assert words_on(a.deck, 0) == "1\n2"
+    // Nothing here has the prefix, so the new text brings its own.
+    let plain = "<?xml version=\"1.0\"?><sld xmlns=\"$P\"><cSld><spTree><nvGrpSpPr/><grpSpPr/><sp><nvSpPr><cNvPr id=\"2\" name=\"A\"/></nvSpPr></sp></spTree></cSld></sld>"
+    assert words_on(after(one(plain), [.Words(0, "New"), .Words(0, "Newer")]).deck, 0) == "Newer"
+}
+
+test "a shape in a group and one behind it are the ones that are meant" {
+    let d = open_made(one("<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"5\" name=\"G\"/></p:nvGrpSpPr>${sp("A", p("a"))}${sp("B", p("b"))}</p:grpSp>${sp("C", p("c"))}"))
+    let slide = first_slide(d)
+    if slide.shapes[0].holds is .Group(inside) { d.set_text(inside[1].id, "B")? }
+    d.set_text(slide.shapes[1].id, "C")?
+    assert words_on(d, 0) == "[a|B]|C"
+}
+
+test "a form for older programs goes when the new one changes" {
+    let both = "<mc:AlternateContent xmlns:mc=\"$MC\"><mc:Choice Requires=\"p14\">${sp("A", p("{{x}}"))}</mc:Choice><mc:Fallback>${pic("A", "<a:blip r:embed=\"rId2\"/>")}</mc:Fallback></mc:AlternateContent>"
+    let m = Made { pages: [Page { shapes: both, links: [("image", "ppt/media/image1.png")] }], parts: [Extra { name: "ppt/media/image1.png", content: "image/png", xml: "x" }] }
+    for step in [Do.Words(0, "New"), Do.Fill("{{x}}", "New")] {
+        let a = after(m, [step.clone()])
+        assert !part_text(a.file, SLIDE).contains("Fallback") && words_on(a.deck, 0) == "New"
+        // Its picture and the relation to it go too.
+        assert a.changed == ["[Content_Types].xml", "ppt/media/image1.png", "ppt/slides/_rels/slide1.xml.rels", SLIDE]
+        // Nothing in the new form needs a newer program any more, so every program can show it.
+        assert !part_text(a.file, SLIDE).contains("mc:Choice")
+    }
+}
+
+/// A shape with a formula between two paragraphs, a form for programs between, and a picture for old ones.
+fn with_formula(tags: str) -> str {
+    let maths = "<a:p><a14:m><x/></a14:m></a:p>"
+    "<mc:AlternateContent xmlns:mc=\"$MC\" xmlns:q=\"q\"><mc:Choice xmlns:a14=\"a14\" Requires=\"a14\">${sp("A", "${p("{{x}}")}$maths${p("end")}").replace("<p:spPr/>", "<p:spPr/>$tags")}</mc:Choice><mc:Choice Requires=\"q\">${sp("A", p("between"))}</mc:Choice><mc:Fallback>${sp("A", p("old"))}</mc:Fallback></mc:AlternateContent>"
+}
+
+test "a shape comes out of its two forms once nothing in it needs the new one" {
+    // The new text takes the place of the formula too.
+    let a = after(one(with_formula("")), [.Words(0, "New")])
+    assert part_text(a.file, SLIDE).contains("</p:grpSpPr>${sp("A", p("New"))}</p:spTree>") || part_text(a.file, SLIDE).contains("<p:grpSpPr/>${sp("A", p("New"))}</p:spTree>")
+    // The formula is still there after filling in a word, and so is what the shape uses from the tags around it.
+    for (made, step) in [(with_formula(""), Do.Fill("{{x}}", "New")), (with_formula("<q:x/>"), Do.Words(0, "New"))] {
+        let b = after(one(made), [step.clone()])
+        let xml = part_text(b.file, SLIDE)
+        assert xml.contains("Requires=\"a14\"") && !xml.contains("between") && !xml.contains("old") && !xml.contains("Fallback") && xml.contains("New")
+    }
+    // A word in both forms counts once.
+    let d = open_made(one(with_formula("").replace("old", "{{x}}")))
+    assert d.fill(.None, "{{x}}", "New")? == 1 && !part_text(saved(move d).file, SLIDE).contains("{{x}}")
+    // The one between is there for other programs. A word in it changes and doesn't count, and all the forms stay.
+    let d = open_made(one(with_formula("").replace("between", "[[y]]")))
+    assert d.fill(.None, "[[y]]", "New")? == 0
+    let xml = part_text(saved(move d).file, SLIDE)
+    assert xml.contains("New") && xml.contains("<x/>") && xml.contains("Fallback")
+    // Without a new form, PowerPoint shows the old one.
+    let d = open_made(one("<mc:AlternateContent xmlns:mc=\"$MC\"><mc:Fallback>${sp("A", p("x"))}</mc:Fallback></mc:AlternateContent>"))
+    assert words_on(d, 0) == "x" && d.fill(.None, "x", "y")? == 1 && words_on(d, 0) == "y"
+    // The look that the new text keeps can need the new form as well.
+    let look = with_formula("").replace("<a:t>{{x}}", "<a:rPr><a:extLst><a:ext uri=\"x\"><a14:y/></a:ext></a:extLst></a:rPr><a:t>{{x}}")
+    let c = after(one(look), [.Words(0, "New")])
+    assert part_text(c.file, SLIDE).contains("Requires=\"a14\"") && words_on(c.deck, 0) == "New"
+}
+
+test "a shape keeps its forms when it would take long to know whether it can do without" {
+    let (some, many) = ("<mc:AlternateContent xmlns:mc=\"$MC\"><mc:Choice Requires=\"p0 p1 p2 p3 p4 p5 p6\">${sp("A", p("x"))}</mc:Choice></mc:AlternateContent>", "p7 p0")
+    // The two tags declare nothing here, so eight words are the most.
+    let bare = some.replace(" xmlns:mc=\"$MC\"", "")
+    for (made, stays) in [(some.clone(), false), (some.replace("p0", many), true), (some.replace("p0", "p".repeat(41)), true), (bare.replace("p0", many), false), (bare.replace("p0", "p8 $many"), true)] {
+        assert part_text(after(one(made), [.Words(0, "New")]).file, SLIDE).contains("mc:Choice") == stays
+    }
+    // Each of the outer ones would look through all that is inside.
+    let nested = sp("A", "${p("{{x}}")}${p("x".repeat(100000))}")
+    for i in 0..9 { nested = "<mc:AlternateContent><mc:Choice Requires=\"q$i\">$nested</mc:Choice></mc:AlternateContent>" }
+    let xml = part_text(after(one(nested), [.Fill("{{x}}", "New")]).file, SLIDE)
+    assert xml.contains("New") && xml.split("<mc:Choice ").len() - 1 == 5
+}
+
+test "a cell gets new words, and a cell under a merged one is refused" {
+    let rows = "<a:tr h=\"1\"><a:tc gridSpan=\"2\"><a:txBody><a:bodyPr/>${p("a")}</a:txBody></a:tc><a:tc hMerge=\"1\"/></a:tr><a:tr h=\"1\"><a:tc><a:tcPr/></a:tc><a:tc/></a:tr>"
+    let a = after(one(table(rows)), [.Cell(0, 0, 0, "A"), .Cell(0, 1, 0, "B"), .Cell(0, 1, 1, "C")])
+    assert words_on(a.deck, 0) == "A;;B;C;"
+    assert part_text(a.file, SLIDE).contains("<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${p("B")}</a:txBody><a:tcPr/></a:tc>")
+    let d = open_made(one("${table(rows)}${sp("A", p("a"))}"))
+    assert answer(mut d, .Cell(0, 0, 1, "x")) == "INSIDE_MERGE: \"Table\" on slide 1 shows no text of its own in row 0, column 1, because the cell is merged with the one to its left or above it. Change that one."
+    let below = open_made(one(table("<a:tr h=\"1\"><a:tc rowSpan=\"2\"/></a:tr><a:tr h=\"1\"><a:tc vMerge=\"1\"/></a:tr>")))
+    assert answer(mut below, .Cell(0, 1, 0, "x")).starts_with("INSIDE_MERGE") && answer(mut below, .Cell(0, 0, 0, "x")) == ""
+    assert answer(mut d, .Cell(0, 2, 0, "x")) == "WRONG_PLACE: \"Table\" on slide 1 has no row 2. The first one is 0."
+    assert answer(mut d, .Cell(0, 1, 2, "x")) == "WRONG_PLACE: \"Table\" on slide 1 has no column 2 in row 1. The first one is 0."
+    assert answer(mut d, .Cell(1, 0, 0, "x")) == "NOT_A_TABLE: \"A\" on slide 1 isn't a table."
+    assert answer(mut d, .Words(0, "x")) == "NOT_TEXT: \"Table\" on slide 1 holds no text of its own. Its kind in the file is <graphicFrame>."
+}
+
+test "text that XML can't hold is refused, and nothing changes" {
+    let d = open_made(one("${sp("A", p("a"))}${table("<a:tr h=\"1\"><a:tc/></a:tr>")}"))
+    for bad in ["a\u{0}", "\u{1f}", "\u{fffe}", "x\u{ffff}y", "\u{b}"] {
+        for step in [Do.Words(0, bad.clone()), Do.Cell(1, 0, 0, bad.clone()), Do.Fill("a", bad.clone()), Do.Fill(bad.clone(), "a"), Do.Notes(Text.plain(bad)), Do.Paragraphs(0, Text.plain(bad))] {
+            assert answer(mut d, step).starts_with("BAD_TEXT: The text ")
+        }
+    }
+    assert answer(mut d, .Fill("", "x")) == "BAD_TEXT: The word to replace is empty."
+    assert d.finish(.AsItWas)?.changed_parts == []
+    for good in ["\u{fffd}", "\t", "\u{7f}", "\u{ffee}", "😀"] { assert words_on(after(one(sp("A", p("a"))), [.Words(0, good.clone())]).deck, 0) == good }
+}
+
+const REFUSED: str = "SIGNED: This deck is signed, and any change would break the signature. Remove it in PowerPoint first."
+
+fn signed(file: Vec<u8>) -> Vec<u8> fails { opc.Refused } {
+    let c = opc.Change.of(opc.Package.open(file.clone(), opc.Limits {})?)
+    c.add(part_of("_xmlsignatures/origin.sigs"), "application/vnd.openxmlformats-package.digital-signature-origin", b"", .Stored)?
+    let _ = c.relate(opc.PartName.root(), SIGNATURE, part_of("_xmlsignatures/origin.sigs"))?
+    c.finish()?
+}
+
+test "a signed deck is refused" {
+    let d = Deck.open(signed(deck_file(one(sp("A", p("a")))))?, Limits {})?
+    for step in [Do.Words(0, "b"), Do.Fill("a", "b"), Do.Notes(Text.plain("b")), Do.Next(.Some(.Fade)), Do.Paragraphs(0, Text.plain("b")), Do.Picture(0, PIXEL.to_vec())] {
+        assert answer(mut d, step) == REFUSED
+    }
+    assert words_on(d, 0) == "a"
+}
+
+/// A deck with the limit `repeated`, after a change to its only shape.
+fn within(paragraph: str, repeated: u64, step: Do) -> str {
+    let d = match try Deck.open(deck_file(one(sp("A", paragraph))), Limits { repeated, ..Limits {} }) { .Ok(d) => d, .Err(refused) => return refused.message }
+    let out = answer(mut d, step)
+    assert out == "" || out == "TOO_LARGE: This call would write or repeat more than ${opc.grouped(repeated)} bytes, and it got as far as ppt/slides/slide1.xml. `Limits.repeated` allows more." && saved(move d).changed == []
+    out
+}
+
+test "what a change writes has a limit, also what it repeats from the file" {
+    let paragraph = "<a:p><a:pPr marL=\"${"0".repeat(600)}\"/><a:r><a:rPr sz=\"900\"/><a:t>x</a:t></a:r><a:endParaRPr/></a:p>"
+    // Each line repeats what stands around the words.
+    assert within(paragraph, 3 * paragraph.len(), .Words(0, "1\n2\n3")) == "" && within(paragraph, 3 * paragraph.len() - 1, .Words(0, "1\n2\n3")).starts_with("TOO_LARGE")
+    let new = "a".repeat(300)
+    // The words on all slides count together.
+    let d = Deck.open(deck_file(Made { pages: [Page { shapes: sp("A", p("xx")) }, Page { shapes: sp("A", p("x")) }] }), Limits { repeated: 899, ..Limits {} })?
+    assert answer(mut d, .Fill("x", new.clone())).contains("it got as far as ppt/slides/slide2.xml") && saved(move d).changed == []
+    assert within(p("xxx"), 900, .Fill("x", new.clone())) == "" && within(p("xxx"), 899, .Fill("x", new)).starts_with("TOO_LARGE")
+    let look = "<a:rPr lang=\"${"a".repeat(500)}\"/>"
+    // The tag of the run and that of its words are repeated too, however long they are.
+    let (run, words) = ("<a:r${" ".repeat(300)}>", "<a:t${" ".repeat(200)}>")
+    let looks = "<a:p>$run$look${words}x</a:t></a:r></a:p>"
+    let new = "1</a:t></a:r><a:br>$look</a:br>$run$look${words}2"
+    assert within(looks, new.len(), .Fill("x", "1\n2")) == "" && within(looks, new.len() - 1, .Fill("x", "1\n2")).starts_with("TOO_LARGE")
+    assert paragraphs(after(one(sp("A", looks)), [.Fill("x", "1\n2")])) == looks.replace("x</a:t>", "$new</a:t>")
+}
+
+/// The words after one was replaced, and how often it was there.
+fn filled(paragraph: str, word: str, text: str) -> str {
+    let d = open_made(one(sp("A", paragraph)))
+    let n = d.fill(.None, word, text) ?? 99
+    let a = saved(move d)
+    "$n ${paragraphs(a)}"
+}
+
+test "a word is found over several runs, and the new one looks like its first letter" {
+    let split = "<a:p><a:r><a:t>Dear {{na</a:t></a:r><a:r><a:rPr b=\"1\"/><a:t>m</a:t></a:r><a:r><a:rPr i=\"1\"/><a:t>e}}!</a:t></a:r></a:p>"
+    assert filled(split, "{{name}}", "A & B") == "1 <a:p><a:r><a:t>Dear A &amp; B</a:t></a:r><a:r><a:rPr b=\"1\"/><a:t></a:t></a:r><a:r><a:rPr i=\"1\"/><a:t>!</a:t></a:r></a:p>"
+    assert filled(p("aaa"), "aa", "a") == "1 ${p("aa")}"
+    assert filled("<a:p><a:r><a:t>xy</a:t></a:r><a:r><a:t>xy</a:t></a:r></a:p>", "x", "zz") == "2 <a:p><a:r><a:t>zzy</a:t></a:r><a:r><a:t>zzy</a:t></a:r></a:p>"
+    assert filled("<a:p><a:r><a:t>ab</a:t></a:r><a:r><a:t>ab</a:t></a:r></a:p>", "ba", "-") == "1 <a:p><a:r><a:t>a-</a:t></a:r><a:r><a:t>b</a:t></a:r></a:p>"
+    assert filled("<a:p><a:r><a:t>a<![CDATA[<b>]]>&amp;c</a:t></a:r></a:p>", "<b>&", "&") == "1 ${p("a&amp;c")}"
+}
+
+test "a word doesn't go over a break, and a new line becomes one" {
+    assert filled("<a:p><a:r><a:t>a</a:t></a:r><a:br/><a:r><a:t>b</a:t></a:r></a:p>", "ab", "x").starts_with("0 ")
+    assert filled("<a:p><a:r><a:rPr b=\"1\"/><a:t>[x]</a:t></a:r></a:p>", "x", "1\n2") == "1 <a:p><a:r><a:rPr b=\"1\"/><a:t>[1</a:t></a:r><a:br><a:rPr b=\"1\"/></a:br><a:r><a:rPr b=\"1\"/><a:t>2]</a:t></a:r></a:p>"
+}
+
+test "words are filled in on all slides or on one, in tables, groups and notes" {
+    let notes = Extra { name: "ppt/notesSlides/notesSlide1.xml", content: "notesSlide", xml: "<p:notes $NAMES><p:cSld><p:spTree>${sp("N", p("x")).replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"body\"/></p:nvPr>")}</p:spTree></p:cSld></p:notes>" }
+    let m = Made {
+        pages: [
+            Page { shapes: "${sp("A", p("x"))}${table("<a:tr h=\"1\"><a:tc><a:txBody>${p("x")}</a:txBody></a:tc></a:tr>")}", links: [("notesSlide", notes.name.clone())] },
+            Page { shapes: "<p:grpSp><p:nvGrpSpPr/>${sp("B", p("x x"))}</p:grpSp>" }, Page { shapes: sp("C", p("y")) },
+        ], parts: [notes.clone()],
+    }
+    let d = open_made(m)
+    let slides = d.slides()
+    assert d.fill(.Some(slides[1]), "x", "1")? == 2 && d.fill(.Some(slides[2]), "x", "1")? == 0
+    assert words_on(d, 0) == "x|x;" && words_on(d, 1) == "[1 1]"
+    assert d.fill(.None, "x", "2")? == 3
+    let a = saved(move d)
+    assert words_on(a.deck, 0) == "2|2;" && first_slide(a.deck).notes == .Some(Text.plain("2"))
+    assert a.changed == ["ppt/notesSlides/notesSlide1.xml", SLIDE, "ppt/slides/slide2.xml"]
+}
+
+/// A paragraph with a link and a picture as its bullet.
+fn link(id: str) -> str { "<a:p><a:pPr><a:buBlip><a:blip r:embed=\"rId5\"/></a:buBlip></a:pPr><a:r><a:rPr><a:hlinkClick r:id=\"$id\"/></a:rPr><a:t>x</a:t></a:r></a:p>" }
+
+test "nothing that only the old words led to stays in the file" {
+    let cells = table("<a:tr><a:tc><a:txBody><a:bodyPr/>${link("rId4")}</a:txBody><a:tcPr/></a:tc></a:tr>")
+    let made = Made {
+        pages: [Page { shapes: "${sp("A", "${p("first")}${link("rId2")}")}${sp("B", link("rId3"))}$cells", links: [("hyperlink", "https://a.example/"), ("hyperlink", "https://b.example/"), ("hyperlink", "https://c.example/"), ("image", "ppt/media/image1.png")] }],
+        parts: [image("ppt/media/image1.png", "1")],
+    }
+    // The second paragraph goes with its link, and the picture of its bullet stays for the other shapes.
+    let a = after(made, [.Words(0, "one line")])
+    assert part_text(a.file, RELATIONS).split("https://").len() - 1 == 2 && !part_text(a.file, RELATIONS).contains("a.example") && !a.changed.contains("ppt/media/image1.png")
+    // New words keep the look, so the link stays, but a text with looks of its own takes nothing over.
+    assert part_text(after(made, [.Words(1, "new")]).file, RELATIONS).contains("b.example")
+    let b = after(made, [.Words(0, "one line"), .Paragraphs(1, Text.plain("plain")), .Cell(2, 0, 0, "")])
+    assert !part_text(b.file, RELATIONS).contains("b.example") && part_text(b.file, RELATIONS).contains("rId5")
+    let c = after(made, [.Paragraphs(0, Text.plain("a")), .Paragraphs(1, Text.plain("b"))])
+    assert part_text(c.file, RELATIONS).contains("c.example") && !part_text(c.file, RELATIONS).contains("a.example") && !part_text(c.file, RELATIONS).contains("b.example")
+    let only = after(Made { pages: [Page { shapes: sp("A", link("rId2")), links: [("hyperlink", "https://a.example/"), ("x", "https://x.example/"), ("x", "https://y.example/"), ("image", "ppt/media/image1.png")] }], parts: made.parts.clone() }, [.Paragraphs(0, Text.plain("b"))])
+    assert only.changed.contains("ppt/media/image1.png") && part_text(only.file, RELATIONS).contains("x.example") && !part_text(only.file, RELATIONS).contains("a.example")
+}
+
+/// Two slides with one page of notes, which says `words`.
+fn sharing(words: str) -> Made {
+    let notes = Extra { name: NOTES, content: "notesSlide", xml: "<p:notes $NAMES><p:cSld><p:spTree>${sp("N", p(words)).replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"body\"/></p:nvPr>")}</p:spTree></p:cSld></p:notes>" }
+    Made { pages: [Page { shapes: sp("A", p("one x")), links: [("notesSlide", NOTES)] }, Page { shapes: sp("A", p("two")), links: [("notesSlide", NOTES)] }], parts: [notes] }
+}
+
+test "notes that two slides share are filled in once, and for one slide alone not at all" {
+    let d = open_made(sharing("x and x"))
+    let slides = d.slides()
+    assert fill_answer(mut d, .Some(slides[0]), "x", "y") == "USED_ELSEWHERE: Slide 1 shares its notes with another slide, which would change too."
+    assert fill_answer(mut d, .Some(slides[1]), "and", "y") == "USED_ELSEWHERE: Slide 2 shares its notes with another slide, which would change too."
+    assert words_on(d, 0) == "one x" && fill_answer(mut d, .Some(slides[1]), "two", "2") == "1"
+    assert fill_answer(mut d, .None, "x", "a x") == "3"
+    let a = saved(move d)
+    assert words_on(a.deck, 0) == "one a x" && slide_of(a.deck, 1).notes == .Some(Text.plain("a x and a x"))
+}
+
+/// How often the word was there, or the refusal.
+fn fill_answer(mut d: Deck, slide: Option<SlideId>, word: str, text: str) -> str {
+    try { "${d.fill(slide, word, text)?}" } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+test "words don't change in a deck whose parts can't all be followed" {
+    // `finish` would have to know what the old words no longer lead to, and all work would be lost there.
+    assert takes_nothing([.Words(0, "new"), .Fill("one", "new")])
+}

@@ -1,0 +1,306 @@
+namespace opc.tests
+
+/// Goes through a part to its end and gives the number of bytes in its texts, or the refusal.
+fn streamed(move file: Vec<u8>, part: str) -> str {
+    match try count_text(move file, part) { .Ok(n) => "$n", .Err(refused) => refused.message() }
+}
+
+fn count_text(move file: Vec<u8>, part: str) -> u64 fails { opc.Refused } {
+    let package = opc.Package.open(move file, opc.Limits {})?
+    let cursor = package.cursor(named(part), opc.Spaces.new())?
+    let text = std.bytes.Bytes.new()
+    loop {
+        match cursor.next()? {
+            .Text { .. } => cursor.text(mut text),
+            .Open { .. } | .Close { .. } => {},
+            .End => return text.len(),
+        }
+    }
+}
+
+/// XML that is longer than the reader's window, with texts that come back from everywhere in it.
+fn long_xml(length: u64) -> str {
+    let dice = Dice { state: 3 }
+    let out = "<a>"
+    while out.len() < length { out.push("<b>${dice.roll(100000)} and ${dice.roll(7)}</b>") }
+    out.push("</a>")
+    out
+}
+
+test "a long part gives the same in pieces as at once" {
+    let xml = long_xml(900000)
+    let tags = xml.split("<").len() - 1
+    let inside = xml.len() - 7 - (tags - 2) / 2 * 7
+    for stored in [false, true] {
+        let file = file_of([Item { stored, ..item("a.xml", xml) }])
+        assert text_of(open(file.clone())?, "a.xml")? == xml
+        assert streamed(file, "a.xml") == "$inside"
+    }
+}
+
+test "a wrong checksum or size is found in both ways of reading" {
+    let xml = long_xml(300000)
+    let other = xml.replace("and 3<", "and 4<")
+    for stored in [false, true] {
+        let honest = Item { stored, ..item("a.xml", xml) }
+        // The bytes of one text with the checksum of another.
+        let raw = if stored { std.bytes.of_str(other) } else { std.compress.deflate.deflate(other) }
+        let file = file_of([Item { raw: .Some(raw), ..honest }])
+        let sentence = "The file is damaged: the checksum of a.xml is wrong."
+        assert whole(file.clone(), opc.Limits {}) == sentence
+        assert streamed(file, "a.xml") == sentence
+    }
+    for (longer, shorter) in [(xml.clone(), xml[0..xml.len() - 1].clone()), (xml[0..xml.len() - 1].clone(), xml.clone())] {
+        let raw = std.compress.deflate.deflate(longer)
+        let file = file_of([Item { raw: .Some(raw), ..item("a.xml", shorter) }])
+        let sentence = "The file is damaged: the archive gives a.xml a wrong size."
+        assert whole(file.clone(), opc.Limits {}) == sentence
+        assert streamed(file, "a.xml") == sentence
+    }
+    let hidden = std.compress.deflate.deflate(xml)
+    hidden.push_bytes(b"hidden")
+    let file = file_of([Item { raw: .Some(hidden), ..item("a.xml", xml) }])
+    let sentence = "The file is damaged: there is something behind the end of a.xml."
+    assert whole(file.clone(), opc.Limits {}) == sentence
+    assert streamed(file, "a.xml") == sentence
+}
+
+/// Writes a DEFLATE stream bit by bit.
+struct Bits { out: Vec<u8>, last: u8, count: u64 }
+
+fn bits() -> Bits { Bits { out: [], last: 0, count: 0 } }
+
+/// The lowest bit first, as DEFLATE writes numbers.
+fn Bits.put(mut b: Bits, value: u64, n: u64) {
+    for i in 0..n {
+        if (value >> i) & 1 != 0 { b.last |= (1u64 << b.count).to_u8() }
+        b.count += 1
+        if b.count == 8 { b.out.push(b.last); b.last = 0; b.count = 0 }
+    }
+}
+
+/// The highest bit first, as DEFLATE writes codes.
+fn Bits.code(mut b: Bits, value: u64, n: u64) { for i in 0..n { b.put((value >> (n - 1 - i)) & 1, 1) } }
+
+fn Bits.done(b: Bits) -> Vec<u8> {
+    let out = b.out.clone()
+    if b.count > 0 { out.push(b.last) }
+    out
+}
+
+/// What a reader makes of a stream that should unpack to `data`. Reading it in pieces has to say the same as reading it as a whole.
+fn unpacked(move raw: Vec<u8>, data: str) -> str {
+    let in_pieces = opc.pieces(raw, std.bytes.of_str(data))
+    let at_once = whole(file_of([Item { raw: .Some(raw), ..item("a.bin", data) }]), opc.Limits {})
+    assert in_pieces == at_once
+    at_once
+}
+
+const BROKEN: str = "The file is damaged: a.bin can't be unpacked."
+const CUT_OFF: str = "The file is damaged: a.bin is cut off."
+const BEHIND: str = "The file is damaged: there is something behind the end of a.bin."
+const WRONG_SIZE: str = "The file is damaged: the archive gives a.bin a wrong size."
+
+fn fixed_block(last: bool) -> Bits {
+    let b = bits()
+    b.put(if last { 1 } else { 0 }, 1)
+    b.put(1, 2)
+    b
+}
+
+test "a stream of stored and fixed blocks is read" {
+    assert unpacked(b"\x01\x05\0\xfa\xffhello".to_vec(), "hello") == "read"
+    // `a`, a run of 3 from one byte back, a run of 258, and the end.
+    let b = fixed_block(true)
+    b.code(0x30 + 97, 8)
+    b.code(1, 7)
+    b.code(0, 5)
+    b.code(0xc5, 8)
+    b.code(0, 5)
+    b.code(0, 7)
+    let long = ""
+    for _ in 0..262 { long.push("a") }
+    assert unpacked(b.done(), long) == "read"
+    // A stored block starts at the next whole byte.
+    let c = fixed_block(false)
+    c.code(0x30 + 97, 8)
+    c.code(0, 7)
+    let mixed = c.done()
+    let tail = bits()
+    tail.last = mixed.pop() ?? 0
+    tail.count = 2
+    tail.put(1, 3)
+    mixed.push_bytes(tail.done())
+    mixed.push_bytes(b"\x02\0\xfd\xffbc")
+    assert unpacked(mixed, "abc") == "read"
+}
+
+test "a stream that breaks a rule is refused" {
+    let kind = bits()
+    kind.put(7, 3)
+    assert unpacked(kind.done(), "a") == BROKEN
+    assert unpacked(b"\x01\x05\0\xfb\xffhello".to_vec(), "hello") == BROKEN
+    // Runs that start before the part does, and symbols that no code stands for.
+    for (length, length_bits, distance) in [(1u64, 7u64, 1u64), (0xc6u64, 8u64, 0u64), (1u64, 7u64, 30u64)] {
+        let b = fixed_block(true)
+        b.code(0x30 + 97, 8)
+        b.code(length, length_bits)
+        b.code(distance, 5)
+        b.code(0, 7)
+        assert unpacked(b.done(), "aaaa") == BROKEN
+    }
+}
+
+test "a stream with too much, too little, or something behind its end is refused" {
+    let stream = std.compress.deflate.deflate(b"<a>some text, some text, some text</a>")
+    let text = "<a>some text, some text, some text</a>"
+    assert unpacked(stream.clone(), text) == "read"
+    for n in 0..stream.len() { assert unpacked(stream.view_of()[0..n].to_vec(), text) == CUT_OFF }
+    assert unpacked(b"\x01\x05\0\xfa\xffhell".to_vec(), "hello") == CUT_OFF
+    assert unpacked(b"\x01\x05\0\xfa".to_vec(), "hello") == CUT_OFF
+    let more = stream.clone()
+    more.push(0)
+    assert unpacked(more, text) == BEHIND
+    assert unpacked(stream.clone(), "$text ") == WRONG_SIZE
+    assert unpacked(stream.clone(), text[0..text.len() - 1]) == WRONG_SIZE
+    assert unpacked(stream, text.replace("some", "same")) == "The file is damaged: the checksum of a.bin is wrong."
+    // What a gzip file has behind a stream, and another gzip file behind that. A decoder of such files would read it.
+    let joined = b"\x03\0".to_vec()
+    joined.push_bytes([0u8; 8])
+    assert unpacked(joined.clone(), "") == BEHIND
+    // An empty gzip file in front of another one has the checksum and the length of that one.
+    let first = std.compress.gzip.compress(b"")
+    first.push_bytes(std.compress.gzip.compress(b"hello"))
+    // At once, the first stream alone counts, and it is too short.
+    assert opc.pieces(first.view_of()[10..first.len() - 8], b"hello") == BEHIND
+    let twice = std.compress.gzip.compress(b"hello")
+    twice.push_bytes(std.compress.deflate.deflate(b""))
+    assert unpacked(twice.view_of()[10..twice.len()].to_vec(), "hello") == BEHIND
+    let second = std.compress.gzip.compress(b"hello")
+    second.push_bytes(std.compress.gzip.compress(b" world"))
+    assert opc.pieces(second.view_of()[10..second.len() - 8], b"hello world") == BEHIND
+    // Any part of the checksum and the length behind the end, and for an empty part these are only zeros.
+    for (data, sealed) in [("hello", std.compress.gzip.compress(b"hello")), ("", std.compress.gzip.compress(b""))] {
+        let end = sealed.len() - 8
+        assert unpacked(sealed.view_of()[10..end].to_vec(), data) == "read"
+        for n in 1..9 { assert unpacked(sealed.view_of()[10..end + n].to_vec(), data) == BEHIND }
+        for n in 1..end - 10 { assert unpacked(sealed.view_of()[10..end - n].to_vec(), data) == CUT_OFF }
+    }
+    // The start of another gzip file, sound or damaged, right behind the stream and behind its checksum and length.
+    let sound = std.compress.gzip.compress(b"hello")
+    let heads = [b"\x1f".to_vec(), b"\x1f\x8b".to_vec(), b"\x1f\0".to_vec(), b"\x1f\x8b\x08\x02\0\0\0".to_vec(), b"\x1f\x8b\x09\0\0\0\0\0\0\xff".to_vec(), b"\x1f\x8b\x08\xe0\0\0\0\0\0\xff".to_vec(), b"\x1f\x8b\x08\x02\0\0\0\0\0\xff\0\0".to_vec(), b"\x1f\x8b\x08\0\0\0\0\0\0\xff\x07".to_vec(), sound.clone()]
+    for head in heads {
+        for end in [sound.len() - 8, sound.len()] {
+            let raw = sound.view_of()[10..end].to_vec()
+            raw.push_bytes(head)
+            assert unpacked(raw, "hello") == BEHIND
+        }
+    }
+    let empty = Item { raw: .Some([]), ..item("a.bin", "") }
+    assert whole(file_of([empty]), opc.Limits {}) == CUT_OFF
+}
+
+/// The place of a length among the 16 that `coded` can write.
+fn step_code(length: u64) -> u64 { if length <= 11 { length } else { length - 3 } }
+
+/// A block with codes of its own. `steps` are the lengths of the codes: below 16 as they are, 18 with the zeros behind it.
+fn coded(literals: u64, distances: u64, steps: Vec<(u64, u64)>) -> Bits {
+    let b = bits()
+    b.put(1, 1)
+    b.put(2, 2)
+    b.put(literals - 257, 5)
+    b.put(distances - 1, 5)
+    b.put(15, 4)
+    // Sixteen lengths get codes of four bits: all but 12, 13 and 14.
+    for symbol in [16u64, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15] { b.put(if symbol >= 12 && symbol <= 14 { 0 } else { 4 }, 3) }
+    for (symbol, extra) in steps {
+        b.code(step_code(symbol), 4)
+        if symbol == 16 { b.put(extra - 3, 2) }
+        if symbol == 17 { b.put(extra - 3, 3) }
+        if symbol == 18 { b.put(extra - 11, 7) }
+    }
+    b
+}
+
+/// The lengths for `a`, `b`, `c` and the end of the block, and then those for the distances.
+fn lengths(a: u64, b: u64, c: u64, end: u64, move distances: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = [(18, 97), (a, 0), (b, 0), (c, 0), (18, 138), (18, 18), (end, 0)]
+    for x in move distances { out.push(x) }
+    out
+}
+
+test "a block with codes of its own is read" {
+    // The codes are 0 for `a`, 10 for `b` and 11 for the end.
+    let b = coded(257, 1, lengths(1, 2, 0, 2, [(0, 0)]))
+    for (code, n) in [(0u64, 1u64), (2, 2), (0, 1), (3, 2)] { b.code(code, n) }
+    assert unpacked(b.done(), "aba") == "read"
+    // One distance may have a code of one bit, and a block may hold nothing but its end.
+    let run = coded(258, 1, [(18, 97), (2, 0), (18, 138), (18, 20), (2, 0), (1, 0), (1, 0)])
+    for (code, n) in [(2u64, 2u64), (0, 1), (0, 1), (3, 2)] { run.code(code, n) }
+    assert unpacked(run.done(), "aaaa") == "read"
+    let nothing = coded(257, 1, [(18, 138), (18, 118), (1, 0), (0, 0)])
+    nothing.code(0, 1)
+    assert unpacked(nothing.done(), "") == "read"
+}
+
+test "a set of codes that can't be right is refused" {
+    let refused = [
+        // Too many codes of one bit, too few codes, and none for the end.
+        coded(257, 1, lengths(1, 1, 0, 1, [(0, 0)])), coded(257, 1, lengths(2, 2, 0, 2, [(0, 0)])), coded(257, 1, lengths(1, 1, 0, 0, [(0, 0)])),
+        // The same for the distances.
+        coded(257, 3, lengths(1, 2, 0, 2, [(1, 0), (1, 0), (1, 0)])), coded(257, 1, lengths(1, 2, 0, 2, [(2, 0)])),
+        // A repeat of nothing, and one that goes past the end.
+        coded(257, 1, [(16, 3)]), coded(257, 1, [(18, 138), (18, 138)]),
+        // More codes than there are symbols.
+        coded(287, 1, []), coded(257, 31, []),
+    ]
+    for b in mut refused {
+        // Bits enough that the end of the stream isn't what stops the reader.
+        for _ in 0..40 { b.put(0x0f0f, 16) }
+        assert unpacked(b.done(), "aba") == BROKEN
+    }
+    // Zeros in place of the repeat would give the right codes.
+    let repeat = coded(257, 1, [(16, 3), (18, 94), (1, 0), (2, 0), (0, 0), (18, 138), (18, 18), (2, 0), (0, 0)])
+    for (code, n) in [(0u64, 1u64), (2, 2), (0, 1), (3, 2)] { repeat.code(code, n) }
+    assert unpacked(repeat.done(), "aba") == BROKEN
+}
+
+test "a damaged stream that is longer than the decoder's window is refused before a short part comes out" {
+    let text = long_xml(200000)
+    let stream = std.compress.deflate.deflate(text)
+    assert unpacked(stream.clone(), text) == "read"
+    for n in [1u64, 2, 9, 5000] { assert unpacked(stream.view_of()[0..stream.len() - n].to_vec(), text) == CUT_OFF }
+    let longer = stream.clone()
+    longer.push_bytes(b"hidden")
+    assert unpacked(longer, text) == BEHIND
+    assert unpacked(stream.clone(), text[0..text.len() - 1]) == WRONG_SIZE
+    // Nothing is unpacked past the size, so what is wrong behind it doesn't count.
+    assert unpacked(stream.view_of()[0..stream.len() - 9].to_vec(), "<a>") == WRONG_SIZE
+}
+
+/// Bytes of which some are far more common than others, so that the rare ones get codes of up to 15 bits.
+fn skewed(mut dice: Dice, length: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    while out.len() < length {
+        let n: u64 = 0
+        while n < 40 && dice.roll(8) < 5 { n += 1 }
+        out.push((n * 6 + dice.roll(3)).to_u8())
+    }
+    out
+}
+
+test "what other programs pack is read at every size" {
+    let dice = Dice { state: 7 }
+    for length in [0u64, 1, 2, 7, 8, 257, 258, 259, 32767, 32768, 32769, 262143, 262144, 262145, 294912, 294913, 700000] {
+        let data = skewed(mut dice, length)
+        // Something that comes back after nearly the whole window.
+        let copy = data.view_of()[0..std.num.min(length, 700)].to_vec()
+        data.push_bytes(copy)
+        for level in [1u8, 6, 9] {
+            let raw = std.compress.deflate.deflate_level(data, level)
+            let package = open(file_of([Item { raw: .Some(raw.clone()), data: data.clone(), ..item("a.bin", "") }]))?
+            assert std.bytes.eq(package.bytes(named("a.bin"))?, data)
+            assert opc.pieces(raw, data) == "read"
+        }
+    }
+}

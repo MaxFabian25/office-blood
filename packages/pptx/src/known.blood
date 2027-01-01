@@ -1,0 +1,62 @@
+/// The namespaces and names that this package looks for, and short ways to them.
+namespace pptx_blood
+
+@derive(Copy)
+priv struct Known { p: opc.Space, a: opc.Space, r: opc.Space, c: opc.Space, mc: opc.Space, p14: opc.Space, svg: opc.Space, a16: opc.Space, adec: opc.Space, drawn: opc.Space }
+
+priv const P: str = "http://schemas.openxmlformats.org/presentationml/2006/main"
+priv const A: str = "http://schemas.openxmlformats.org/drawingml/2006/main"
+priv const R: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+// Some programs write the strict form of the standard, which has other names for the same.
+priv const P_STRICT: str = "http://purl.oclc.org/ooxml/presentationml/main"
+priv const A_STRICT: str = "http://purl.oclc.org/ooxml/drawingml/main"
+priv const R_STRICT: str = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+priv const P14: str = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+priv const C: str = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+priv const C_STRICT: str = "http://purl.oclc.org/ooxml/drawingml/chart"
+priv const MC: str = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+priv const SVG: str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
+
+priv fn known_spaces(mut spaces: opc.Spaces) -> Known {
+    Known {
+        p: spaces.add(P), a: spaces.add(A), r: spaces.add(R), c: spaces.add(C),
+        mc: spaces.add(MC), p14: spaces.add(P14), svg: spaces.add(SVG), a16: spaces.add(A16), adec: spaces.add(ADEC), drawn: spaces.add("http://www.w3.org/2000/svg"),
+    }
+}
+
+/// An attribute without a prefix.
+@inline
+priv fn plain(t: PartXml, e: opc.Element, name: str) -> Option<str> { t.attribute(e, opc.Space.other(), name) }
+
+priv fn as_text(s: [u8]) -> str { std.text.from_utf8_lossy(s) }
+
+priv fn number(text: Option<str>) -> Option<u64> {
+    let text = text?
+    let n: Option<u64> = try std.num.parse_u64(text.trim())
+    n
+}
+
+/// Whether an attribute says yes, as XML writes it.
+priv fn says_yes(text: str) -> bool { text == "1" || text == "true" || text == "on" }
+
+/// How many elements with a name are directly inside one. A list that gets room for just so many keeps a slide with a hundred thousand
+/// short texts small.
+priv fn count_in(t: PartXml, e: opc.Element, space: opc.Space, name: str) -> u64 {
+    let count: u64 = 0
+    let all = t.children(e)
+    while all.next() is .Some(x) { if t.is(x, space, name) { count += 1 } }
+    count
+}
+
+/// Which of the two forms an element stands in where a file offers a new one and an old one: the new one, as in PowerPoint.
+priv fn chosen(t: PartXml, k: Known, e: opc.Element) -> Option<opc.Element> {
+    if !t.is(e, k.mc, "AlternateContent") { return .Some(e) }
+    if t.child(e, k.mc, "Choice") is .Some(c) { .Some(c) } else { t.child(e, k.mc, "Fallback") }
+}
+
+/// The last step of a kind of relation or of content, such as `diagram`.
+priv fn last_step(address: str) -> str {
+    let from: u64 = 0
+    for i in 0..address.len() { if address.byte(i) == '/' { from = i + 1 } }
+    address[from..address.len()].clone()
+}

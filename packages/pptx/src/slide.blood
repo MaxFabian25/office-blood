@@ -1,0 +1,348 @@
+/// What a slide holds: its shapes, with their texts, pictures, tables and charts.
+namespace pptx_blood
+
+// ---- Which one: only a deck gives these, and it refuses those of another deck.
+
+/// A slide of one deck.
+@derive(Copy, Eq, Show)
+pub struct SlideId { priv key: u64, priv part: u32 }
+
+/// A layout of one deck.
+@derive(Copy, Eq, Show)
+pub struct LayoutId { priv key: u64, priv part: u32 }
+
+/// A shape by its place in the slide. The number that the file gives it isn't enough, because some decks give one to two shapes.
+@derive(Copy, Eq, Show)
+pub struct ShapeId { priv slide: SlideId, priv at: u32 }
+
+/// A place that a layout keeps free, such as the one for the title.
+@derive(Copy, Eq, Show)
+pub struct PlaceId { priv layout: LayoutId, priv at: u32 }
+
+/// A picture that a deck holds. `old_form` is what programs show that don't know SVG.
+@derive(Copy, Eq, Show)
+pub struct MediaId { priv key: u64, priv part: u32, priv old_form: Option<u32> }
+
+/// The slide that a shape is on.
+///
+/// ```blood
+/// fn are_together(a: pptx_blood.ShapeId, b: pptx_blood.ShapeId) -> bool { a.slide() == b.slide() }
+/// ```
+pub fn ShapeId.slide(s: ShapeId) -> SlideId { s.slide }
+
+/// The layout that a place is on.
+///
+/// ```blood
+/// fn is_on(place: pptx_blood.PlaceId, layout: pptx_blood.LayoutId) -> bool { place.layout() == layout }
+/// ```
+pub fn PlaceId.layout(p: PlaceId) -> LayoutId { p.layout }
+
+// ---- Text
+
+/// The words of a shape, a cell or the notes.
+@derive(Eq, Show)
+pub struct Text { pub paragraphs: Vec<Paragraph>, pub frame: Frame = Frame {} }
+
+/// How words stand in the shape, the cell or the page around them. What is `.None` comes from the layout.
+@derive(Eq, Show)
+pub struct Frame {
+    /// The empty border on each side.
+    pub left: Option<Length> = .None
+    pub top: Option<Length> = .None
+    pub right: Option<Length> = .None
+    pub bottom: Option<Length> = .None
+    pub anchor: Option<Anchor> = .None
+    /// Whether a long line goes on below, rather than out of the frame.
+    pub wraps: Option<bool> = .None
+    pub fit: Option<Fit> = .None
+}
+
+/// Where words stand that don't fill their frame.
+@derive(Copy, Eq, Show)
+pub enum Anchor { Top, Middle, Bottom }
+
+/// What happens when the words don't fit into their frame.
+@derive(Copy, Eq, Show)
+pub enum Fit {
+    /// They go past it.
+    Overflow
+    /// They get smaller: the letters have this much of their size, and the lines stand this much closer. PowerPoint works both out again
+    /// when somebody changes the words.
+    Shrink { letters: Percent, closer: Percent }
+    /// The frame gets larger, once somebody changes the words in PowerPoint.
+    Grow
+}
+
+/// A paragraph, with its pieces in their order.
+@derive(Eq, Show)
+pub struct Paragraph {
+    pub pieces: Vec<Piece>
+    /// What is `.None` here comes from the layout.
+    pub align: Option<Align> = .None
+    pub level: Level = .One
+    pub bullet: Option<Bullet> = .None
+    /// How far the lines keep from the left and the right of the frame, and the first line from the others, to the left of them when it is
+    /// negative.
+    pub left: Option<Length> = .None
+    pub right: Option<Length> = .None
+    pub first_line: Option<Length> = .None
+    pub line_spacing: Option<Spacing> = .None
+    /// The room above and below the paragraph.
+    pub before: Option<Spacing> = .None
+    pub after: Option<Spacing> = .None
+    /// How the next letter behind the last one would look. It gives an empty paragraph its height.
+    pub end: Option<Look> = .None
+}
+
+/// The height of a line, or the room between two paragraphs.
+@derive(Copy, Eq, Show)
+pub enum Spacing {
+    /// As a part of the height that the letters need.
+    Lines(Percent)
+    Exact(Length)
+}
+
+/// A piece of a paragraph. A later version can have more, which a `match` takes that leaves some out and ends with `_`.
+@derive(Eq, Show)
+pub enum Piece {
+    /// Words in one look.
+    Run { text: str, look: Look }
+    /// A new line in the same paragraph.
+    Break { look: Look = Look {} }
+    /// The number of the slide, which PowerPoint fills in. The file gives each an ID, and a new one needs none.
+    SlideNumber { look: Look = Look {}, id: Option<std.Uuid> = .None }
+    /// What this version doesn't write, by its name in the file, with the words that it shows: a date that PowerPoint keeps up to date
+    /// is `datetime1`, and a formula `m`.
+    Other { name: str, text: str }
+}
+
+/// The side on which the lines of a paragraph begin or end.
+@derive(Copy, Eq, Show)
+pub enum Align {
+    Left
+    Center
+    Right
+    /// Every line but the last fills the width.
+    Justified
+    /// The last one does too.
+    Distributed
+    /// One that only Thai or Arabic texts have. It is read, and this version can't write it.
+    Other
+}
+
+/// How far a paragraph is indented, where `One` isn't.
+@derive(Copy, Eq, Show)
+pub enum Level { One, Two, Three, Four, Five, Six, Seven, Eight, Nine }
+
+/// What stands in front of a paragraph. A later version can have more, which a `match` takes that leaves some out and ends with `_`.
+@derive(Eq, Show)
+pub enum Bullet {
+    None
+    Sign(str)
+    Numbers
+    /// One that this version doesn't write, such as a picture.
+    Other
+}
+
+/// How letters look. What is `.None` comes from the layout. Underlining and other things that aren't here are kept in the file as long
+/// as nobody writes the paragraph anew.
+@derive(Eq, Show)
+pub struct Look {
+    pub size: Option<FontSize> = .None
+    pub bold: Option<bool> = .None
+    pub italic: Option<bool> = .None
+    pub color: Option<Color> = .None
+    pub font: Option<str> = .None
+    /// Such as `en-GB`.
+    pub language: Option<str> = .None
+    pub link: Option<Link> = .None
+    pub kerning: Option<Kerning> = .None
+}
+
+/// Whether pairs of letters such as AV stand closer together.
+@derive(Copy, Eq, Show)
+pub enum Kerning {
+    Off
+    /// In letters of this size and larger.
+    From(FontSize)
+}
+
+/// A colour. A later version can have more, which a `match` takes that leaves some out and ends with `_`.
+@derive(Copy, Eq, Show)
+pub enum Color {
+    Rgb { red: u8, green: u8, blue: u8 }
+    Theme(ThemeColor)
+    /// One that this version doesn't write, such as a lighter shade of a colour of the theme.
+    Other
+}
+
+/// The colours of a theme. What each looks like is up to the deck. The slide master says which of `Dark1`, `Light1`, `Dark2` and `Light2`
+/// the text and the background get, so `Text1` is a light colour in a deck with a dark background, and `Dark1` stays dark.
+@derive(Copy, Eq, Show)
+pub enum ThemeColor { Text1, Background1, Text2, Background2, Accent1, Accent2, Accent3, Accent4, Accent5, Accent6, Link, FollowedLink, Dark1, Light1, Dark2, Light2 }
+
+/// Where words lead. A later version can have more, which a `match` takes that leaves some out and ends with `_`.
+@derive(Eq, Show)
+pub enum Link {
+    /// An address, as the file writes it.
+    Web(str)
+    Slide(SlideId)
+    /// What this version doesn't write, such as the next slide or a sound, by its name in the file.
+    Other(str)
+}
+
+/// A text without any look of its own. Each line becomes a paragraph.
+///
+/// ```blood
+/// assert pptx_blood.Text.plain("one\ntwo").paragraphs.len() == 2
+/// ```
+pub fn Text.plain(text: str) -> Text {
+    Text { paragraphs: [Paragraph { pieces: if line.len() == 0 { [] } else { [.Run { text: line.clone(), look: Look {} }] } } for line in lines_of(text)] }
+}
+
+/// The words alone, with a line for each paragraph and each break. A slide number isn't in it, because only PowerPoint knows it.
+///
+/// ```blood
+/// assert pptx_blood.Text.plain("one\ntwo").words() == "one\ntwo"
+/// ```
+pub fn Text.words(t: Text) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..t.paragraphs.len() {
+        if i > 0 { out.push_byte(10) }
+        for piece in t.paragraphs[i].pieces {
+            match piece { .Run { text, .. } | .Other { text, .. } => out.push_str(text), .Break { .. } => out.push_byte(10), .SlideNumber { .. } => {} }
+        }
+    }
+    out.into_str_lossy()
+}
+
+// ---- Charts
+
+/// The numbers of a chart. Each series has one value for each category, and a value can be missing.
+@derive(Eq, Show)
+pub struct ChartData { priv categories: Vec<str>, priv series: Vec<Series> }
+
+/// One series of a chart, with a value for each category.
+@derive(Eq, Show)
+pub struct Series {
+    pub name: str
+    pub values: Vec<Option<xlsx_blood.Finite>>
+    /// `.None` when the chart chooses the colour.
+    pub fill: Option<Color> = .None
+}
+
+/// The numbers of a chart, unless a series has more or fewer values than there are categories.
+///
+/// ```blood
+/// fn sales(north: xlsx_blood.Finite, south: xlsx_blood.Finite) -> pptx_blood.ChartData fails { pptx_blood.ChangeRefusal } {
+///     pptx_blood.ChartData.of(["North", "South"], [pptx_blood.Series { name: "2026", values: [.Some(north), .Some(south)] }])?
+/// }
+/// ```
+pub fn ChartData.of(categories: Vec<str>, series: Vec<Series>) -> ChartData fails { ChangeRefusal } {
+    for s in series {
+        if s.values.len() != categories.len() {
+            fail refuse_change(.SeriesLength, .None, "", "The series \"${opc.short(s.name)}\" has ${opc.grouped(s.values.len())} values for ${opc.grouped(categories.len())} categories. Give it one for each, and .None where one is missing.")
+        }
+    }
+    ChartData { categories: categories.clone(), series: series.clone() }
+}
+
+/// What the values belong to, such as the months. A chart whose file names none at all has `1`, `2` and so on here, as PowerPoint shows
+/// it. Dates come as the numbers that stand in the file, such as `41791` for 1 June 2014, and of categories in several levels only the
+/// innermost ones come.
+///
+/// ```blood
+/// fn is_empty(data: pptx_blood.ChartData) -> bool { data.categories().len == 0 }
+/// ```
+pub fn ChartData.categories(d: ChartData) -> [str] { d.categories.view_of() }
+
+/// ```blood
+/// fn names(data: pptx_blood.ChartData) -> Vec<str> { [s.name.clone() for s in data.series()] }
+/// ```
+pub fn ChartData.series(d: ChartData) -> [Series] { d.series.view_of() }
+
+// ---- Slides
+
+/// A slide as it is now, with the changes so far.
+@derive(Eq, Show)
+pub struct Slide {
+    pub id: SlideId
+    /// `.None` when the file names none. PowerPoint writes one for each slide.
+    pub layout: Option<LayoutId>
+    pub is_hidden: bool
+    /// In the order in which they lie on each other, with the lowest first.
+    pub shapes: Vec<Shape>
+    pub notes: Option<Text>
+    pub transition: Option<Transition>
+    pub has_animation: bool
+}
+
+/// A shape on a slide, with what is in it.
+@derive(Eq, Show)
+pub struct Shape {
+    pub id: ShapeId
+    pub name: str
+    /// What a screen reader reads.
+    pub description: Option<str>
+    /// `.None` when it comes from the layout. Inside a group it counts in the measures of the group.
+    pub area: Option<Area>
+    /// What the shape is on the slide, such as its title. `.None` for one that doesn't come from a layout.
+    pub kind: Option<PlaceKind>
+    /// The place of the layout that it fills. A slide can keep a title after its layout has lost the place for it, and then this is `.None`.
+    pub place: Option<PlaceId>
+    pub holds: Holds
+}
+
+/// What is in a shape. A later version can have more, which a `match` takes that leaves some out and ends with `_`.
+@derive(Eq, Show)
+pub enum Holds {
+    Text(Text)
+    Picture(MediaId)
+    /// The cells of each row. One that is merged into its neighbour is there too, and has no text of its own.
+    Table(Vec<Vec<Text>>)
+    /// `.None` for a kind of chart that this version doesn't read, such as one of points.
+    Chart(Option<ChartData>)
+    Group(Vec<Shape>)
+    /// SmartArt, a video, a line between two shapes and the like, by its name in the file, such as `diagram`, `video` or `cxnSp`. It is
+    /// kept as it is.
+    Other(str)
+}
+
+/// How a slide follows the one before. A later version can have more, which a `match` takes that leaves some out and ends with `_`.
+@derive(Copy, Eq, Show)
+pub enum Transition {
+    Fade
+    Push
+    Wipe
+    Cut
+    Morph
+    /// One that this version doesn't write. The file keeps it.
+    Other
+}
+
+/// A layout, with the places that it keeps free.
+@derive(Eq, Show)
+pub struct Layout { pub id: LayoutId, pub name: str, pub places: Vec<Place> }
+
+/// A place in a layout. The shape that fills it takes its size and its look from here.
+@derive(Eq, Show)
+pub struct Place { pub id: PlaceId, pub name: str, pub kind: PlaceKind, pub area: Option<Area> }
+
+/// What belongs in a place of a layout. A later version can have more, which a `match` takes that leaves some out and ends with `_`.
+@derive(Copy, Eq, Show)
+pub enum PlaceKind {
+    Title
+    Subtitle
+    /// Text.
+    Body
+    /// Text, a picture, a table or a chart.
+    Any
+    Picture
+    Table
+    Chart
+    Media
+    Date
+    Footer
+    SlideNumber
+    Other
+}

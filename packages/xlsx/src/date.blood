@@ -1,0 +1,201 @@
+/// Dates and times. Excel stores a date as the number of days since a start, and the format of the cell says that it is one.
+namespace xlsx_blood
+
+/// Where a workbook starts to count its days. Older workbooks from a Mac start in 1904. There is no third way.
+@derive(Copy, Eq, Show)
+pub enum DateSystem { From1900, From1904 }
+
+/// A date and a time as a clock on the wall shows them, without a time zone, because Excel stores none. `Moment.of` makes one
+/// only for a day that exists. A moment is smaller than another when it is earlier.
+@derive(Copy, Eq, Hash, Ord, Show)
+pub struct Moment {
+    /// Counted from 1 January 1970.
+    priv day: i32
+    priv milliseconds: u32
+}
+
+/// The parts of a `Moment`. There won't be more of them, because Excel keeps nothing below a millisecond.
+@derive(Copy, Eq, Show)
+pub struct Parts {
+    pub year: u32
+    pub month: u32
+    pub day: u32
+    pub hour: u32 = 0
+    pub minute: u32 = 0
+    pub second: u32 = 0
+    pub millisecond: u32 = 0
+}
+
+/// The moment with these parts, or `.None` for one that never was, such as 30 February or 24:00. Years go from 1 to 9999. A
+/// cell can hold only dates from 1900 on.
+///
+/// ```blood
+/// assert xlsx_blood.Moment.of(xlsx_blood.Parts { year: 2024, month: 2, day: 29, hour: 14, minute: 30 }).is_some()
+/// assert xlsx_blood.Moment.of(xlsx_blood.Parts { year: 2026, month: 2, day: 29 }).is_none()
+/// ```
+pub fn Moment.of(p: Parts) -> Option<Moment> {
+    if p.year < 1 || p.year > 9999 || p.month < 1 || p.month > 12 || p.day < 1 || p.day > 31 { return .None }
+    if p.hour > 23 || p.minute > 59 || p.second > 59 || p.millisecond > 999 { return .None }
+    let date = std.time.date(p.year.to_i32(), std.time.Month(p.month.to_u8()), std.time.Day(p.day.to_u8())) catch { std.Malformed { .. } => return .None }
+    .Some(Moment { day: std.time.days_from_civil(date).to_i32(), milliseconds: ((p.hour * 60 + p.minute) * 60 + p.second) * 1000 + p.millisecond })
+}
+
+/// The parts, for a program that shows or stores them in its own way.
+///
+/// ```blood
+/// if xlsx_blood.Moment.of(xlsx_blood.Parts { year: 2026, month: 12, day: 24, hour: 18 }) is .Some(m) {
+///     assert m.parts().day == 24 && m.parts().hour == 18
+/// } else { assert false }
+/// ```
+pub fn Moment.parts(m: Moment) -> Parts {
+    let date = std.time.civil_from_days(m.day.to_i64())
+    let seconds = m.milliseconds / 1000
+    Parts {
+        year: date.year.to_u32(), month: date.month.to_u32(), day: date.day.to_u32(),
+        hour: seconds / 3600, minute: seconds / 60 % 60, second: seconds % 60, millisecond: m.milliseconds % 1000,
+    }
+}
+
+/// The moment as `2026-12-24T18:00:00`, with `.125` behind it when it has milliseconds.
+///
+/// ```blood
+/// if xlsx_blood.Moment.of(xlsx_blood.Parts { year: 2026, month: 12, day: 24, hour: 18 }) is .Some(m) {
+///     assert m.text() == "2026-12-24T18:00:00"
+/// } else { assert false }
+/// ```
+pub fn Moment.text(m: Moment) -> str {
+    let p = m.parts()
+    let out = std.time.format_date(std.time.civil_from_days(m.day.to_i64()))
+    for (before, n, width) in [("T", p.hour, 2u64), (":", p.minute, 2), (":", p.second, 2), (".", p.millisecond, 3)] {
+        if before == "." && n == 0 { break }
+        out.push(before)
+        std.text.push_u64_pad_start(mut out, n.to_u64(), width, std.text.Char('0'))
+    }
+    out
+}
+
+/// Whether the time is something other than midnight.
+///
+/// ```blood
+/// if xlsx_blood.Moment.of(xlsx_blood.Parts { year: 2026, month: 12, day: 24 }) is .Some(m) { assert !m.has_time() }
+/// ```
+pub fn Moment.has_time(m: Moment) -> bool { m.milliseconds > 0 }
+
+/// What a number means whose format shows a date or a time. The list is closed, because Excel has no other kind.
+@derive(Copy, Eq, Show)
+pub enum Dated {
+    Moment(Moment)
+    /// A time without a day.
+    TimeOfDay { milliseconds: u32 }
+    /// A length of time, such as 26 hours, from a format such as `[h]:mm`.
+    Elapsed { milliseconds: i64 }
+    /// Excel's day 60, which it shows as 29 February 1900. That day never was.
+    LeapDay1900
+}
+
+/// The number that stands for a moment in a workbook with this system. `.None` for a day before its start.
+///
+/// ```blood
+/// if xlsx_blood.Moment.of(xlsx_blood.Parts { year: 1904, month: 1, day: 1 }) is .Some(m) {
+///     assert xlsx_blood.DateSystem.From1900.number(m) == xlsx_blood.Finite.of(1462.0)
+///     assert xlsx_blood.DateSystem.From1904.number(m) == xlsx_blood.Finite.of(0.0)
+/// } else { assert false }
+/// ```
+pub fn DateSystem.number(s: DateSystem, m: Moment) -> Option<Finite> {
+    let days = match s {
+        // Excel counts 29 February 1900, so every day from March 1900 on is one too high.
+        .From1900 => if m.day > -25509 { m.day + 25569 } else { m.day + 25568 },
+        .From1904 => m.day + 24107,
+    }
+    if days < (if s == .From1900 { 1 } else { 0 }) { return .None }
+    .Some(Finite { value: days.to_f64() + m.milliseconds.to_f64() / 86400000.0 })
+}
+
+/// What a number means with a format that shows `shows`. `.None` when the format shows no date, and for a number that Excel
+/// shows as `####`. Times are rounded to the millisecond.
+///
+/// ```blood
+/// let system = xlsx_blood.DateSystem.From1900
+/// assert system.dated(xlsx_blood.Finite.whole(60), .Date) == .Some(.LeapDay1900)
+/// assert system.dated(xlsx_blood.Finite.whole(60), .Number).is_none()
+/// ```
+pub fn DateSystem.dated(s: DateSystem, n: Finite, shows: Shows) -> Option<Dated> {
+    if shows == .Number { return .None }
+    if shows == .Elapsed {
+        let length = n.value * 86400000.0
+        // More than ten thousand years is no length of time that somebody measured.
+        if length < -3.2e14 || length > 3.2e14 { return .None }
+        return .Some(.Elapsed { milliseconds: rounded(length) })
+    }
+    let last: f64 = if s == .From1900 { 2958465.0 } else { 2957003.0 }
+    if n.value < 0.0 || n.value >= last + 1.0 { return .None }
+    let day = n.value.to_i64()
+    let milliseconds = rounded((n.value - day.to_f64()) * 86400000.0)
+    if milliseconds >= 86400000 {
+        // Rounding up may not lead past the last day.
+        if day.to_f64() >= last { milliseconds = 86399999 } else { day += 1; milliseconds = 0 }
+    }
+    if day == 0 && (s == .From1900 || shows == .Time) { return .Some(.TimeOfDay { milliseconds: milliseconds.to_u32() }) }
+    let start: i64 = match s {
+        .From1900 => if day == 60 { return .Some(.LeapDay1900) } else if day > 60 { 25569 } else { 25568 },
+        .From1904 => 24107,
+    }
+    .Some(.Moment(Moment { day: (day - start).to_i32(), milliseconds: milliseconds.to_u32() }))
+}
+
+priv fn rounded(x: f64) -> i64 { (if x < 0.0 { x - 0.5 } else { x + 0.5 }).to_i64() }
+
+/// What a cell of type `d` holds, as Excel reads it: a number, or `#VALUE!` for a day before the start of the system.
+@derive(Copy, Eq, Show)
+priv enum Written { Number(f64), TooEarly, Bad }
+
+/// Reads `2026-12-24`, `2026-12-24T18:00`, `2026-12-24T18:00:00.125Z` or `18:00:00`. Excel repairs a file with any other form.
+priv fn read_date(text: [u8], s: DateSystem) -> Written {
+    let rest = text
+    let days: f64 = 0.0
+    if text.len >= 10 && text[4] == '-' {
+        let year = digits(text[0..4])
+        let month = digits(text[5..7])
+        let day = digits(text[8..10])
+        if text[7] != '-' || year > 9999 || month > 12 || day > 31 { return .Bad }
+        rest = text[10..text.len]
+        // Excel takes its own 29 February 1900 here too.
+        let leap = year == 1900 && month == 2 && day == 29 && s == .From1900
+        let .Some(m) = Moment.of(Parts { year, month, day: if leap { 28 } else { day } }) else { return .Bad }
+        match s.number(m) { .Some(n) => days = n.value + (if leap { 1.0 } else { 0.0 }), .None => return .TooEarly }
+        if rest.len == 0 { return .Number(days) }
+        if rest[0] != 'T' { return .Bad }
+        rest = rest[1..rest.len]
+        if rest.len > 0 && rest[rest.len - 1] == 'Z' { rest = rest[0..rest.len - 1] }
+    }
+    if rest.len < 5 || rest[2] != ':' { return .Bad }
+    let hour = digits(rest[0..2])
+    let minute = digits(rest[3..5])
+    let second: u32 = 0
+    let part: f64 = 0.0
+    if rest.len > 5 {
+        if rest.len < 8 || rest[5] != ':' { return .Bad }
+        second = digits(rest[6..8])
+        if rest.len > 8 {
+            if rest[8] != '.' || rest.len == 9 { return .Bad }
+            let unit: f64 = 0.1
+            for i in 9..rest.len {
+                if rest[i] < '0' || rest[i] > '9' { return .Bad }
+                part += (rest[i] - 48).to_f64() * unit
+                unit /= 10.0
+            }
+        }
+    }
+    if hour > 23 || minute > 59 || second > 59 { return .Bad }
+    .Number(days + (((hour * 60 + minute) * 60 + second).to_f64() + part) / 86400.0)
+}
+
+/// Up to four digits, or a number that is too high for any part of a date.
+priv fn digits(s: [u8]) -> u32 {
+    let n: u32 = 0
+    for i in 0..s.len {
+        if s[i] < '0' || s[i] > '9' { return 99999 }
+        n = n * 10 + (s[i] - 48).to_u32()
+    }
+    n
+}

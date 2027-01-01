@@ -1,0 +1,210 @@
+/// Pictures: which kind one is, and another one in its frame.
+namespace pptx_blood
+
+/// Takes a picture into the deck, a PNG, JPEG, GIF or SVG. The bytes say which it is. The same bytes give the same ID, and one that
+/// nothing shows in the end isn't in the file.
+///
+/// Programs that don't know SVG show nothing in its place.
+///
+/// ```blood
+/// /// Puts a logo in place of every picture with this name.
+/// fn new_logo(mut deck: pptx_blood.Deck, bytes: Vec<u8>) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     let logo = deck.add_picture(bytes)?
+///     for slide in deck.slides() {
+///         for shape in deck.read(slide)?.shapes { if shape.name == "Logo" && shape.holds is .Picture(_) { deck.set_picture(shape.id, logo)? } }
+///     }
+/// }
+/// ```
+pub fn Deck.add_picture(mut d: Deck, bytes: [u8]) -> MediaId fails { FileRefusal, ChangeRefusal } {
+    let before = begin(mut d)
+    try { take_picture(mut d, bytes)? } catch {
+        FileRefusal { code, part, at, message } => { take_back(mut d, before); fail FileRefusal { code, part, at, message } },
+        ChangeRefusal { code, slide, shape, message } => { take_back(mut d, before); fail ChangeRefusal { code, slide, shape, message } },
+    }
+}
+
+priv fn take_picture(mut d: Deck, bytes: [u8]) -> MediaId fails { FileRefusal, ChangeRefusal } {
+    check_unsigned(d)?
+    let most = d.limits.package.whole_bytes
+    if bytes.len > most { fail refuse_file(.TooLarge, "", 0, "This picture has ${opc.grouped(bytes.len)} bytes. `Limits.package.whole_bytes` allows ${opc.grouped(most)} for one part.") }
+    let b = new_budget(d.limits)
+    let kind = kind_of_picture(d, b, bytes)
+    settle(d, b)?
+    let (extension, content_type) = kind ?? fail refuse_change(.UnknownPicture, .None, "", "These bytes aren't a PNG, a JPEG, a GIF or a well-formed SVG. An SVG with a DOCTYPE isn't taken either.")
+    read_ways(mut d)?
+    let part = add_media(mut d, b, bytes, extension, content_type)?
+    let old_form: Option<u32> = if extension == "svg" { .Some(add_media(mut d, b, PIXEL, "png", "image/png")?) } else { .None }
+    MediaId { key: d.parts[part.to_u64()].key, part, old_form }
+}
+
+/// One transparent pixel, for programs that don't know SVG. The file needs a picture there.
+priv const PIXEL: [u8; 68] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x04\0\0\0\xb5\x1c\x0c\x02\0\0\0\x0bIDATx\xdac``\0\0\0\x03\0\x01+\x09M\x84\0\0\0\0IEND\xaeB`\x82"
+
+priv fn kind_of_picture(d: Deck, b: Budget, bytes: [u8]) -> Option<(str, str)> {
+    if std.bytes.starts_with(bytes, b"\x89PNG\r\n\x1a\n") { return .Some(("png", "image/png")) }
+    if std.bytes.starts_with(bytes, b"\xff\xd8\xff") { return .Some(("jpeg", "image/jpeg")) }
+    if std.bytes.starts_with(bytes, b"GIF87a") || std.bytes.starts_with(bytes, b"GIF89a") { return .Some(("gif", "image/gif")) }
+    if svg_in(d, b, bytes).is_some() { .Some(("svg", "image/svg+xml")) } else { .None }
+}
+
+priv fn svg_in(d: Deck, b: Budget, bytes: [u8]) -> Option<PartXml> from { b } {
+    let t: Option<PartXml> = try read_xml(d, b, opc.PartName.parse("image.svg")?, bytes.to_vec())
+    if t?.is(t?.root(), d.known.drawn, "svg") { t } else { .None }
+}
+
+/// The part of a picture that came in before, or a new one.
+priv fn add_media(mut d: Deck, b: Budget, bytes: [u8], extension: str, content_type: str) -> u32 fails { FileRefusal } {
+    let key = std.hash.xxh64(bytes, 0)
+    for x in d.media {
+        if x.0 != key { continue }
+        let there = checked(try d.change.bytes(name_of(d, x.1)))?
+        if std.bytes.eq(there, bytes) { return x.1 }
+    }
+    // An SVG that the budget ends in would count as one of no size, and lose its crop.
+    let size = size_of_picture(d, b, bytes)
+    settle(d, b)?
+    let name = part_name("ppt/media/${digest(bytes)}.$extension")?
+    let there: Option<Vec<u8>> = try d.change.bytes(name)
+    // An SVG is text, and the others are packed already.
+    let packing = if extension == "svg" { d.packing } else { opc.Packing.Stored }
+    let part = if there is .Some(there) && std.bytes.eq(there, bytes) { find_part(d, name) ?? 0 } else { let free = checked(try d.change.free_name(name))?; add_named(mut d, free, content_type, bytes, packing)? }
+    d.media.push((key, part))
+    d.sizes.insert(part, size)
+    d.has_loose = true
+    part
+}
+
+/// The name of a picture is made from what it holds, so the same picture has the same name in every deck.
+priv fn digest(bytes: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(bytes)) }
+
+/// Shows another picture in the frame of one, with its size, crop and effects. The picture that was there goes from the file unless
+/// something else shows it.
+///
+/// ```blood
+/// /// The picture of the first shape, on the second one too.
+/// fn repeat(mut deck: pptx_blood.Deck, slide: pptx_blood.Slide) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     if slide.shapes[0].holds is .Picture(picture) { deck.set_picture(slide.shapes[1].id, picture)? }
+/// }
+/// ```
+pub fn Deck.set_picture(mut d: Deck, shape: ShapeId, picture: MediaId) fails { FileRefusal, ChangeRefusal } {
+    let before = begin(mut d)
+    try { show_picture(mut d, shape, picture)? } catch {
+        FileRefusal { code, part, at, message } => { take_back(mut d, before); fail FileRefusal { code, part, at, message } },
+        ChangeRefusal { code, slide, shape, message } => { take_back(mut d, before); fail ChangeRefusal { code, slide, shape, message } },
+    }
+}
+
+priv fn show_picture(mut d: Deck, shape: ShapeId, picture: MediaId) fails { FileRefusal, ChangeRefusal } {
+    let k = d.known
+    let b = new_budget(d.limits)
+    let w = start_work(mut d, b, shape.slide)?
+    let e = find_shape(d, b, mut w, shape)?
+    check_media(d, picture)?
+    let blips = blips_in(w.t, k, e)
+    if !w.t.is(e, k.p, "pic") || blips.is_empty() || media_kind(w.t, k, e).is_some() { fail refuse(d, b, w, .NotAPicture, "isn't a picture.")? }
+    let part = w.slide.part
+    // With an SVG, the frame names the old form, and the SVG beside it.
+    let shown = relate(mut d, part, "image", picture.old_form ?? picture.part)?
+    let svg = if picture.old_form.is_some() { relate(mut d, part, "image", picture.part)? } else { "" }
+    // Where the file has two forms of the picture, both show the new one.
+    for blip in blips { show(b, mut w, blip, shown, svg) }
+    let _ = drop_old_form(k, mut w, e, 0, 0, .None)
+    keep(mut d, finish_work(d, b, w)?)?
+}
+
+priv fn check_media(d: Deck, picture: MediaId) fails { ChangeRefusal } {
+    if picture.part.to_u64() >= d.parts.len() || d.parts[picture.part.to_u64()].key != picture.key { fail refuse_change(.OtherDeck, .None, "", "This picture belongs to another deck.") }
+}
+
+/// Each `<a:blip>` that fills the frame of a picture, and none inside another one.
+priv fn blips_in(t: PartXml, k: Known, pic: opc.Element) -> Vec<opc.Element> {
+    let out: Vec<opc.Element> = []
+    let end: u64 = 0
+    let all = t.inside(pic)
+    while all.next() is .Some(e) {
+        let (from, to) = t.place(e)
+        if from >= end && t.is(e, k.a, "blip") && t.parent(e) is .Some(fill) && t.is(fill, k.p, "blipFill") { out.push(e); end = to }
+    }
+    out
+}
+
+priv fn show(b: Budget, mut w: Work, blip: opc.Element, shown: str, svg: str) {
+    let k = w.t.known
+    // The extensions that name a part go with the old picture: its SVG, and what its effects started from.
+    let extensions = w.t.child(blip, k.a, "extLst")
+    for id in w.t.values_in(blip, k.r) { w.loose.push(id.clone()) }
+    if extensions is .Some(list) {
+        for e in w.t.children(list).listed() { if w.t.values_in(e, k.r).len() > 0 { w.cuts.remove(w.t, e) } }
+    }
+    w.cuts.remove_attribute(w.t, blip, k.r, "link")
+    let x = new_draft()
+    if w.t.attribute_place(blip, k.r, "embed") is .Some((from, to)) { x.put(b, shown); w.cuts.replace(w.t, from, to, x) } else {
+        let pen = w.t.pen(blip)
+        let name = name_in_tag(w.t, blip, pen)
+        x.put(b, "${name.names} ${name.prefix}embed=\"$shown\"")
+        let at = behind_name(w.t, blip)
+        w.cuts.replace(w.t, at, at, x)
+    }
+    if svg.len() == 0 { return }
+    let x = new_draft()
+    if extensions is .Some(list) { x.put(b, svg_xml(w.t.pen(list), svg)); w.cuts.append(w.t, list, x); return }
+    let pen = w.t.pen(blip)
+    x.put(b, "<${pen.a}extLst${pen.names}>${svg_xml(pen, svg)}</${pen.a}extLst>")
+    w.cuts.append(w.t, blip, x)
+}
+
+/// What names the SVG beside the old form of a picture.
+priv fn svg_xml(pen: Pen, id: str) -> str { "<${pen.a}ext${pen.names} uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"><asvg:svgBlip xmlns:asvg=\"$SVG\" ${pen.r}embed=\"$id\"/></${pen.a}ext>" }
+
+// ---- How large a picture is
+
+/// The crop that leaves the middle of a picture, in the form of the area. Nothing goes when nobody can say how large the picture is.
+priv fn middle_of(mut d: Deck, b: Budget, picture: MediaId, area: Option<Area>) -> Crop fails { FileRefusal } {
+    if d.sizes.lookup(picture.part).is_none() {
+        let bytes = checked(try d.change.bytes(name_of(d, picture.part)))?
+        let size = size_of_picture(d, b, bytes)
+        settle(d, b)?
+        d.sizes.insert(picture.part, size)
+    }
+    let (width, height) = d.sizes.get(picture.part) ?? (0.0, 0.0)
+    let .Some(area) = area else { return Crop {} }
+    // How much of the height and of the width would be left, one as a part of the other.
+    let (left, right) = (width * area.height.emu.to_f64(), height * area.width.emu.to_f64())
+    if !(left > 0.0 && right > 0.0) { return Crop {} }
+    let part = Percent { thousandths: ((1.0 - if left > right { right / left } else { left / right }) * 50000.0 + 0.5).to_u32() }
+    if part.thousandths >= 50000 { return Crop {} }
+    if left > right { Crop { left: part, right: part } } else { Crop { top: part, bottom: part } }
+}
+
+/// The width and the height of a picture, or twice 0.
+priv fn size_of_picture(d: Deck, budget: Budget, b: [u8]) -> (f64, f64) {
+    if b.len > 24 && std.bytes.starts_with(b, b"\x89PNG") { return (pair(b, 16) * 65536.0 + pair(b, 18), pair(b, 20) * 65536.0 + pair(b, 22)) }
+    if b.len > 10 && std.bytes.starts_with(b, b"GIF8") { return (b[6].to_f64() + b[7].to_f64() * 256.0, b[8].to_f64() + b[9].to_f64() * 256.0) }
+    if std.bytes.starts_with(b, b"\xff\xd8\xff") {
+        // A JPEG is a row of pieces, and the one that starts the picture has its size.
+        let at: u64 = 2
+        while at + 9 <= b.len && b[at] == 0xff {
+            let kind = b[at + 1]
+            if kind == 0xff { at += 1; continue }
+            if kind >= 0xc0 && kind <= 0xcf && kind != 0xc4 && kind != 0xc8 && kind != 0xcc { return (pair(b, at + 7), pair(b, at + 5)) }
+            at += 2 + if kind == 0x01 || kind >= 0xd0 && kind <= 0xd9 { 0 } else { b[at + 2].to_u64() << 8 | b[at + 3].to_u64() }
+        }
+        return (0.0, 0.0)
+    }
+    let .Some(t) = svg_in(d, budget, b) else { return (0.0, 0.0) }
+    // Where an SVG says a window into its drawing, that has the form in which it is shown.
+    let words = [w.clone() for w in (plain(t, t.root(), "viewBox") ?? "").replace(",", " ").split(" ") if w.len() > 0]
+    if words.len() == 4 { return (number_in(words[2]), number_in(words[3])) }
+    (number_in(plain(t, t.root(), "width") ?? ""), number_in(plain(t, t.root(), "height") ?? ""))
+}
+
+priv fn pair(b: [u8], at: u64) -> f64 { b[at].to_f64() * 256.0 + b[at + 1].to_f64() }
+
+/// The number at the start of a word such as `24px`. Two sides in different units are rare enough to be left out.
+priv fn number_in(word: str) -> f64 {
+    let end: u64 = 0
+    while end < word.len() && (word.byte(end) >= '0' && word.byte(end) <= '9' || word.byte(end) == '.') { end += 1 }
+    if word[end..word.len()].contains("%") { return 0.0 }
+    let n: Option<f64> = try std.num.parse_f64(word[0..end])
+    n ?? 0.0
+}

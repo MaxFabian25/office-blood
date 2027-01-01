@@ -1,0 +1,191 @@
+namespace xlsx_blood
+
+/// A sheet with the table Orders in A1:C3, and what a test puts around it.
+fn priced(cells: str, behind: str, after: str) -> Made {
+    let headers = "<row r=\"1\"><c r=\"A1\" s=\"0\" t=\"inlineStr\"><is><t>Item</t></is></c><c r=\"B1\" t=\"inlineStr\"><is><t>Qty</t></is></c><c r=\"C1\" t=\"inlineStr\"><is><t>Unit price</t></is></c></row>"
+    let m = one_sheet("<sheetData>$headers<row r=\"2\"><c r=\"A2\"><v>1</v></c></row><row r=\"3\"/>$cells</sheetData>$behind")
+    m.after = after.clone()
+    with(move m, table_part(1, 1, "Orders", "A1:C3", ["Item", "Qty", "Unit price"], ""))
+}
+
+/// Renames columns, each written as `Qty>Antal`, and gives a part of the new file or the refusal.
+fn renamed_part(m: Made, table: str, names: Vec<str>, part: str, options: EditOptions) -> str {
+    let all: Vec<Rename> = []
+    for x in names { let two = x.split(">"); all.push(Rename { table: table.clone(), column: two[0].clone(), name: two[1].clone() }) }
+    try { part_in(open_made(m).rename_columns(all, options)?.file, part) } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+/// What becomes of a formula in E5, which stands outside of the table, when these columns get other names.
+fn formula_after(formula: str, names: Vec<str>) -> str { formula_in("E5", formula, names) }
+
+fn formula_in(place: str, formula: str, names: Vec<str>) -> str {
+    let row = place[1..].clone()
+    let cell = "<c r=\"$place\"><f>${opc.escape_attribute(formula)}</f><v>1</v></c>"
+    let m = if row == "5" { priced("<row r=\"5\">$cell</row>", "", "") } else { let m = priced("", "", ""); m.sheets[0].1 = m.sheets[0].1.replace("<row r=\"$row\"/>", "<row r=\"$row\">$cell</row>"); m }
+    let xml = renamed_part(m, "Orders", names, SHEET, EditOptions {})
+    let from = xml.find("<f>") ?? return xml
+    xml[from + 3..xml.find("</f>") ?? xml.len()].clone()
+}
+
+test "a column gets its new name in the table, in its header and in the formulas" {
+    let m = priced("<row r=\"5\"><c r=\"E5\"><f>SUM(Orders[Qty])</f><v>1</v></c><c r=\"F5\"><f>SUM(A2:A3)</f><v>1</v></c></row>", "", "")
+    let sheet = renamed_part(m, "orders", ["qty>Antal"], SHEET, EditOptions {})
+    assert sheet.contains("<c r=\"B1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">Antal</t></is></c>") && !sheet.contains("Qty")
+    assert sheet.contains("<c r=\"E5\"><f>SUM(Orders[Antal])</f><v>1</v></c><c r=\"F5\"><f>SUM(A2:A3)</f><v>1</v></c>") && sheet.contains("<t>Unit price</t>")
+    let table = renamed_part(m, "Orders", ["Qty>Antal"], TABLE, EditOptions {})
+    assert table.contains("<tableColumn id=\"1\" name=\"Item\"/><tableColumn id=\"2\" name=\"Antal\"/><tableColumn id=\"3\" name=\"Unit price\"/>")
+    assert renamed_part(m, "Orders", ["Qty>Antal"], BOOK, EditOptions {}).contains("<calcPr fullCalcOnLoad=\"1\"/>")
+    assert !renamed_part(m, "Orders", ["Qty>Antal"], BOOK, EditOptions { recalculate: .Leave, ..EditOptions {} }).contains("calcPr")
+}
+
+test "every way to name a column of a table follows, and nothing else does" {
+    for (old, new) in [
+        ("Orders[Qty]", "Orders[Antal]"), ("ORDERS[ qty ]+1", "ORDERS[Antal]+1"), ("Orders[[Qty]:[Unit price]]", "Orders[[Antal]:[Pris]]"), ("Orders[[#Headers],[Unit price]]", "Orders[[#Headers],[Pris]]"),
+        ("Orders[[#This Row],[Item]:[Qty]]", "Orders[[#This Row],[Item]:[Antal]]"), ("Orders[[#Headers],[#Data],[Qty]]*Orders[Qty]", "Orders[[#Headers],[#Data],[Antal]]*Orders[Antal]"), ("Data!Orders[Qty]", "Data!Orders[Antal]"),
+        ("SUM(Orders[])", "SUM(Orders[])"), ("Orders[[#Totals]]&\"Orders[Qty]\"", "Orders[[#Totals]]&\"Orders[Qty]\""), ("[1]Data!A1+[1]!Orders[Qty]", "[1]Data!A1+[1]!Orders[Qty]"), ("Prices[Qty]", "Prices[Qty]"),
+        ("Orders[Item]", "Orders[Item]"), ("_xlfn.LET(_xlpm.Qty,1,_xlpm.Qty+Orders[Qty])", "_xlfn.LET(_xlpm.Qty,1,_xlpm.Qty+Orders[Antal])"),
+    ] { assert formula_after(old, ["Qty>Antal", "Unit price>Pris"]) == opc.escape_attribute(new) }
+    // Without its table, a column is one of the table around the cell, if there is one.
+    assert formula_in("B3", "[Qty]*2", ["Qty>Antal"]) == "[Antal]*2" && formula_after("[Qty]*2", ["Qty>Antal"]) == "[Qty]*2"
+}
+
+test "a name with signs, blanks and line breaks reads the same in all places" {
+    assert formula_after("Orders[Qty]", ["Qty>a'b[c]#"]) == "Orders[a''b'[c']'#]"
+    assert formula_after("Orders[Qty]", ["Qty> x"]) == "Orders[[ x]]" && formula_after("Orders[[#Data],[Qty]]", ["Qty> x"]) == "Orders[[#Data],[ x]]"
+    assert formula_after("Orders[Qty]", ["Qty>A&B<"]) == "Orders[A&amp;B&lt;]" && formula_after("Orders[Qty]", ["Qty>_x0041_"]) == "Orders[_x005F_x0041_]"
+    let m = priced("", "", "")
+    assert renamed_part(m, "Orders", ["Qty>\"A\"\n&\t_x0041_"], TABLE, EditOptions {}).contains("name=\"&quot;A&quot;_x000a_&amp;_x0009__x005F_x0041_\"")
+    // The new file has the name that was asked for, whatever stands in it.
+    for name in ["\"A\"\n&\t_x0041_", " x ", "a'b[c]#@", "Pris \u{1f600}", "x\ry", "'", "1"] {
+        let book = open_file(with_name(m, name, EditOptions {}).file.clone())
+        let columns = columns_in(book)
+        assert columns.len() == 3 && columns[1] == name
+        assert cells_in(book).contains(" B1='$name'")
+    }
+}
+
+/// The file in which the column Qty has another name.
+fn with_name(m: Made, name: str, options: EditOptions) -> Edited {
+    let done: Option<Edited> = try open_made(m).rename_columns([Rename { table: "Orders", column: "Qty", name: name.clone() }], options)
+    done ?? Edited { file: [], changed_parts: ["refused"] }
+}
+
+fn columns_in(b: Book) -> Vec<str> { match try b.table("Orders") { .Ok(t) => t.columns.clone(), .Err(_) => [] } }
+
+fn open_file(move file: Vec<u8>) -> Book { match try Book.open(move file, Limits {}) { .Ok(book) => book, .Err(refused) => { assert refused.message == "it opens"; open_made(one_sheet("<sheetData/>")) } } }
+
+fn cells_in(b: Book) -> str {
+    let out = ""
+    let all: Result<Cells, FileRefusal> = try b.cells(b.sheets()[0])
+    let .Ok(cells) = move all else { return out }
+    loop { match try cells.next() { .Ok(.Some(cell)) => out.push(" ${cell.place.text()}=${value_text(cell.value)}"), _ => { return out } } }
+}
+
+test "names of the workbook, columns, conditional formats, allowed values and other sheets follow too" {
+    let behind = "<conditionalFormatting sqref=\"A1\"><cfRule type=\"expression\"><formula>Orders[Qty]&gt;1</formula></cfRule></conditionalFormatting><dataValidations><dataValidation><formula1>Orders[Qty]</formula1><formula2>Orders[Qty]</formula2></dataValidation></dataValidations><extLst><ext><x14:sparkline xmlns:x14=\"u:x\" xmlns:xm=\"u:m\"><xm:f>Orders[Qty]</xm:f></x14:sparkline></ext></extLst>"
+    let m = priced("", behind, "<definedNames><definedName name=\"Sold\" hidden=\"1\">SUM(Orders[Qty])</definedName><definedName name=\"Other\">Data!$$A$$1</definedName></definedNames><calcPr calcId=\"5\"/>")
+    m.sheets.push(("More", "<row r=\"1\"><c r=\"A1\"><f t=\"array\" ref=\"A1:A2\">Orders[Qty]</f><v>1</v></c></row>"))
+    m.sheets.push(("Still", "<row r=\"1\"><c r=\"A1\"><v>1</v></c></row>"))
+    m.parts[0].xml = m.parts[0].xml.replace("name=\"Unit price\"/>", "name=\"Unit price\"><calculatedColumnFormula>Orders[[#This Row],[Qty]]*2</calculatedColumnFormula><totalsRowFormula>SUM([Qty])</totalsRowFormula></tableColumn>")
+    m = with(move m, table_part(2, 2, "Prices", "D1:D2", ["Qty"], ""))
+    m.parts[1].xml = m.parts[1].xml.replace("name=\"Qty\"/>", "name=\"Qty\"><calculatedColumnFormula>SUM(Orders[Qty])+Prices[Qty]+[Qty]</calculatedColumnFormula></tableColumn>")
+    let sheet = renamed_part(m, "Orders", ["Qty>Antal"], SHEET, EditOptions {})
+    assert sheet.ends_with("${behind.replace("Orders[Qty]", "Orders[Antal]")}</worksheet>")
+    let book = renamed_part(m, "Orders", ["Qty>Antal"], BOOK, EditOptions {})
+    assert book.contains("<definedName name=\"Sold\" hidden=\"1\">SUM(Orders[Antal])</definedName><definedName name=\"Other\">Data!$$A$$1</definedName>") && book.contains("<calcPr calcId=\"5\" fullCalcOnLoad=\"1\"/>")
+    assert renamed_part(m, "Orders", ["Qty>Antal"], "xl/worksheets/sheet2.xml", EditOptions {}).contains("<f t=\"array\" ref=\"A1:A2\">Orders[Antal]</f>")
+    assert renamed_part(m, "Orders", ["Unit price>Pris", "Qty>Antal"], TABLE, EditOptions {}).contains("name=\"Pris\"><calculatedColumnFormula>Orders[[#This Row],[Antal]]*2</calculatedColumnFormula><totalsRowFormula>SUM([Antal])</totalsRowFormula>")
+    assert renamed_part(m, "Orders", ["Qty>Antal"], "xl/tables/table2.xml", EditOptions {}).contains("name=\"Qty\"><calculatedColumnFormula>SUM(Orders[Antal])+Prices[Qty]+[Qty]</calculatedColumnFormula>")
+    let all = with_name(m, "Antal", EditOptions { recalculate: .Leave, ..EditOptions {} }).changed_parts
+    assert all == [TABLE.clone(), "xl/tables/table2.xml", BOOK.clone(), SHEET.clone(), "xl/worksheets/sheet2.xml"]
+}
+
+test "columns can swap their names, and a name can change only its letters" {
+    let m = priced("<row r=\"5\"><c r=\"E5\"><f>Orders[Item]-Orders[Qty]</f></c></row>", "", "")
+    let sheet = renamed_part(m, "Orders", ["Item>Qty", "Qty>Item"], SHEET, EditOptions {})
+    assert sheet.contains("<f>Orders[Qty]-Orders[Item]</f>") && (sheet.find(">Qty<") ?? 9999) < (sheet.find(">Item<") ?? 0)
+    assert formula_after("Orders[Qty]", ["Qty>QTY"]) == "Orders[QTY]"
+    // A name that is there already changes nothing.
+    assert with_name(m, "Qty", EditOptions {}).changed_parts.len() == 0
+}
+
+test "a name that Excel wouldn't take is refused" {
+    let m = priced("", "", "")
+    let cant = "BAD_HEADER: A column of the table \"Orders\" can't be called"
+    assert renamed_part(m, "Orders", ["Qty>"], SHEET, EditOptions {}) == "$cant \"\", because a header can't be empty."
+    assert renamed_part(m, "Orders", ["Qty>ITEM"], SHEET, EditOptions {}) == "$cant \"ITEM\", because another one is, or has a name that Excel takes for the same."
+    assert renamed_part(m, "Orders", ["Qty>x", "Item>X"], SHEET, EditOptions {}).starts_with(cant)
+    assert renamed_part(m, "Orders", ["Qty>${"é".repeat(256)}"], SHEET, EditOptions {}).ends_with("because Excel allows 255 characters.")
+    assert renamed_part(m, "Orders", ["Qty>${"é".repeat(255)}"], TABLE, EditOptions {}).contains("name=\"${"é".repeat(255)}\"")
+    assert renamed_part(m, "Orders", ["Qty>a\u{1}"], SHEET, EditOptions {}).ends_with("because it has a character that no file can hold.")
+    assert renamed_part(m, "Orders", ["Qty>a", "qty>b"], SHEET, EditOptions {}) == "TWICE: The column \"Qty\" gets a name twice. Decide on one of the two."
+    assert renamed_part(m, "Orders", ["Price>a"], SHEET, EditOptions {}) == "NO_COLUMN: The table \"Orders\" has no column \"Price\". It has \"Item\", \"Qty\" and \"Unit price\"."
+    assert renamed_part(m, "Order", ["Qty>a"], SHEET, EditOptions {}).starts_with("NO_TABLE")
+    m.parts[0].xml = m.parts[0].xml.replace("\"Unit price\"", "\"qty\"")
+    assert renamed_part(m, "Orders", ["Qty>a"], SHEET, EditOptions {}) == "NO_COLUMN: The table \"Orders\" has two columns \"Qty\". Excel would repair this file."
+}
+
+test "a formula that can't follow is refused" {
+    let long = "${"Orders[Qty]+".repeat(600)}1"
+    assert formula_after(long, ["Qty>Quantity of it"]).starts_with("FORMULA_TOO_LONG: With the new name, the formula \"Orders[Qty]")
+    assert formula_after(long, ["Qty>Qt"]).starts_with("Orders[Qt]+Orders[Qt]")
+    assert formula_after("SUM(Orders[Qty]", ["Qty>a"]).starts_with("BAD_FORMULA: The formula \"SUM(Orders[Qty]\" may name a column that gets another name, and Excel can't read it, because ")
+    let m = priced("", "", "<definedNames><definedName name=\"Sold\">SUM([Qty])</definedName></definedNames>")
+    assert renamed_part(m, "Orders", ["Qty>a"], BOOK, EditOptions {}).starts_with("BAD_FORMULA: The formula \"SUM([Qty])\" names a column without its table")
+    assert renamed_part(m, "Orders", ["Item>a"], BOOK, EditOptions {}).contains("SUM([Qty])</definedName>")
+}
+
+test "a column can be called like a part of the table" {
+    let m = priced("<row r=\"5\"><c r=\"E5\"><f>Orders[#Headers]&amp;Orders['#Headers]</f></c></row>", "", "")
+    m.parts[0].xml = m.parts[0].xml.replace("\"Qty\"", "\"#Headers\"")
+    assert renamed_part(m, "Orders", ["#Headers>x"], SHEET, EditOptions {}).contains("<f>Orders[#Headers]&amp;Orders[x]</f>")
+}
+
+test "a table without headers has only names" {
+    let m = priced("", "", "")
+    m.parts[0].xml = m.parts[0].xml.replace(" ref=\"A1:C3\">", " ref=\"A1:C3\" headerRowCount=\"0\">")
+    assert renamed_part(m, "Orders", ["Qty>Antal"], SHEET, EditOptions {}).contains(">Qty<") && renamed_part(m, "Orders", ["Qty>Antal"], TABLE, EditOptions {}).contains("\"Antal\"")
+}
+
+test "a header that is protected, missing or no text stays" {
+    let locked = priced("", "<sheetProtection sheet=\"1\"/>", "")
+    assert renamed_part(locked, "Orders", ["Qty>a"], SHEET, EditOptions {}).starts_with("PROTECTED: Data!B1 is locked in a protected sheet.")
+    assert renamed_part(locked, "Orders", ["Qty>a"], SHEET, EditOptions { even_if_protected: true, ..EditOptions {} }).contains(">a<")
+    let missing = priced("", "", "")
+    missing.sheets[0].1 = missing.sheets[0].1.replace("r=\"B1\"", "r=\"B1\"").replace("<c r=\"B1\" t=\"inlineStr\"><is><t>Qty</t></is></c>", "")
+    assert renamed_part(missing, "Orders", ["Qty>a"], SHEET, EditOptions {}) .contains("a table has no cell for one of its headers") && renamed_part(missing, "Orders", ["Item>a"], SHEET, EditOptions {}).contains(">a<")
+    let formula = priced("", "", "")
+    formula.sheets[0].1 = formula.sheets[0].1.replace("<c r=\"B1\" t=\"inlineStr\"><is><t>Qty</t></is></c>", "<c r=\"B1\" t=\"str\"><f>\"Q\"</f><v>Qty</v></c>")
+    assert renamed_part(formula, "Orders", ["Qty>a"], SHEET, EditOptions {}).starts_with("TABLE_HEADER: Data!B1 is a header with a formula")
+    let twin = priced("", "", "")
+    twin.more = "<sheet name=\"Twin\" sheetId=\"9\" r:id=\"rId1\"/>"
+    assert renamed_part(twin, "Orders", ["Qty>a"], SHEET, EditOptions {}).starts_with("SHARED_SHEET")
+    // A second table whose header stands in the same cell as the first still renames it.
+    let overlap = with(priced("", "", ""), table_part(1, 2, "Second", "A1:A2", ["Item"], ""))
+    assert renamed_part(overlap, "Second", ["Item>Vare"], SHEET, EditOptions {}).contains(">Vare<")
+}
+
+fn pivot(source: str) -> str {
+    let m = with(priced("", "", ""), Extra { from: "xl/workbook.xml", kind: "pivotCacheDefinition", name: "xl/pivotCache/pivotCacheDefinition1.xml", content: "${SHEET_TYPE}pivotCacheDefinition+xml", xml: "<pivotCacheDefinition xmlns=\"$MAIN\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><cacheSource type=\"worksheet\"><worksheetSource $source/></cacheSource></pivotCacheDefinition>" })
+    m.sheets.push(("Else", "<row r=\"1\"/>"))
+    m = with(move m, table_part(2, 2, "Prices", "A1:A2", ["Qty"], ""))
+    let answer = renamed_part(m, "Orders", ["Qty>a"], TABLE, EditOptions {})
+    if answer.starts_with("IN_PIVOT_TABLE: A pivot table reads the table \"Orders\"") { "refused" } else if answer.contains("name=\"a\"") { "renamed" } else { answer }
+}
+
+test "a pivot table keeps the columns that it reads" {
+    assert pivot("name=\"orders\"") == "refused" && pivot("ref=\"A1:C3\" sheet=\"Data\"") == "refused"
+    assert pivot("name=\"Prices\"") == "renamed" && pivot("ref=\"E1:F3\" sheet=\"Data\"") == "renamed" && pivot("ref=\"A1:C3\" sheet=\"Else\"") == "renamed" && pivot("name=\"Orders\" r:id=\"rId1\"") == "renamed"
+}
+
+test "columns of several tables change at once" {
+    let m = priced("<row r=\"5\"><c r=\"E5\"><f>Orders[Qty]+Prices[Qty]</f></c></row>", "", "")
+    m.sheets.push(("More", "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Qty</t></is></c></row><row r=\"2\"><c r=\"A2\"><f>[Qty]</f></c></row>"))
+    m = with(move m, table_part(2, 2, "Prices", "A1:A2", ["Qty"], ""))
+    let names: Vec<Rename> = [Rename { table: "Orders", column: "Qty", name: "a" }, Rename { table: "PRICES", column: "Qty", name: "b" }]
+    let done: Option<Edited> = try open_made(m).rename_columns(names, EditOptions {})
+    let file = if done is .Some(e) { e.file.clone() } else { [] }
+    assert part_in(file, SHEET).contains("<f>Orders[a]+Prices[b]</f>") && part_in(file, SHEET).contains(">a<")
+    let second = part_in(file, "xl/worksheets/sheet2.xml")
+    assert second.contains(">b<") && second.contains("<f>[b]</f>") && part_in(file, "xl/tables/table2.xml").contains("name=\"b\"")
+}

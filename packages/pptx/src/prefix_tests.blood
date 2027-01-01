@@ -1,0 +1,226 @@
+/// Changes to decks whose prefixes are declared elsewhere than Office does it, or mean something else.
+namespace pptx_blood
+
+/// The deck with some of the XML of a part in another form.
+fn respelled(file: Vec<u8>, part: str, pairs: Vec<(str, str)>) -> Vec<u8> {
+    let xml = part_text(file, part)
+    for x in pairs { assert xml.contains(x.0); xml = xml.replace(x.0, x.1) }
+    with_part(file, part, xml)
+}
+
+/// The numbers of the slides, and those in each section, whatever the prefixes are.
+fn listed_in(file: Vec<u8>) -> str {
+    let d = open_file(file)
+    match try listing(d) { .Ok(out) => out, .Err(refused) => refused.message }
+}
+
+fn listing(d: Deck) -> str fails { FileRefusal } {
+    let t = xml_of(d, new_budget(d.limits), d.main)?
+    let out = ""
+    for x in slides_in(t, d.known) { out.push("${x.1} ") }
+    for e in t.inside(t.root()).listed() {
+        if t.is(e, d.known.p14, "section") { out.push("| ") }
+        if t.is(e, d.known.p14, "sldId") { out.push("${plain(t, e, "id") ?? "?"} ") }
+    }
+    out.trim().clone()
+}
+
+const LIST: str = "<p:sldIdLst><p:sldId id=\"256\" r:id=\"rId2\"/><p:sldId id=\"257\" r:id=\"rId3\"/></p:sldIdLst>"
+
+/// Two slides with these sections, and another form of the list of slides.
+fn relisted(list: str, sections: str) -> Vec<u8> { respelled(deck_file(Made { pages: [Page { shapes: sp("A", p("1")) }, Page { shapes: sp("A", p("2")) }], after: sections.clone() }), MAIN, [(LIST, list.clone())]) }
+
+test "a slide comes into a list that gives the usual prefixes another meaning" {
+    let hides_p = "<x:sldIdLst xmlns:x=\"$P\" xmlns:p=\"urn:o\"><x:sldId id=\"256\" r:id=\"rId2\"/><x:sldId id=\"257\" r:id=\"rId3\"/></x:sldIdLst>"
+    let hides_r = "<p:sldIdLst xmlns:q=\"$R\" xmlns:r=\"urn:o\"><p:sldId id=\"256\" q:id=\"rId2\"/><p:sldId id=\"257\" q:id=\"rId3\"/></p:sldIdLst>"
+    // Nobody has a prefix for the slides here, or for the relations.
+    let bare = "<sldIdLst xmlns=\"$P\" xmlns:p=\"urn:o\"><sldId id=\"256\" r:id=\"rId2\"/><sldId id=\"257\" r:id=\"rId3\"/></sldIdLst>"
+    let each = "<p:sldIdLst xmlns:r=\"urn:o\"><p:sldId xmlns:r=\"$R\" id=\"256\" r:id=\"rId2\"/><p:sldId xmlns:r=\"$R\" id=\"257\" r:id=\"rId3\"/></p:sldIdLst>"
+    for list in [LIST, hides_p, hides_r, bare, each] {
+        let d = open_file(relisted(list, ""))
+        let copy = d.copy_slide(d.slides()[0])?
+        let _ = d.copy_slide(copy)?
+        let _ = d.add_slide(NewSlide { layout: d.layouts()[1].id })?
+        d.move_slide(d.slides()[4], 1)?
+        d.move_slide(d.slides()[0], 3)?
+        let a = saved(move d)
+        assert listed_in(a.file) == "260 258 259 256 257" && [slide_of(a.deck, i).shapes.len() for i in 0..5] == [0, 1, 1, 1, 1]
+    }
+}
+
+test "the first slide comes into a list that is empty or isn't there" {
+    for (list, form) in [("<p:sldIdLst></p:sldIdLst>", "<p:sldIdLst></p:sldIdLst>"), ("<p:sldIdLst></p:sldIdLst>", ""), ("<p:sldIdLst></p:sldIdLst>", "<x:sldIdLst xmlns:x=\"$P\" xmlns:p=\"urn:o\" xmlns:r=\"urn:q\"/>")] {
+        let d = open_file(respelled(deck_file(Made { pages: [] }), MAIN, [(list.clone(), form.clone())]))
+        let _ = d.add_slide(NewSlide { layout: d.layouts()[1].id })?
+        assert listed_in(saved(move d).file) == "256"
+    }
+}
+
+test "slides move and come into sections whose prefixes each declares itself" {
+    let own = "<p:extLst><p:ext uri=\"{521415D9-36F7-43E2-AB2F-B90AF26B5E84}\"><q:sectionLst xmlns:q=\"$P14\"><v:section xmlns:v=\"$P14\" name=\"S\" id=\"{1}\"><v:sldIdLst><v:sldId id=\"256\"/></v:sldIdLst></v:section><w:section xmlns:w=\"$P14\" xmlns:v=\"urn:o\" name=\"T\" id=\"{2}\"><w:sldIdLst><w:sldId id=\"257\"/></w:sldIdLst></w:section></q:sectionLst></p:ext></p:extLst>"
+    let each = own.replace("<v:sldId ", "<p14:sldId xmlns:p14=\"$P14\" ").replace("<w:sldId ", "<p14:sldId xmlns:p14=\"$P14\" ")
+    // In the second section no prefix is left for its entries.
+    let bare = own.replace("<w:sldIdLst>", "<sldIdLst xmlns=\"$P14\" xmlns:q=\"urn:o\" xmlns:w=\"urn:o\">").replace("</w:sldIdLst>", "</sldIdLst>").replace("<w:sldId ", "<sldId ")
+    // The first element has the usual prefix for them, and each section gives it another meaning.
+    let hidden = own.replace("<v:sldIdLst>", "<v:sldIdLst xmlns:p14=\"urn:o\">").replace("<w:sldIdLst>", "<w:sldIdLst xmlns:p14=\"urn:o\">")
+    for (sections, root) in [(own, ""), (each, ""), (bare, ""), (hidden, "xmlns:p14=\"$P14\" ")] {
+        let file = respelled(relisted(LIST, sections), MAIN, [("<p:presentation ", "<p:presentation $root")])
+        let d = open_file(file)
+        let slides = d.slides()
+        let _ = d.copy_slide(slides[1])?
+        d.move_slide(slides[0], 1)?
+        assert listed_in(saved(move d).file) == "257 256 258 | | 257 256 258"
+        let d = open_file(file)
+        d.move_slide(d.slides()[1], 0)?
+        let _ = d.copy_slide(d.slides()[1])?
+        assert listed_in(saved(move d).file) == "257 256 258 | 257 256 258 |"
+        // The slides from the second on go over to a section of their own.
+        let d = open_file(file)
+        d.move_slide(d.slides()[0], 1)?
+        d.start_section(d.slides()[1], "new")?
+        assert listed_in(saved(move d).file) == "257 256 | | 257 | 256"
+    }
+}
+
+test "new sections come into a list that has no slide and no prefix" {
+    let d = open_file(relisted(LIST, "<p:extLst><p:ext uri=\"{521415D9-36F7-43E2-AB2F-B90AF26B5E84}\"><sectionLst xmlns=\"$P14\"><section name=\"S\" id=\"{1}\"><sldIdLst/></section></sectionLst></p:ext></p:extLst>"))
+    d.start_section(d.slides()[1], "new")?
+    assert listed_in(saved(move d).file) == "256 257 | | 256 | 257"
+}
+
+/// Other prefixes for the slides and the relations. Then `r` or `p` stands for something else, or new XML has another use for the prefix.
+const TURNED: [(str, str); 3] = [("r", "q"), ("x", "p"), ("p159", "asvg")]
+
+fn turned(xml: str, slides: str, relations: str) -> str {
+    let other = if slides == "x" { " xmlns:r=\"urn:o\"" } else { "" }
+    xml.replace("<p:", "<$slides:").replace("</p:", "</$slides:").replace(" r:", " $relations:").replace(" xmlns:p=", " xmlns:@=").replace(" xmlns:r=", " xmlns:$relations=").replace(" xmlns:@=", "$other xmlns:$slides=")
+}
+
+test "a prefix that stands for something else than usual is never taken for new XML" {
+    let image = image("ppt/media/image1.png", "1")
+    for x in TURNED {
+        let made = Made { pages: [Page { shapes: "${sp("A", p("a"))}${pic("P", "<a:blip r:link=\"rId2\"/>")}", links: [("image", "ppt/media/image1.png")] }], parts: [image.clone()] }
+        let file = deck_file(made)
+        file = with_part(file, SLIDE, turned(part_text(file, SLIDE), x.0, x.1))
+        let d = open_file(file)
+        let slide = d.slides()[0]
+        let picture = d.add_picture(std.bytes.of_str(DRAWN))?
+        let link = Look { link: .Some(.Web("https://example.com")) }
+        let words = Text { paragraphs: [Paragraph { pieces: [.Run { text: "to", look: link }] }] }
+        d.set_paragraphs(first_slide(d).shapes[0].id, words)?
+        d.set_picture(first_slide(d).shapes[1].id, picture)?
+        for new in [shape("W", .Text(words.clone())), shape("P", .Picture { picture }), shape("G", .Group([shape("T", table_of(1, 2, "c"))]))] { let _ = d.add_shape(slide, NewShape { id: .Some(std.Uuid { hi: 1, lo: 2 }), description: .Decorative, ..new.clone() })? }
+        for next in [Transition.Morph, .Push] { d.set_transition(slide, .Some(next))?; assert first_slide(d).transition == .Some(next) }
+        let a = saved(move d)
+        assert words_on(a.deck, 0) == "to|(picture)|to|(picture)|[c;c;]"
+        let shapes = first_slide(a.deck).shapes
+        assert shapes[0].holds == .Text(words.clone()) && shapes[2].holds == .Text(words.clone()) && shapes[1].holds is .Picture(shown) && shown.old_form.is_some()
+    }
+}
+
+test "notes come into a presentation and onto a page with other prefixes" {
+    let theme = Extra { name: "ppt/theme/theme1.xml", content: "application/vnd.openxmlformats-officedocument.theme+xml", xml: "<a:theme $NAMES/>", from: "ppt/slideMasters/slideMaster1.xml", kind: "theme" }
+    for x in TURNED {
+        let file = deck_file(Made { pages: [Page {}, Page { links: [("notesSlide", NOTES)] }], parts: [theme.clone(), notes_page("")] })
+        for part in [MAIN, NOTES] { file = with_part(file, part, turned(part_text(file, part), x.0, x.1)) }
+        let d = open_file(file)
+        for i in 0..2 { d.set_notes(d.slides()[i], Text.plain("say $i"))? }
+        let a = saved(move d)
+        for i in 0..2 { assert slide_of(a.deck, i).notes == .Some(Text.plain("say $i")) }
+        assert (try a.deck.change.relations(part_of(MAIN))) is .Ok(relations) && relations.first("notesMaster").is_some() && listed_in(a.file) == "256 257"
+        let t = xml_of(a.deck, new_budget(a.deck.limits), part_of(MAIN))?
+        assert t.follow(t.root(), a.deck.known.p, ["notesMasterIdLst", "notesMasterId"]) is .Some(e) && t.attribute(e, a.deck.known.r, "id").is_some()
+    }
+}
+
+/// The words of a run that declares its own prefix, and what an outer one of that name means.
+fn own_run(outer: str) -> Made { one(sp("A", "<a:p$outer><x:r xmlns:x=\"$A\"><x:rPr lang=\"en-GB\" b=\"1\"><x:latin typeface=\"F\"/></x:rPr><x:t>one {{x}}</x:t></x:r></a:p>")) }
+
+test "the look of letters goes along to a place where its prefix isn't declared" {
+    let look = Look { bold: .Some(true), language: .Some("en-GB"), font: .Some("F") }
+    for outer in ["", " xmlns:x=\"urn:o\""] {
+        let filled = after(own_run(outer), [.Fill("{{x}}", "a\nb")])
+        assert paragraphs(filled) == "<a:p$outer><x:r xmlns:x=\"$A\"><x:rPr lang=\"en-GB\" b=\"1\"><x:latin typeface=\"F\"/></x:rPr><x:t>one a</x:t></x:r><a:br><x:rPr xmlns:x=\"$A\" lang=\"en-GB\" b=\"1\"><x:latin typeface=\"F\"/></x:rPr></a:br><x:r xmlns:x=\"$A\"><x:rPr lang=\"en-GB\" b=\"1\"><x:latin typeface=\"F\"/></x:rPr><x:t>b</x:t></x:r></a:p>"
+        assert read_words(filled.deck) == Text { paragraphs: [Paragraph { pieces: [.Run { text: "one a", look: look.clone() }, .Break { look: look.clone() }, .Run { text: "b", look: look.clone() }] }] }
+        let empty = after(own_run(outer), [.Words(0, "a\n\nb")])
+        let line = Paragraph { pieces: [.Run { text: "a", look: look.clone() }] }
+        assert read_words(empty.deck) == Text { paragraphs: [line, Paragraph { pieces: [], end: .Some(look.clone()) }, Paragraph { pieces: [.Run { text: "b", look: look.clone() }] }] }
+    }
+}
+
+test "an address with a quotation mark goes along whole" {
+    let a = after(one(sp("A", "<a:p><a:r xmlns:y='u\"v'><a:rPr><y:z/></a:rPr><a:t>{{x}}</a:t></a:r></a:p>")), [.Fill("{{x}}", "a\nb")])
+    assert between(a, "<a:br>", "</a:br>") == "<a:rPr xmlns:y=\"u&quot;v\"><y:z/></a:rPr>" && words_on(a.deck, 0) == "a\nb"
+}
+
+test "a namespace without a prefix goes along too, and doesn't get into a copy" {
+    // The look stands in a field without prefixes, and the paragraph has another namespace for what has none.
+    let field = "<a:p xmlns=\"urn:o\"><fld xmlns=\"$A\" type=\"x\"><rPr b=\"1\"/><t>w</t></fld></a:p>"
+    let a = after(one(sp("A", field)), [.Words(0, "new\n")])
+    assert read_words(a.deck) == Text { paragraphs: [Paragraph { pieces: [.Run { text: "new", look: Look { bold: .Some(true) } }] }, Paragraph { pieces: [], end: .Some(Look { bold: .Some(true) }) }] }
+    // An entry without a namespace stays without one in a list that gives one to all.
+    let sections = "<p:extLst><p:ext uri=\"x\"><q:sectionLst xmlns:q=\"$P14\"><q:section name=\"S\" id=\"{1}\"><q:sldIdLst><q:sldId id=\"256\"><none/></q:sldId></q:sldIdLst></q:section><q:section name=\"T\" id=\"{2}\"><q:sldIdLst xmlns=\"urn:o\"><q:sldId id=\"257\"/></q:sldIdLst></q:section></q:sectionLst></p:ext></p:extLst>"
+    let d = open_file(relisted(LIST, sections))
+    d.move_slide(d.slides()[0], 1)?
+    assert part_text(saved(move d).file, MAIN).contains("<q:sldId id=\"257\"/><q:sldId xmlns=\"\" id=\"256\"><none/></q:sldId></q:sldIdLst>")
+}
+
+test "new XML in a paragraph that has no prefix for it declares one" {
+    let tag = "<p xmlns=\"$A\" xmlns:a=\"urn:o\">"
+    let filled = after(one(sp("A", "$tag<r><t>{{x}}</t></r></p>")), [.Fill("{{x}}", "a\nb")])
+    assert paragraphs(filled) == "$tag<r><t>a</t></r><a:br xmlns:a=\"$A\"></a:br><r><t>b</t></r></p>" && words_on(filled.deck, 0) == "a\nb"
+    // The look has something of the file's own `a` in it, which the new break mustn't change.
+    let look = "<rPr b=\"1\"><a:x/></rPr>"
+    let looks = after(one(sp("A", "$tag<r>$look<t>{{x}}</t></r></p>")), [.Fill("{{x}}", "a\nb")])
+    assert paragraphs(looks) == "$tag<r>$look<t>a</t></r><a:br xmlns:a=\"$A\"><rPr xmlns:a=\"urn:o\" b=\"1\"><a:x/></rPr></a:br><r>$look<t>b</t></r></p>"
+    let new = after(one(sp("A", "$tag</p>")), [.Words(0, "w")])
+    assert paragraphs(new) == "$tag<a:r xmlns:a=\"$A\"><a:t>w</a:t></a:r></p>" && words_on(new.deck, 0) == "w"
+}
+
+test "a long prefix isn't repeated by new XML" {
+    let long = "x".repeat(21)
+    let short = "x".repeat(20)
+    for (prefix, expected) in [(short.clone(), "<$short:p><$short:r><$short:t>w</$short:t></$short:r></$short:p>"), (long.clone(), "<a:p xmlns:a=\"$A\"><a:r><a:t>w</a:t></a:r></a:p>")] {
+        let xml = "<p:sp><p:nvSpPr><p:cNvPr id=\"7\" name=\"A\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><$prefix:bodyPr/></p:txBody></p:sp>"
+        let file = deck_file(one(xml))
+        file = respelled(file, SLIDE, [("xmlns:a=", "xmlns:$prefix=")])
+        let d = open_file(file)
+        assert answer(mut d, .Words(0, "w")) == ""
+        let a = saved(move d)
+        assert between(a, "<$prefix:bodyPr/>", "</p:txBody>") == expected && words_on(a.deck, 0) == "w"
+    }
+}
+
+test "a relation of a picture gets a prefix that its tag has free" {
+    let made = with_pictures(["<a:blip xmlns:r=\"urn:o\" r:x=\"1\"/>"])
+    let a = after(made, [.Picture(0, JPEG.to_vec())])
+    assert between(a, "<p:blipFill>", "</p:blipFill>") == "<a:blip xmlns:r1=\"$R\" r1:embed=\"rId4\" xmlns:r=\"urn:o\" r:x=\"1\"/>" && shown(a.deck, 0) == as_text(JPEG)
+}
+
+test "a transition or a new shape that nobody would find again isn't kept" {
+    for is_shape in [false, true] {
+        let d = open_file(two_pages())
+        let b = new_budget(d.limits)
+        let slide = d.slides()[0]
+        let w = start_work(mut d, b, slide)?
+        // Nothing was written into the slide, which has one shape.
+        let refused = if is_shape { try keep_shapes(mut d, b, w, 2) } else { try keep_transition(mut d, b, w, .Some(.Push)) }
+        assert refused is .Err(r) && r.message == "ppt/slides/slide1.xml is damaged at byte 0: a change to it couldn't be read back, so it wasn't made."
+        assert saved(move d).changed == []
+    }
+}
+
+test "a change that nobody would find again isn't kept" {
+    for kind in 0..4u64 {
+        let d = open_file(two_pages())
+        let b = new_budget(d.limits)
+        let w = work_on_main(d, b, 0)?
+        let entries = entries_in(w.t, d.known)
+        let slides = d.slides.clone()
+        // The first slide is lost, or the last one, or a slide has another number or another relation than it should have.
+        match kind { 0 | 1 => w.cuts.remove(w.t, entries[kind]), 2 => { slides[1].number = 300 }, _ => { slides[1].relation = "x" } }
+        let refused = try keep_main(mut d, b, w, slides)
+        assert refused is .Err(r) && r.message == "ppt/presentation.xml is damaged at byte 0: a change to it couldn't be read back, so it wasn't made."
+        assert titles(d) == "onetwo" && saved(move d).changed == []
+    }
+}

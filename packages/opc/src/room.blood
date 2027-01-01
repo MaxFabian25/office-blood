@@ -1,0 +1,184 @@
+/// What a file takes of the limits that count all of it, when it is opened and with each change. A change that would take it past one is
+/// refused before it is made, because the reader would refuse the finished file, and then every other change would be lost with it.
+namespace opc
+
+/// What one entry of the archive takes of each limit, or all of them together.
+@derive(Copy, Eq, Show)
+struct Used {
+    /// Bytes of the archive.
+    file: u64 = 0
+    /// Bytes of the unpacked parts, of the XML among them, and of the lists of relations among that.
+    all: u64 = 0
+    xml: u64 = 0
+    relations: u64 = 0
+    /// How long the names can be that the relations stand for.
+    names: u64 = 0
+    parts: u64 = 0
+}
+
+/// How much more all untouched lists of relations together could take if every one of them had to be written again in UTF-8 and packed anew.
+/// When that still fits within the limits, removing a part needs no look at untouched lists.
+@derive(Copy, Eq, Show)
+struct RelsSlack {
+    file: u64 = 0
+    xml: u64 = 0
+    names: u64 = 0
+    max_size: u64 = 0
+}
+
+fn Used.with(a: Used, b: Used) -> Used {
+    Used { file: a.file.saturating_add(b.file), all: a.all.saturating_add(b.all), xml: a.xml.saturating_add(b.xml), relations: a.relations.saturating_add(b.relations), names: a.names.saturating_add(b.names), parts: a.parts + b.parts }
+}
+
+fn Used.without(a: Used, b: Used) -> Used {
+    Used { file: a.file.saturating_sub(b.file), all: a.all.saturating_sub(b.all), xml: a.xml.saturating_sub(b.xml), relations: a.relations.saturating_sub(b.relations), names: a.names.saturating_sub(b.names), parts: a.parts.saturating_sub(b.parts) }
+}
+
+/// `<Relationship Target="a"/>`.
+priv const SHORTEST_RELATION: u64 = 26
+
+/// What a record and its entry in the directory take besides the packed bytes and twice the name.
+priv const HEADERS: u64 = 76
+
+/// How many bytes `pack` makes of so many at most. A block that no code makes shorter is stored, with 5 bytes in front of every 65,535, and
+/// each block but the last has at least 32,768 bytes.
+///
+/// ```blood
+/// assert opc.pack(b"a", opc.Packing.Deflated).len() <= opc.most_packed(1)
+/// ```
+pub fn most_packed(size: u64) -> u64 { size.saturating_add((size / BLOCK_STEPS + 2) * 10) }
+
+/// Whether a part counts as XML, by its type. An SVG is a picture, and nobody here reads it.
+priv fn is_xml_part(name: str, kind: str) -> bool { is_relation_list(name) || (ends_in(kind, b"xml") && !starts_in(kind, b"image/")) }
+
+priv fn is_relation_list(name: str) -> bool { ends_in(name, b".rels") || relations_source(name).is_some() }
+
+priv fn starts_in(word: [u8], start: [u8]) -> bool {
+    if word.len < start.len { return false }
+    for i in 0..start.len { if lower_ascii(word[i]) != lower_ascii(start[i]) { return false } }
+    true
+}
+
+priv fn ends_in(word: [u8], ending: [u8]) -> bool {
+    if word.len < ending.len { return false }
+    let from = word.len - ending.len
+    for i in 0..ending.len { if lower_ascii(word[from + i]) != lower_ascii(ending[i]) { return false } }
+    true
+}
+
+@inline
+priv fn lower_ascii(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+/// What an entry takes. `bytes` is all that it takes in the archive.
+priv fn used_by(name: str, kind: str, size: u64, bytes: u64) -> Used {
+    let used = Used { file: bytes, all: size, parts: 1 }
+    if same_name(name, LIST) || !is_xml_part(name, kind) { return used }
+    used.xml = size
+    if is_relation_list(name) {
+        used.relations = size
+        // A target of one letter leads to a part with the whole name of its folder, so a long folder counts for each relation that has room.
+        used.names = (size / SHORTEST_RELATION).saturating_mul(name.len())
+    }
+    used
+}
+
+priv fn bytes_of_record(r: Record) -> u64 { r.to - r.from + r.entry_end - r.entry }
+
+/// Counts everything that is in a file, and refuses it past a limit.
+priv fn used_by_file(p: Package) -> (Used, RelsSlack) fails { Refused } {
+    let all = Used {}
+    let slack = RelsSlack {}
+    for k in 0..p.directory.records.len() {
+        let r = p.directory.records[k]
+        let name = if r.is_part { part_name(p.file, r) } else { PartName { text: "" } }
+        let kind = if p.types.named[k].len() > 0 { p.types.named[k].clone() } else { default_type(p.types, name.extension()) ?? "" }
+        let entry = used_by(name.text, kind, r.size, 0)
+        all = all.with(entry)
+        check_xml(all, p.limits, name.text, "")?
+        if r.is_part && relations_source(name.text).is_some() {
+            // A byte of a single-byte encoding can become three in UTF-8.
+            let grown = r.size.saturating_mul(3)
+            let packed = if r.packing is .Stored { grown } else { most_packed(grown) }
+            let extra_file = (HEADERS + 2 * record_name(p.file, r).len + packed).saturating_sub(bytes_of_record(r))
+            let grown_names = (grown / SHORTEST_RELATION).saturating_mul(name.text.len())
+            slack.file = slack.file.saturating_add(extra_file)
+            slack.xml = slack.xml.saturating_add(grown.saturating_sub(r.size))
+            slack.names = slack.names.saturating_add(grown_names.saturating_sub(entry.names))
+            slack.max_size = std.num.max(slack.max_size, grown)
+        }
+    }
+    all.file = p.file.len()
+    (all, slack)
+}
+
+/// Whether untouched lists of relations could push the file past a limit if they had to be written again.
+priv fn slack_could_exceed(all: Used, slack: RelsSlack, l: Limits) -> bool {
+    if slack.max_size == 0 { return false }
+    if slack.max_size > l.list_bytes || slack.max_size > l.part_bytes { return true }
+    if all.file.saturating_add(slack.file) > l.file_bytes || all.file.saturating_add(slack.file) > MAX_FILE { return true }
+    if all.all.saturating_add(slack.xml) > l.all_bytes || all.xml.saturating_add(slack.xml) > l.xml_bytes { return true }
+    if all.relations.saturating_add(slack.xml) > l.relation_bytes || all.names.saturating_add(slack.names) / 4 > l.relation_bytes { return true }
+    false
+}
+
+/// The limits that no reader of an archive knows. The others are checked where the directory is read. `why` starts the message for a change.
+priv fn check_xml(all: Used, l: Limits, name: str, why: str) fails { Refused } {
+    if all.xml > l.xml_bytes { fail refuse(.TooLarge, name, 0, "${why}The XML in this file unpacks to more than ${grouped(l.xml_bytes)} bytes, the limit for all of it.") }
+    if all.relations > l.relation_bytes { fail refuse(.TooLarge, name, 0, "${why}The lists of relations in this file unpack to more than ${grouped(l.relation_bytes)} bytes, the limit for all of them.") }
+    if all.names / 4 > l.relation_bytes { fail refuse(.TooLarge, name, 0, "${why}The folders in this file have such long names that its relations can stand for more than ${grouped(l.relation_bytes.saturating_mul(4))} bytes of names. `Limits.relation_bytes` allows four times as many as it has itself.") }
+}
+
+/// What starts the refusal of a change.
+priv const WOULD: str = "This change would take the file past a limit of its reader. "
+
+/// Refuses a change after which the whole file would be past a limit. `name` is the part that it is about.
+priv fn check_used(l: Limits, all: Used, name: str) fails { Refused } {
+    if all.parts > MAX_ENTRIES { fail too_many() }
+    if all.parts > l.parts { fail refuse(.TooLarge, name, 0, "${WOULD}The file has more than ${grouped(l.parts)} parts then, and no more are allowed.") }
+    if all.file > l.file_bytes { fail refuse(.TooLarge, name, 0, "${WOULD}The file can have more than ${grouped(l.file_bytes)} bytes then, and no more are allowed.") }
+    if all.file > MAX_FILE { fail too_far() }
+    if all.all > l.all_bytes { fail refuse(.TooLarge, name, 0, "${WOULD}The parts of this file unpack to more than ${grouped(l.all_bytes)} bytes, the limit for all of them.") }
+    check_xml(all, l, name, WOULD)?
+}
+
+/// Refuses a part that is too long for its reader.
+priv fn check_part(l: Limits, name: str, size: u64) fails { Refused } {
+    if size > l.part_bytes { fail refuse(.TooLarge, name, 0, "${WOULD}${short(name)} unpacks to ${grouped(size)} bytes. The limit for one part is ${grouped(l.part_bytes)}.") }
+    if size > MAX_FILE { fail too_far() }
+}
+
+/// Refuses a list of types or relations that is too long for its reader. `token` is its longest tag.
+priv fn check_list(l: Limits, name: str, size: u64, token: u64) fails { Refused } {
+    check_part(l, name, size)?
+    if size > l.list_bytes { fail refuse(.TooLarge, name, 0, "${WOULD}${short(name)} can have more than ${grouped(l.list_bytes)} bytes then, the limit for one list.") }
+    if token > l.token_bytes { fail refuse(.TooLarge, name, 0, "${WOULD}${short(name)} has a tag of more than ${grouped(l.token_bytes)} bytes then, the limit for one.") }
+}
+
+/// What a list takes that this package writes again. A stored one keeps its length, and for a deflated one how far it packs shows only at the end.
+priv fn used_by_list(name: str, length: u64, size: u64, is_stored: bool) -> Used {
+    let packed = if is_stored { size } else { most_packed(size) }
+    used_by(name, RELATIONS_TYPE, size, HEADERS + 2 * length + packed)
+}
+
+/// How long a list is in UTF-8, which is how it gets written again. A list that nobody can read counts as it is, and what needs it is
+/// refused for that.
+priv fn size_in_utf8(p: Package, k: u64, name: str) -> u64 {
+    let r = p.directory.records[k]
+    let (u, d) = (new_unpacker(name, r), new_decoder())
+    let input = p.file.view_of()[r.data..r.data_end]
+    loop {
+        let more: Result<bool, Refused> = try next_piece(mut u, input)
+        if !(more is .Ok(true)) { break }
+        let read: Result<(), Refused> = try decode_piece(mut d, name, piece_of(u, input))
+        if read is .Err(_) || d.form == .Utf8 { return r.size }
+    }
+    std.num.max(d.done, r.size)
+}
+
+/// What the first tag of a list adds to each new entry, which is its prefix, and to the list when nothing is in it: an end tag.
+priv fn head_of(p: Package, k: u64, name: str) -> (u64, u64) fails { Refused } {
+    let c = open_cursor(p, k, name, Spaces.new())
+    let step = c.next()?
+    let prefix = c.token.prefix(c.scan.buffer()).len
+    (if prefix > 0 { prefix + 1 } else { 0 }, if step is .Open { empty, .. } && empty { c.token.qualified(c.scan.buffer()).len + 3 } else { 0 })
+}

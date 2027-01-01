@@ -1,0 +1,382 @@
+/// Gives the columns of a table other names, in the table, in its headers and in every formula that names them.
+namespace xlsx_blood
+
+/// Another name for a column of a table.
+@derive(Eq, Show)
+pub struct Rename {
+    /// The name of the table. As in Excel, the letters can be small or large, and those of the column too.
+    pub table: str
+    /// The name that the column has.
+    pub column: str
+    pub name: str
+}
+
+/// Renames columns of tables, as typing over their headers in Excel does, and gives the new file. All of them change at once, so two columns can
+/// swap their names.
+///
+/// The formulas of cells, names of the workbook, columns, conditional formats and lists of allowed values follow, as in Excel. What stands in
+/// quotes doesn't, such as `INDIRECT("Orders[Price]")`, and neither do macros and queries. A pivot table finds its columns by their headers
+/// and would lose one, so the change is refused when one reads such a table.
+///
+/// ```blood
+/// fn translate(move book: xlsx_blood.Book) -> Vec<u8> fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+///     let names: Vec<xlsx_blood.Rename> = [xlsx_blood.Rename { table: "Orders", column: "Price", name: "Pris" }, xlsx_blood.Rename { table: "Orders", column: "Qty", name: "Antal" }]
+///     book.rename_columns(names, xlsx_blood.EditOptions {})?.file
+/// }
+/// ```
+pub fn Book.rename_columns(move b: Book, names: Vec<Rename>, options: EditOptions) -> Edited fails { FileRefusal, ChangeRefusal } {
+    try { rename_all(move b, names, options)? } catch { FileRefusal { code, part, at, message } => fail FileRefusal { code, part, at, message }, ChangeRefusal { code, sheet, place, message } => fail ChangeRefusal { code, sheet, place, message }, refused => fail from_base(refused) }
+}
+
+/// What the formulas of a workbook are read with, and what changes. `new` has the new name of each column of each table, or `.None` for one that keeps
+/// its own, and nothing at all for a table that stays. `old` are the names that go, in all tables.
+priv struct Renaming { book: Book, words: Vocabulary, left: Budget, new: Vec<Vec<Option<str>>>, old: Names }
+
+/// The elements that hold a formula outside of cells: of conditional formats, lists of allowed values, sparklines and names, and of the columns of a table.
+priv const FORMULAS: [str; 7] = ["f", "formula", "formula1", "formula2", "definedName", "calculatedColumnFormula", "totalsRowFormula"]
+
+priv fn rename_all(move b: Book, names: Vec<Rename>, options: EditOptions) -> Edited fails { opc.Refused, FileRefusal, ChangeRefusal } {
+    let Edit { book, words, left, .. } = start_edit(move b)?
+    let known = known_spaces()
+    let new = new_headers(book, words, mut left, names)?
+    let old = new_names(book.digest)
+    // How many headers of each sheet get another name.
+    let headers: Vec<u64> = [0u64 for _ in book.sheets]
+    for i in 0..new.len() { for k in 0..new[i].len() { if new[i][k].is_some() { add_alike(mut old, book.tables.list[i].columns[k], k); if book.tables.list[i].has_header { headers[book.tables.list[i].sheet.id.to_u64()] += 1 } } } }
+    let r = Renaming { book, words, left, new, old }
+    let changed: Vec<(opc.PartName, opc.Packed)> = []
+    let new_sizes = std.BTreeMap.new<opc.PartName, u64>()
+    if r.old.places.len() > 0 {
+        for i in 0..headers.len() { if headers[i] > 0 { check_alone(r.book, i)? } }
+        check_readers(mut r, known)?
+        // The first sheet that leads to each part.
+        let sheets: Vec<u64> = [0u64 for _ in r.book.leads]
+        for k in 0..r.book.sheets.len() { let i = r.book.sheets.len() - 1 - k; sheets[r.book.sheets[i].lead.to_u64()] = i }
+        for i in 0..r.book.leads.len() {
+            let .Ok(part) = r.book.leads[i].part.clone() else { continue }
+            let sheet = sheets[i]
+            let packed = if r.book.sheets[sheet].kind == .Worksheet { rename_in_sheet(mut r, id_of(r.book, sheet), part, headers[sheet], options.even_if_protected)? } else { rename_in_part(mut r, part, known, .None, [])? }
+            if packed is .Some(packed) { changed.push((part, packed)) }
+        }
+        for i in 0..r.book.tables.parts.len() {
+            let part = r.book.tables.parts[i].0.clone()
+            // A formula in the part of a table can leave its name out.
+            let inside = (r.book.tables.list[i].sheet, r.book.tables.list[i].area.first)
+            if rename_in_part(mut r, part, known, .Some(inside), if r.new[i].len() > 0 { new_columns(r, part, known, r.new[i])? } else { [] })? is .Some(packed) {
+                check_list_size(r.book.limits, part, packed.size())?
+                changed.push((part, packed))
+            }
+        }
+        let workbook = r.book.main.clone()
+        let recalculation: Vec<(u64, u64, str)> = if options.recalculate == .OnOpen { [recalculated(read_outline(r.book, known)?)] } else { [] }
+        if rename_in_part(mut r, workbook, known, .None, recalculation)? is .Some(packed) {
+            check_list_size(r.book.limits, workbook, packed.size())?
+            changed.push((workbook, packed))
+        }
+        new_sizes = sizes_of(changed)
+        let unpacked: u64 = 0
+        for s in r.book.sheets {
+            if s.kind != .Worksheet || s.lead == NEW { continue }
+            if r.book.leads[s.lead.to_u64()].part is .Ok(part) { unpacked = unpacked.saturating_add(least_size(new_sizes.get_cloned(part) ?? r.book.package.size(part)?)) }
+        }
+        if unpacked > r.book.limits.package.all_bytes {
+            fail refuse_file(.TooLarge, "", 0, "The sheets of this workbook take ${opc.grouped(unpacked)} bytes to read. The limit for all parts is ${opc.grouped(r.book.limits.package.all_bytes)}.")
+        }
+    }
+    let (trial, limits) = (trial_of(r.book, new_sizes), r.book.limits.clone())
+    let Renaming { book: Book { package, .. }, .. } = move r
+    let change = opc.Change.of(package)
+    let parts: Vec<str> = []
+    for (part, packed) in move changed { parts.push(part.text()); change.replace_packed(part, packed)? }
+    parts.sort()
+    Edited { file: check_readable(change.finish()?, limits, trial)?, changed_parts: parts }
+}
+
+// ---- What the columns can be called
+
+priv fn new_headers(b: Book, words: Vocabulary, mut left: Budget, names: Vec<Rename>) -> Vec<Vec<Option<str>>> fails { FileRefusal, ChangeRefusal } {
+    let what = "the new names of its columns"
+    let tables = known_tables(b)?
+    let (new, is_given): (Vec<Vec<Option<str>>>, std.SecureMap<str, bool>) = ([[] for _ in tables.list], std.SecureMap.with_key<str, bool>(map_key(b.digest)))
+    for x in names {
+        let table = find_table(tables, x.table)?
+        let t = tables.list[table]
+        let (sheet, called) = (name_of_sheet(b, t.sheet), "able \"${opc.short(t.name)}\"")
+        let at = find_column(words, table.to_u32(), x.column) ?? fail refuse_change(.NoColumn, sheet, .None, "The t$called has no column \"${opc.short(x.column)}\". ${it_has([c.clone() for c in t.columns[0..std.num.min(t.columns.len(), FEW)]], t.columns.len())}")
+        if at == TWICE { fail refuse_change(.NoColumn, sheet, .None, "The t$called has two columns \"${opc.short(x.column)}\". Excel would repair this file.") }
+        let i = at.to_u64()
+        let place = Place { row: t.area.first.row, column: t.area.first.column + at }
+        if is_given.contains_str("$table $at") { fail refuse_change(.Twice, sheet, .Some(place), "The column \"${opc.short(t.columns[i])}\" gets a name twice. Decide on one of the two.") }
+        is_given.insert("$table $at", true)
+        if bad_header(x.name) is .Some(why) { fail refuse_change(.BadHeader, sheet, .Some(place), "A column of the t$called can't be called \"${opc.short(x.name)}\", because $why.") }
+        if x.name == t.columns[i] { continue }
+        if new[table].len() == 0 { keep(mut left, t.columns.len() * ENTRY, what)?; new[table] = [.None for _ in t.columns] }
+        new[table][i] = .Some(x.name.clone())
+    }
+    // All of them have their new names before two are compared.
+    for k in 0..new.len() {
+        if new[k].len() == 0 { continue }
+        let t = tables.list[k]
+        let all = new_names(b.digest)
+        for i in 0..new[k].len() { if new[k][i] is .Some(name) { add_alike(mut all, name, i) } else { add_alike(mut all, t.columns[i], i) } }
+        for i in 0..new[k].len() {
+            let .Some(name) = new[k][i] else { continue }
+            if find_alike(all, name) is .Some(TWICE) { fail refuse_change(.BadHeader, name_of_sheet(b, t.sheet), .Some(Place { row: t.area.first.row, column: t.area.first.column + i.to_u32() }), "A column of the table \"${opc.short(t.name)}\" can't be called \"${opc.short(name)}\", because another one is, or has a name that Excel takes for the same.") }
+        }
+    }
+    new
+}
+
+/// What Excel has against the name of a column, as the end of a sentence, or `.None`.
+priv fn bad_header(name: str) -> Option<str> {
+    if name.len() == 0 { return .Some("a header can't be empty") }
+    if length_in_excel(name) > MAX_NAME { return .Some("Excel allows $MAX_NAME characters") }
+    if is_unwritable(name) { return .Some(UNWRITABLE) }
+    .None
+}
+
+/// Refuses the change when a pivot table reads the columns by their headers.
+priv fn check_readers(mut r: Renaming, known: Known) fails { opc.Refused, FileRefusal, ChangeRefusal } {
+    let relations = r.book.package.relations(r.book.main)?
+    let is_read = std.SecureMap.with_key<str, bool>(map_key(r.book.digest))
+    for relation in relations.all() {
+        if !relation.is("pivotCacheDefinition") { continue }
+        let part = relations.part(relation)?
+        if is_read.contains_str(part.text()) || !r.book.package.contains(part) { continue }
+        is_read.insert(part.text(), true)
+        let c = open_list(r.book.package, r.book.limits, part, known, "pivotCacheDefinition")?
+        if !next_child(mut c, known, known.main, "cacheSource")? || !next_child(mut c, known, known.main, "worksheetSource")? || c.attribute_in(known.relations, "id").is_some() { continue }
+        // Its source is a table, or an area whose first row has the names.
+        let read: Option<u32> = if c.attribute("name") is .Some(name) { find_alike(r.book.tables.names, unescaped(name)) }
+            else if Area.parse(c.attribute("ref") ?? "") is .Some(area) && find_name(r.book.sheet_names, unescaped(c.attribute("sheet") ?? "")) is .Some(sheet) && sheet != TWICE { let id = id_of(r.book, sheet.to_u64()); table_at(mut r, area, id)? }
+            else { .None }
+        let .Some(at) = read else { continue }
+        if at != TWICE && r.new[at.to_u64()].len() > 0 {
+            let t = r.book.tables.list[at.to_u64()]
+            fail refuse_change(.InPivotTable, name_of_sheet(r.book, t.sheet), .Some(t.area.first), "A pivot table reads the table \"${opc.short(t.name)}\" and finds its columns by their headers. It would lose the column when Excel refreshes it, so rename it in Excel and put it back into the pivot table.")
+        }
+    }
+}
+
+/// The table with new names whose headers stand in this area.
+priv fn table_at(mut r: Renaming, area: Area, sheet: SheetId) -> Option<u32> fails { FileRefusal } {
+    let tables = r.book.tables.list
+    let i = first_table(tables, sheet)
+    while i < tables.len() && tables[i].sheet == sheet {
+        spend(mut r.left, 1, "its pivot tables")?
+        if r.new[i].len() > 0 && tables[i].has_header && area.contains(tables[i].area.first) { return .Some(i.to_u32()) }
+        i += 1
+    }
+    .None
+}
+
+// ---- The parts of the file
+
+/// The new names in the part of the table.
+priv fn new_columns(r: Renaming, part: opc.PartName, known: Known, new: Vec<Option<str>>) -> Vec<(u64, u64, str)> fails { opc.Refused, FileRefusal } {
+    let c = open_list(r.book.package, r.book.limits, part, known, "table")?
+    let xml = r.book.package.xml(part)?
+    let (out, i): (Vec<(u64, u64, str)>, u64) = ([], 0)
+    if !next_child(mut c, known, known.main, "tableColumns")? { return out }
+    loop {
+        match c.next()? {
+            .Open { space, from, to, .. } => {
+                if space == known.main && c.name_is("tableColumn") {
+                    if new[i] is .Some(name) { out.push((from, to, as_text(with_attribute(xml.view_range(from, to), "name", .Some(header_attribute(name)))))) }
+                    i += 1
+                }
+                c.skip()?
+            },
+            .Text { .. } => {},
+            .Close { .. } | .End => return out,
+        }
+    }
+}
+
+/// The name of a column as Excel writes it into a table. A line break has the form that the text of a cell would have for a sign that no file can hold.
+priv fn header_attribute(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let s: [u8] = with_escapes(name)
+    for i in 0..s.len { if s[i] < 32 { out.push_str("_x00"); out.push_hex(s[i].to_u64(), 2, .Lower); out.push_str("_") } else { out.push_byte(s[i]) } }
+    opc.escape_attribute(out.into_str_lossy())
+}
+
+/// Changes the formulas of a part that isn't a sheet with cells. `at` is a cell for them, if they have one, and `more` are other changes of the part.
+priv fn rename_in_part(mut r: Renaming, part: opc.PartName, known: Known, at: Option<(SheetId, Place)>, move more: Vec<(u64, u64, str)>) -> Option<opc.Packed> fails { opc.Refused, FileRefusal, ChangeRefusal } {
+    let (c, xml) = (r.book.package.cursor(part, known.all)?, r.book.package.xml(part)?)
+    let pieces = move more
+    let text = std.bytes.Bytes.new()
+    loop {
+        match c.next()? {
+            .Open { from, .. } => if is_among(FORMULAS, as_text(c.name())) && renamed_element(mut r, mut c, mut text, xml, from, at)? is .Some(piece) { pieces.push(piece) },
+            .Text { .. } | .Close { .. } => {},
+            .End => break,
+        }
+    }
+    if pieces.len() == 0 { return .None }
+    // The tag of a column stands before the formulas in it.
+    pieces.sort_by_key { p => (p.0, p.1) }
+    let out = new_rewritten()
+    for p in pieces { replace_piece(mut out, xml, p.0, p.1, p.2) }
+    finish_rewritten(move out, xml)
+}
+
+/// Changes the formulas of a sheet, and so many headers of tables.
+priv fn rename_in_sheet(mut r: Renaming, sheet: SheetId, part: opc.PartName, headers: u64, even_if_protected: bool) -> Option<opc.Packed> fails { opc.Refused, FileRefusal, ChangeRefusal } {
+    let (reader, xml, out) = (open_reader(r.book, sheet)?, r.book.package.xml(part)?, new_rewritten())
+    let known = known_spaces()
+    // The headers that wait for their cell, and the styles that those had.
+    let cells = std.SecureMap.with_key<u64, str>(map_key(r.book.digest))
+    if headers > 0 {
+        for i in 0..r.new.len() {
+            let t = r.book.tables.list[i]
+            if r.new[i].len() == 0 || !t.has_header || t.sheet != sheet { continue }
+            for k in 0..r.new[i].len() {
+                if r.new[i][k] is .Some(name) {
+                    cells.insert(index_of(Place { row: t.area.first.row, column: t.area.first.column + k.to_u32() }), name.clone())
+                }
+            }
+        }
+    }
+    let (waiting, styles): (u64, Vec<(Place, u32)>) = (headers, [])
+    let (is_protected, prefix, text) = (false, "", std.bytes.Bytes.new())
+    loop {
+        match reader.cursor.next()? {
+            .Open { space, from, to, empty } => {
+                if reader.in_rows {
+                    if space != reader.main { reader.cursor.skip()?; continue }
+                    if !reader.has_row && reader.cursor.name_is("row") { open_row(mut reader, r.book, from)?; continue }
+                    if !reader.has_row || !reader.cursor.name_is("c") { reader.cursor.skip()?; continue }
+                    read_cell(mut reader, r.book, from)?
+                    let place = reader.place
+                    let name: Option<str> = if waiting > 0 { cells.get_cloned(index_of(place)) } else { .None }
+                    if name is .Some(name) {
+                        if reader.form != .None { fail refuse_change(.TableHeader, name_of_sheet(r.book, sheet), .Some(place), "${place_in(name_of_sheet(r.book, sheet), place)} is a header with a formula, which Excel allows in no table. It would repair this file.") }
+                        let cell = std.bytes.Bytes.new()
+                        push_cell(mut cell, prefix, place, reader.style, .Text(name), 0)
+                        replace_piece(mut out, xml, from, reader.to, cell.view_of())
+                        styles.push((place, reader.style))
+                        waiting -= 1
+                    } else if (reader.form is .Own | .Array { .. } | .Leads { .. }) && renamed(mut r, formula_text(reader), .Some((sheet, place)))? is .Some(new) {
+                        let end = element_end(xml, reader.formula_from)
+                        replace_piece(mut out, xml, reader.formula_from, end, with_text(xml.view_range(reader.formula_from, end), new))
+                    }
+                } else if space == reader.main && reader.cursor.name_is("sheetData") {
+                    if empty { reader.has_rows = true; reader.cursor.skip()?; continue }
+                    start_rows(mut reader, r.book, from)?
+                    prefix = prefix_of(xml.view_range(from, to))
+                } else if space == reader.main && reader.cursor.name_is("sheetProtection") { is_protected = says_yes(reader.cursor.attribute("sheet")) }
+                else if is_among(FORMULAS, as_text(reader.cursor.name())) && renamed_element(mut r, mut reader.cursor, mut text, xml, from, .None)? is .Some(piece) { replace_piece(mut out, xml, piece.0, piece.1, piece.2) }
+            },
+            .Close { .. } => if reader.has_row { reader.has_row = false } else { reader.in_rows = false },
+            .Text { .. } => {},
+            .End => break,
+        }
+    }
+    if waiting > 0 { fail bad_part(part.text(), 0, "a table has no cell for one of its headers") }
+    if is_protected && !even_if_protected {
+        let all = read_stylesheet(r.book, known, r.left)?
+        for (place, style) in styles { if is_locked(mut all, style) { fail refuse_change(.Protected, name_of_sheet(r.book, sheet), .Some(place), "${place_in(name_of_sheet(r.book, sheet), place)} is locked in a protected sheet. Its owner did that on purpose. To change it all the same, allow it in the options.") } }
+    }
+    finish_rewritten(move out, xml)
+}
+
+// ---- Formulas
+
+/// The element that was opened last with the new names in its formula, or `.None` when nothing in it changes.
+priv fn renamed_element(mut r: Renaming, mut c: opc.Cursor, mut text: std.bytes.Bytes, xml: Vec<u8>, from: u64, at: Option<(SheetId, Place)>) -> Option<(u64, u64, str)> fails { opc.Refused, FileRefusal, ChangeRefusal } {
+    let keep = keeps_space(c)
+    text.clear()
+    if !collect(mut c, mut text, MAX_FORMULA * 6)? { fail refuse_file(.BadValue, "", from, "This workbook has a formula of more than ${opc.grouped(MAX_FORMULA)} characters. Excel would repair this file.") }
+    let written = unescaped(as_text(if keep { text.view_of() } else { trim(text.view_of()) }))
+    let .Some(new) = renamed(mut r, written, at)? else { return .None }
+    let end = element_end(xml, from)
+    .Some((from, end, with_text(xml.view_range(from, end), new)))
+}
+
+/// An element with another text.
+priv fn with_text(element: [u8], text: str) -> str { let tag = element[0..tag_end(element, 0)]; "${as_text(opened(tag))}${opc.escape_attribute(with_escapes(text))}</${as_text(name_of(tag))}>" }
+
+/// The formula of a file with the new names, or `.None` when it names none of the columns. `at` is its cell. Outside of one, a column has to
+/// stand behind its table.
+priv fn renamed(mut r: Renaming, text: str, at: Option<(SheetId, Place)>) -> Option<str> fails { FileRefusal, ChangeRefusal } {
+    if !text.contains("[") { return .None }
+    let what = "the formulas that name its columns"
+    let s: [u8] = text
+    let all = pieces(s)
+    spend(mut r.left, all.len() * CHECKED_PIECE + s.len * CHECKED_BYTE, what)?
+    let (sheet, place) = at ?? (id_of(r.book, 0), Place { row: 0, column: 0 })
+    let name = if at is .Some((sheet, _)) { name_of_sheet(r.book, sheet) } else { "" }
+    let shown: Option<Place> = if at is .Some((_, place)) { .Some(place) } else { .None }
+    let partners = match partners_of(s, all) { .Ok(partners) => partners, .Err(what) => fail refuse_change(.BadFormula, name, shown, "The formula \"${opc.short(text)}\" may name a column that gets another name, and Excel can't read it, because $what.") }
+    let read = read_words(s, all, partners, place, sheet, r.book, r.words, .InFile)
+    let (out, copied, is_changed) = (std.bytes.Bytes.with_capacity(s.len + 64), 0u64, false)
+    for i in 0..all.len() {
+        if all[i].part != .Brackets { continue }
+        let is_named = i > 0 && all[i - 1].part == .Word && read.words[i - 1].is == .Table && read.words[i - 1].to == all[i - 1].to
+        let brackets = s[all[i].from..all[i].to]
+        if !is_named && at.is_none() && read.words[i].is == .Table && names_old(r, brackets) { fail refuse_change(.BadFormula, "", .None, "The formula \"${opc.short(text)}\" names a column without its table, and nothing tells which table it means. Write the name of the table in front of it in Excel first.") }
+        let table: Option<u32> = if is_named { read.words[i - 1].which } else if read.words[i].is == .Table && at.is_some() { read.words[i].which } else { .None }
+        let .Some(table) = table else { continue }
+        if table == TWICE || r.new[table.to_u64()].len() == 0 { continue }
+        let .Some(new) = renamed_brackets(r, table, brackets) else { continue }
+        out.push_bytes(s[copied..all[i].from])
+        out.push_str(new)
+        copied = all[i].to
+        is_changed = true
+    }
+    if !is_changed { return .None }
+    out.push_bytes(s[copied..s.len])
+    let new = out.into_str_lossy()
+    if new.len() > s.len { keep(mut r.left, new.len() - s.len, what)? }
+    if length_in_excel(new) > std.num.max(MAX_TYPED, length_in_excel(s)) { fail refuse_change(.FormulaTooLong, name, shown, "With the new name, the formula \"${opc.short(text)}\" has ${opc.grouped(length_in_excel(new))} characters. Excel allows ${opc.grouped(MAX_TYPED)}.") }
+    .Some(new)
+}
+
+/// The brackets behind a table with the new names of its columns, such as `[Qty]` or `[[#This Row],[Qty]:[Price]]`, or `.None` when they stay.
+priv fn renamed_brackets(r: Renaming, table: u32, brackets: [u8]) -> Option<str> {
+    let inside = brackets[1..brackets.len - 1]
+    let rest = trim(inside)
+    if rest.len == 0 { return .None }
+    if rest[0] != '[' {
+        let name = new_name(r, table, inside) ?? return .None
+        // A blank at an end of a name counts only inside brackets of its own.
+        return .Some(if trim(name).len == name.len() { "[${in_brackets(name)}]" } else { "[[${in_brackets(name)}]]" })
+    }
+    let (out, i, is_changed) = (std.bytes.Bytes.with_capacity(brackets.len + 32), 0u64, false)
+    while i < inside.len {
+        if inside[i] != '[' { out.push_byte(inside[i]); i += 1; continue }
+        let end = brackets_end(inside, i)
+        if new_name(r, table, inside[i + 1..end - 1]) is .Some(name) { out.push_str("[${in_brackets(name)}]"); is_changed = true } else { out.push_bytes(inside[i..end]) }
+        i = end
+    }
+    if is_changed { .Some("[${out.into_str_lossy()}]") } else { .None }
+}
+
+/// The new name of the column that a formula writes so, if it gets one. `#Headers` and the like are no columns.
+priv fn new_name(r: Renaming, table: u32, written: [u8]) -> Option<str> {
+    let bare = trim(written)
+    if bare.len == 0 || bare[0] == '#' { return .None }
+    let at = find_column(r.words, table, without_escapes(written)) ?? find_column(r.words, table, without_escapes(bare)) ?? return .None
+    if at == TWICE { .None } else { r.new[table.to_u64()][at.to_u64()].clone() }
+}
+
+/// Whether brackets without a table name a column that gets another name in some table.
+priv fn names_old(r: Renaming, brackets: [u8]) -> bool {
+    let (inside, i) = (brackets[1..brackets.len - 1], 0u64)
+    if find_alike(r.old, without_escapes(trim(inside))).is_some() { return true }
+    while i < inside.len {
+        if inside[i] != '[' { i += 1; continue }
+        let end = brackets_end(inside, i)
+        if find_alike(r.old, without_escapes(trim(inside[i + 1..end - 1]))).is_some() { return true }
+        i = end
+    }
+    false
+}
+
+/// The name of a column as a formula writes it, with an apostrophe before each sign that needs one.
+priv fn in_brackets(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    for i in 0..name.len() { let c = name.byte(i); if c == '\'' || c == '[' || c == ']' || c == '#' { out.push_byte('\'') }; out.push_byte(c) }
+    out.into_str_lossy()
+}

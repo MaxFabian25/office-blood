@@ -1,0 +1,105 @@
+namespace xlsx_blood
+
+/// The columns that are called like a function of Excel. Its own editor was asked about each.
+const LIKE_FUNCTIONS: str = "ABS AND ASC COS COT CSC DAY DB DDB ERF EXP FV GCD IF IFS INT IRR LCM LEN LN LOG MAP MAX MID MIN MOD N NA NOT NOW NPV ODD OR PHI PI PMT PV ROW RRI RSQ RTD SEC SIN SLN SUM SYD T TAN VAR VDB "
+
+/// All columns, from A to XFD.
+fn every_column() -> Vec<str> {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let (out, level): (Vec<str>, Vec<str>) = ([], [""])
+    for _ in 0..3 {
+        let next: Vec<str> = []
+        for start in level { for i in 0..26 { next.push("$start${letters[i..i + 1]}") } }
+        for name in next { if out.len() < 16384 { out.push(name.clone()) } }
+        level = next
+    }
+    out
+}
+
+/// A workbook with a table that has a column for each of these names, in the columns from A to `last`.
+fn with_columns(names: Vec<str>, last: str) -> Edit {
+    let list = std.bytes.Bytes.new()
+    for i in 0..names.len() { list.push_str("<tableColumn id=\"${i + 1}\" name=\"${names[i]}\"/>") }
+    let area = "A1:${last}2"
+    editor(with(named_things(), Extra {
+        from: "xl/worksheets/sheet3.xml", kind: "table", name: "xl/tables/table3.xml", content: "${SHEET_TYPE}table+xml",
+        xml: "<table xmlns=\"$MAIN\" id=\"3\" name=\"Every\" displayName=\"Every\" ref=\"$area\"><tableColumns count=\"${names.len()}\">${list.into_str_lossy()}</tableColumns></table>",
+    }))
+}
+
+/// What Excel shows for a formula of a file in the cell to the right of the one that has it.
+fn one_to_the_right(e: Edit, text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    assert push_shown(mut out, text, pieces(text), Move { down: 0, right: 1 }, at("B1"), id_of(e.book, 0), e.book.tables, e.book.links, 1000)
+    out.into_str_lossy()
+}
+
+// Four tests go through the 16,384 columns, because a test has 30 seconds, and a busy computer needs almost all of them for one.
+
+test "each of the columns A to FAN is one wherever it can stand" { assert wrong_columns(0) == "0 []" }
+
+test "each of the columns FAO to LCB is one wherever it can stand" { assert wrong_columns(1) == "0 []" }
+
+test "each of the columns LCC to RDP is one wherever it can stand" { assert wrong_columns(2) == "0 []" }
+
+test "each of the columns RDQ to XFD is one wherever it can stand" { assert wrong_columns(3) == "0 []" }
+
+/// What is wrong with every column of a quarter in every place where a formula can have one, all in one formula, in which `@` stands for its
+/// letters.
+fn wrong_columns(quarter: u64) -> str {
+    let columns = every_column()
+    assert columns.len() == 16384 && columns[16383] == "XFD"
+    let e = with_columns(columns, "XFD")
+    let wrong: Vec<str> = []
+    for i in quarter * 4096..(quarter + 1) * 4096 {
+        let c = columns[i]
+        let same = "SUM(@:@,A:@,$$@:@,Data!@:$$@,@:@:B2,A1:@:@,@:@ A1:B2,@1,Data!@$$1,@1:B2,(@:@),mine(@:@,1),@:@(1),Every[@],VLOOKUP(A1,Data!A:@,3,0))".replace("@", c)
+        if answer(e, same) != same { wrong.push("$c: ${answer(e, same)}") }
+        let trimmed = answer(e, "SUM(@.:.@(1),Data!@:.$$@)".replace("@", c))
+        if trimmed != "SUM(_xlfn._TRO_ALL(@:@)(1),_xlfn._TRO_TRAILING(Data!@:$$@))".replace("@", c) { wrong.push("$c without its empty cells: $trimmed") }
+        // Without a colon, three are no name at all, and others hand over a function.
+        let is_r1c1 = c == "R" || c == "C" || c == "RC"
+        let alone = if is_r1c1 { "wrong: \"$c\" reads like a row or a column in another way of naming cells" } else if has_word(LIKE_FUNCTIONS, c) { "_xleta.$c" } else { c.clone() }
+        if answer(e, c) != alone { wrong.push("$c alone: ${answer(e, c)}") }
+        // With a bracket, any word that is no function of Excel calls something that somebody made. The functions have a test of their own.
+        if !has_word(LIKE_FUNCTIONS, c) && c != "LET" {
+            let called = if is_r1c1 { alone.clone() } else if is_macro(c) { "wrong: $c works only in a macro sheet, and Excel can't read it in a cell" } else { "$c(1)" }
+            if answer(e, "$c(1)") != called { wrong.push("$c(1): ${answer(e, "$c(1)")}") }
+        }
+        // A variable counts before a column, but not behind a sheet, and not behind the colon after another column.
+        if c != "A" {
+            let made = answer(e, "LET(@,1,SUM(@:@,@:XFE,Data!@:@,A:@)+@1+@)".replace("@", c))
+            if made != "_xlfn.LET(_xlpm.@,1,SUM(_xlpm.@:_xlpm.@,_xlpm.@:XFE,Data!@:@,A:@)+@1+_xlpm.@)".replace("@", c) { wrong.push("$c as a variable: $made") }
+        }
+        let next = columns[(i + 1) % 16384]
+        let moved = one_to_the_right(e, "SUM(@:@,Data!$$@:@,A1:@:@,A:B:@)+@+@1+Every[@]+mine(@:@(1))".replace("@", c))
+        if moved != "SUM(#:#,Data!$$@:#,B1:#:#,B:C:@)+@+#1+Every[@]+mine(#:#(1))".replace("@", c).replace("#", next) { wrong.push("$c one to the right: $moved") }
+    }
+    "${wrong.len()} ${wrong[0..std.num.min(wrong.len(), 6)].to_vec()}"
+}
+
+/// Every function in every place where a formula can have its name.
+test "each function of Excel is told from a column, a variable and a name" {
+    let e = with_columns([f.0.clone() for f in FUNCTIONS], every_column()[FUNCTIONS.len() - 1])
+    let columns = Map.new<str, bool>()
+    for c in every_column() { columns.insert(c.clone(), true) }
+    let wrong: Vec<str> = []
+    for (name, least, _, _, is_newer) in FUNCTIONS {
+        // These need a name of their own, which another test gives them.
+        if name == "LET" || name == "LAMBDA" { continue }
+        let is_truth = name == "TRUE" || name == "FALSE"
+        let is_column = columns.contains(name)
+        let ones = if least == 0 { "()" } else { "(${"1:1,".repeat(least.to_u64() - 1)}1:1)" }
+        let call = "${if name == "SORT" || name == "FILTER" { "_xlfn._xlws." } else if is_newer { "_xlfn." } else { "" }}$name$ones"
+        let alone = if is_truth || name == "LOG10" || has_word("ECMA.CEILING ISO.CEILING NETWORKDAYS.INTL WORKDAY.INTL ", name) { name.clone() } else { "_xleta.$name" }
+        // `LOG10` is a cell too, and no variable can be called like one.
+        let is_variable = !name.contains(".") && !is_truth && name != "LOG10"
+        for (text, is) in [
+            ("$name$ones", call.clone()), (folded_text("$name$ones"), call.clone()), ("MAP(A1:A9,$name)", "_xlfn.MAP(A1:A9,$alone)"), ("Every[$name]", "Every[$name]"),
+            ("SUM($name:$name)", if is_column || (alone == name && !is_truth) { "SUM($name:$name)" } else { "wrong: " }),
+            ("${name}9", "${name}9"), ("Data!$name", if is_truth { "wrong: " } else { "Data!$name" }), ("[1]!$name$ones", if is_newer && name != "SORT" && name != "FILTER" { "[1]!$name$ones" } else { "wrong: " }),
+            ("LET($name,1,$name+$name$ones)", if is_variable { "_xlfn.LET(_xlpm.$name,1,_xlpm.$name+$call)" } else { "wrong: " }), ("$name $ones", "wrong: "),
+        ] { let got = answer(e, text); if got != is && !(is == "wrong: " && got.starts_with(is)) { wrong.push("$text: $got") } }
+    }
+    assert "${wrong.len()} ${wrong[0..std.num.min(wrong.len(), 6)].to_vec()}" == "0 []"
+}

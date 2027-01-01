@@ -1,0 +1,13 @@
+{
+  "$schema": "./node_modules/effect-config/dist/effect-tsgo/schema.json",
+  "extends": "effect-config/tsconfig/base.json",
+  "compilerOptions": {
+    "types": ["bun"],
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "office-blood": ["./npm/src/index.ts"],
+      "office-blood/node": ["./npm/src/node.ts"]
+    }
+  },
+  "include": ["scripts", "tests", "npm"]
+}

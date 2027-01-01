@@ -1,0 +1,82 @@
+/// IDs as texts.
+namespace pptx_blood
+
+/// The code of the refusal, or nothing.
+fn code_of<T>(move result: Result<T, ChangeRefusal>) -> str { match move result { .Ok(_) => "", .Err(r) => r.code.name() } }
+
+test "each ID comes back from its text, and another deck refuses it" {
+    let (d, _) = deck_with_picture()?
+    let slide = d.read(d.slides()[0])?
+    let layout = d.layouts()[0].clone()
+    assert d.slide_id(slide.id.text())? == slide.id
+    assert d.layout_id(layout.id.text())? == layout.id
+    for s in slide.shapes { assert d.shape_id(s.id.text())? == s.id }
+    assert layout.places.len() > 0
+    for p in layout.places { assert d.place_id(p.id.text())? == p.id }
+    let seen: u64 = 0
+    for s in slide.shapes { if s.holds is .Picture(picture) { seen += 1; assert d.media_id(picture.text())? == picture } }
+    assert seen == 2
+    let (other, _) = deck_with_picture()?
+    other.set_text(other.read(other.slides()[0])?.shapes[0].id, "Another deck")?
+    let saved = other.finish(.Presentation)?
+    let again = Deck.open(saved.file.clone(), Limits {})?
+    assert code_of(try again.slide_id(slide.id.text())) == "OTHER_DECK"
+    assert code_of(try again.layout_id(layout.id.text())) == "OTHER_DECK"
+    assert code_of(try again.shape_id(slide.shapes[0].id.text())) == "OTHER_DECK"
+    assert code_of(try again.place_id(layout.places[0].id.text())) == "OTHER_DECK"
+}
+
+test "a text that is no ID, or one of something else, is refused" {
+    let (d, svg) = deck_with_picture()?
+    let slide = d.slides()[0]
+    let layout = d.layouts()[0].id
+    let key = slide.key
+    for text in ["", "slide", "slide--", "slide-1-2-3", "slide-x-1", "slide-$key-4294967295", "slide-$key-4294967297", "slide-$key-99999999999999999999", layout.text(), "slide-${layout.key}-${layout.part}", "slide-$key-${slide.part}-", "1".repeat(100)] {
+        assert code_of(try d.slide_id(text)) == "OTHER_DECK" || code_of(try d.slide_id(text)) == "GONE"
+    }
+    // The numbers of a slide behind another word, and a number that needs more than 32 bits.
+    assert code_of(try d.slide_id("shape-$key-${slide.part}")) == "OTHER_DECK"
+    assert code_of(try d.shape_id("shape-$key-${slide.part}-4294967296")) == "OTHER_DECK"
+    assert code_of(try d.layout_id("layout-${slide.key}-${slide.part}")) == "OTHER_DECK"
+    assert code_of(try d.place_id("place-${slide.key}-${slide.part}-0")) == "OTHER_DECK"
+    assert code_of(try d.place_id("place-${layout.key}-${layout.part}-99")) == "OTHER_DECK"
+    // A picture is a part with the type of one, also the old form beside an SVG.
+    assert code_of(try d.media_id("picture-${slide.key}-${slide.part}")) == "OTHER_DECK"
+    for part in [slide.part.to_u64(), 4294967295] { assert code_of(try d.media_id("picture-${pair_key(svg.key, svg.part.to_u64(), part)}-${svg.part}-$part")) == "OTHER_DECK" }
+}
+
+test "the SVG of one picture doesn't go with the old form of another one" {
+    let (d, svg) = deck_with_picture()?
+    let pixel = d.add_picture(PIXEL)?
+    let photo = d.add_picture(b"\xff\xd8\xff\xd9")?
+    let .Some(old) = svg.old_form else { assert svg.old_form.is_some(); return }
+    assert d.media_id(svg.text())? == svg && photo.part != old
+    for part in [photo.part, svg.part] { assert code_of(try d.media_id(svg.text().replace("-${svg.part}-$old", "-${svg.part}-$part"))) == "OTHER_DECK" }
+    // An SVG alone, and a pair with the number of the deck, are none either.
+    assert code_of(try d.media_id(svg.text().replace("-${svg.part}-$old", "-${svg.part}"))) == "OTHER_DECK"
+    assert code_of(try d.media_id("picture-${svg.key}-${svg.part}-$old")) == "OTHER_DECK"
+    assert d.media_id(pixel.text())? == pixel
+}
+
+test "a slide that is gone says so" {
+    let (d, _) = deck_with_picture()?
+    let slide = d.slides()[0]
+    let shape = d.read(slide)?.shapes[0].id
+    let _ = d.copy_slide(slide)?
+    d.delete_slide(slide)?
+    assert code_of(try d.slide_id(slide.text())) == "GONE"
+    assert code_of(try d.shape_id(shape.text())) == "GONE"
+}
+
+/// A deck whose first slide shows a pixel and an SVG, and the ID of the SVG.
+fn deck_with_picture() -> (Deck, MediaId) fails { FileRefusal, ChangeRefusal } {
+    let d = open_made(one(sp("A", p("a"))))
+    let slide = d.slides()[0]
+    let pixel = d.add_picture(PIXEL)?
+    let svg = d.add_picture(std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"2\"/>"))?
+    for picture in [pixel, svg] { let _ = d.add_shape(slide, shape("photo", .Picture { picture }))? }
+    let file = saved(move d).file
+    let again = Deck.open(file, Limits {})?
+    for s in again.read(again.slides()[0])?.shapes { if s.holds is .Picture(picture) && picture.old_form.is_some() { return (again, picture) } }
+    (again, svg)
+}

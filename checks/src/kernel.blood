@@ -1,0 +1,60 @@
+/// The same work for a host of WebAssembly. Each function writes its answer into `reply` and returns the length of it. When
+/// that is more than the buffer holds, the host calls again with a larger one. A refusal has no bytes.
+namespace checks.kernel
+
+@export("check_new")
+pub fn check_new(_input: [u8], mut reply: [u8]) -> u64 { answer(try checks.recipe.new_file(), mut reply) }
+
+@export("check_changed")
+pub fn check_changed(input: [u8], mut reply: [u8]) -> u64 { answer(try checks.recipe.changed(input.to_vec()), mut reply) }
+
+@export("check_edited")
+pub fn check_edited(input: [u8], mut reply: [u8]) -> u64 {
+    let (file, refused) = checks.recipe.edited(input.to_vec())
+    if refused.len() > 0 { 0 } else { answer(.Ok(file), mut reply) }
+}
+
+@export("check_written")
+pub fn check_written(_input: [u8], mut reply: [u8]) -> u64 { answer(.Ok(checks.recipe.written()), mut reply) }
+
+/// A long report, whose length stands in the input. The host sees how far the memory grew.
+@export("check_report")
+pub fn check_report(input: [u8], mut reply: [u8]) -> u64 {
+    let rows: Option<u64> = try std.num.parse_u64(std.text.from_utf8_lossy(input))
+    let file: Option<Vec<u8>> = try checks.write.report(rows ?? 0)
+    answer(.Ok(file ?? []), mut reply)
+}
+
+@export("check_deck_new")
+pub fn check_deck_new(_input: [u8], mut reply: [u8]) -> u64 {
+    let file: Vec<u8> = try { checks.recipe.new_deck()? } catch {
+        pptx_blood.FileRefusal { .. } => [],
+        pptx_blood.ChangeRefusal { .. } => [],
+    }
+    if file.is_empty() { 0 } else { answer(.Ok(file), mut reply) }
+}
+
+@export("check_deck_edited")
+pub fn check_deck_edited(input: [u8], mut reply: [u8]) -> u64 {
+    let (file, refused) = checks.recipe.edited_deck(input.to_vec())
+    if refused.len() > 0 { 0 } else { answer(.Ok(file), mut reply) }
+}
+
+/// Reads or changes a workbook or deck within the limits of a Worker, and answers with the refusal and what it found. The host sees how far
+/// the memory of the module grew.
+@export("check_read_in_worker")
+pub fn check_read_in_worker(input: [u8], mut reply: [u8]) -> u64 { put_answer(checks.xlsx.read_through(input.to_vec(), xlsx_blood.Limits.worker()), mut reply) }
+
+@export("check_edit_in_worker")
+pub fn check_edit_in_worker(input: [u8], mut reply: [u8]) -> u64 { put_answer(checks.edit.change_through(input.to_vec(), xlsx_blood.Limits.worker()), mut reply) }
+
+@export("check_deck_in_worker")
+pub fn check_deck_in_worker(input: [u8], mut reply: [u8]) -> u64 { put_answer(checks.recipe.deck_in_worker(input.to_vec(), pptx_blood.Limits.worker()), mut reply) }
+
+fn put_answer(found: (str, str), mut reply: [u8]) -> u64 { answer(.Ok(std.bytes.of_str("${found.0}\n${found.1}")), mut reply) }
+
+fn answer(result: Result<Vec<u8>, opc.Refused>, mut reply: [u8]) -> u64 {
+    let .Ok(file) = result else { return 0 }
+    if file.len() <= reply.len { for i in 0..file.len() { reply[i] = file[i] } }
+    file.len()
+}

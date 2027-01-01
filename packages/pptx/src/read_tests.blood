@@ -1,0 +1,196 @@
+/// Reading slides, layouts and pictures of decks that the tests make up.
+namespace pptx_blood
+
+test "the slides come in the order of the presentation" {
+    let d = open_made(Made { pages: [Page { shapes: sp("A", p("one")) }, Page { shapes: sp("A", p("two")), attributes: " show=\"0\"" }] })
+    assert d.slides().len() == 2
+    assert words_on(d, 0) == "one" && words_on(d, 1) == "two"
+    assert !slide_of(d, 0).is_hidden && slide_of(d, 1).is_hidden
+    for (show, is_hidden) in [("1", false), ("true", false), ("on", false), ("0", true), ("false", true), ("off", true)] {
+        assert slide_of(open_made(Made { pages: [Page { attributes: " show=\"$show\"" }] }), 0).is_hidden == is_hidden
+    }
+    let layouts = d.layouts()
+    assert layouts.len() == 2 && slide_of(d, 0).layout == .Some(layouts[0].id) && layouts[0].name == "Title and text"
+}
+
+test "a layout says what belongs in its places" {
+    let places = open_made(one("")).layouts()[0].places.clone()
+    assert [place.kind for place in places] == [.Title, .Body, .SlideNumber]
+    assert places[0].name == "Title" && places[1].area.is_none()
+    if places[0].area is .Some(a) { assert a.x().to_emu() == 100 && a.y().to_emu() == 200 && a.width().to_emu() == 3000 && a.height().to_emu() == 400 } else { assert false }
+}
+
+fn filling(mark: str) -> str { "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"x\"/><p:cNvSpPr/><p:nvPr>$mark</p:nvPr></p:nvSpPr><p:spPr/></p:sp>" }
+
+test "a shape names the place that it fills" {
+    let d = open_made(one("${filling("<p:ph type=\"ctrTitle\"/>")}${filling("<p:ph idx=\"1\"/>")}${filling("<p:ph type=\"sldNum\" idx=\"4\"/>")}${filling("<p:ph type=\"body\" idx=\"7\"/>")}${filling("")}"))
+    let places = d.layouts()[0].places.clone()
+    let shapes = first_slide(d).shapes
+    // By its kind, by its number, and by its kind again, because a layout has only one slide number.
+    assert shapes[0].place == .Some(places[0].id) && shapes[1].place == .Some(places[1].id) && shapes[2].place == .Some(places[2].id)
+    assert shapes[0].kind == .Some(.Title) && shapes[1].kind == .Some(.Any)
+    // The layout has no such place any more, but the shape is still a text.
+    assert shapes[3].place.is_none() && shapes[3].kind == .Some(.Body)
+    assert shapes[4].place.is_none() && shapes[4].kind.is_none()
+    assert shapes[0].id.slide() == d.slides()[0] && places[0].id.layout() == d.layouts()[0].id
+}
+
+test "bold and italic say yes, no or nothing" {
+    for (value, says) in [("1", true), ("on", true), ("0", false), ("false", false)] {
+        let .Run { look, .. } = first_paragraph("<a:p><a:r><a:rPr b=\"$value\"/><a:t>x</a:t></a:r></a:p>").pieces[0] else { assert false; return }
+        assert look == Look { bold: .Some(says) }
+        let .Run { look, .. } = first_paragraph("<a:p><a:r><a:rPr i=\"$value\"/><a:t>x</a:t></a:r></a:p>").pieces[0] else { assert false; return }
+        assert look == Look { italic: .Some(says) }
+    }
+}
+
+test "a text keeps its paragraphs, its pieces and its look" {
+    let d = open_made(Made { pages: [Page {
+        shapes: sp("A", "<a:p><a:pPr algn=\"ctr\" lvl=\"2\"><a:buChar char=\"-\"/></a:pPr><a:r><a:rPr sz=\"1050\" b=\"1\" i=\"0\" lang=\"da-DK\"><a:solidFill><a:srgbClr val=\"0a10FF\"/></a:solidFill><a:latin typeface=\"Georgia\"/></a:rPr><a:t>1 &lt; 2</a:t></a:r><a:br/><a:fld id=\"{1}\" type=\"slidenum\"><a:t>7</a:t></a:fld><a:fld id=\"{2}\" type=\"datetime1\"><a:t>24.12.</a:t></a:fld></a:p><a:p/>"),
+    }] })
+    let .Text(text) = first_slide(d).shapes[0].holds else { assert false; return }
+    assert text.paragraphs.len() == 2 && text.words() == "1 < 2\n24.12.\n"
+    let first = text.paragraphs[0]
+    assert first.align == .Some(.Center) && first.level == .Three && first.bullet == .Some(.Sign("-"))
+    let look = Look { size: FontSize.points(10.5), bold: .Some(true), italic: .Some(false), color: .Some(.Rgb { red: 10, green: 16, blue: 255 }), font: .Some("Georgia"), language: .Some("da-DK") }
+    assert first.pieces == [.Run { text: "1 < 2", look }, .Break {}, .SlideNumber { look: Look {} }, .Other { name: "datetime1", text: "24.12." }]
+    assert text.paragraphs[1] == Paragraph { pieces: [] }
+}
+
+fn first_paragraph(paragraphs: str) -> Paragraph {
+    if first_slide(open_made(one(sp("A", paragraphs)))).shapes[0].holds is .Text(text) { text.paragraphs[0].clone() } else { Paragraph { pieces: [] } }
+}
+
+fn frame_of(body: str) -> Frame { if first_slide(open_made(one(sp("A", p("x")).replace("<a:bodyPr/>", body)))).shapes[0].holds is .Text(text) { text.frame } else { Frame { wraps: .Some(true) } } }
+
+test "a text says how it stands in its frame, and what it leaves out is as in PowerPoint" {
+    assert frame_of("<a:bodyPr/>") == Frame {}
+    let anchors: Vec<(str, Option<Anchor>)> = [("t", .Some(.Top)), ("ctr", .Some(.Middle)), ("b", .Some(.Bottom)), ("just", .None)]
+    for (word, anchor) in anchors { assert frame_of("<a:bodyPr anchor=\"$word\"/>") == Frame { anchor } }
+    let hundred = pct(100.0)
+    let fits: Vec<(str, Fit)> = [("<a:noAutofit/>", .Overflow), ("<a:spAutoFit/>", .Grow), ("<a:normAutofit/>", .Shrink { letters: hundred, closer: pct(0.0) }), ("<a:normAutofit lnSpcReduction=\"10000\"/>", .Shrink { letters: hundred, closer: pct(10.0) }), ("<a:normAutofit fontScale=\"62500\"/>", .Shrink { letters: pct(62.5), closer: pct(0.0) })]
+    for (inside, fit) in fits { assert frame_of("<a:bodyPr>$inside</a:bodyPr>") == Frame { fit: .Some(fit) } }
+}
+
+test "room between lines is read up to the most that PowerPoint takes" {
+    let rooms: Vec<(str, Option<Spacing>)> = [("650", .Some(.Exact(pt(6.5)))), ("158400", .Some(.Exact(pt(1584.0)))), ("158401", .None)]
+    for (hundredths, room) in rooms { assert first_paragraph("<a:p><a:pPr><a:spcBef><a:spcPts val=\"$hundredths\"/></a:spcBef></a:pPr></a:p>").before == room }
+}
+
+test "bullets and colours that can't be written are Other, and not nothing" {
+    assert first_paragraph("<a:p><a:pPr><a:buNone/></a:pPr></a:p>").bullet == .Some(.None)
+    assert first_paragraph("<a:p><a:pPr><a:buAutoNum type=\"arabicPeriod\"/></a:pPr></a:p>").bullet == .Some(.Numbers)
+    assert first_paragraph("<a:p><a:pPr><a:buBlip/></a:pPr></a:p>").bullet == .Some(.Other)
+}
+
+test "what stands beside the words has a name" {
+    let maths = first_paragraph("<a:p><mc:AlternateContent><mc:Choice xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\" Requires=\"a14\"><a14:m/></mc:Choice><mc:Fallback><a:r><a:t>no</a:t></a:r></mc:Fallback></mc:AlternateContent></a:p>")
+    assert maths.pieces == [.Other { name: "m", text: "" }]
+}
+
+fn color_of(fill: str) -> Option<Color> {
+    if first_paragraph("<a:p><a:r><a:rPr>$fill</a:rPr><a:t>x</a:t></a:r></a:p>").pieces[0] is .Run { look, .. } { look.color } else { .None }
+}
+
+test "a shade of a colour isn't the colour" {
+    assert color_of("<a:solidFill><a:schemeClr val=\"accent2\"/></a:solidFill>") == .Some(.Theme(.Accent2))
+    assert color_of("<a:solidFill><a:schemeClr val=\"accent2\"><a:lumMod val=\"75000\"/></a:schemeClr></a:solidFill>") == .Some(.Other)
+    assert color_of("<a:solidFill><a:srgbClr val=\"12345g\"/></a:solidFill>") == .Some(.Other)
+    assert color_of("<a:gradFill/>") == .Some(.Other)
+    assert color_of("").is_none()
+}
+
+fn linked(link: str) -> str { "<a:r><a:rPr><a:hlinkClick $link/></a:rPr><a:t>x</a:t></a:r>" }
+
+test "a link leads to an address, a slide or something else" {
+    let words = "<a:p>${linked("r:id=\"rId2\"")}${linked("r:id=\"rId3\" action=\"ppaction://hlinksldjump\"")}${linked("r:id=\"\" action=\"ppaction://hlinkshowjump?jump=nextslide\"")}${linked("r:id=\"rId4\" action=\"ppaction://hlinkfile\"")}</a:p>"
+    let d = open_made(Made { pages: [Page { shapes: sp("A", words), links: [("hyperlink", "https://example.com/?a=1&b=2"), ("slide", "ppt/slides/slide2.xml"), ("hyperlink", "file:///C:/Users/somebody/x.exe")] }, Page {}] })
+    let .Text(text) = first_slide(d).shapes[0].holds else { assert false; return }
+    let links: Vec<Option<Link>> = [if piece is .Run { look, .. } { look.link.clone() } else { .None } for piece in text.paragraphs[0].pieces]
+    assert links == [.Some(.Web("https://example.com/?a=1&b=2")), .Some(.Slide(d.slides()[1])), .Some(.Other("ppaction://hlinkshowjump?jump=nextslide")), .Some(.Other("ppaction://hlinkfile"))]
+}
+
+test "a shape inside a group or in two forms is read once" {
+    let group = "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"5\" name=\"G\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${sp("B", p("in"))}${sp("C", p("too"))}</p:grpSp>"
+    let two = "<mc:AlternateContent><mc:Choice Requires=\"x\">${sp("D", p("new"))}</mc:Choice><mc:Fallback>${sp("D", p("old"))}</mc:Fallback></mc:AlternateContent>"
+    let d = open_made(one("${sp("A", p("first"))}$group$two${sp("E", p("last"))}"))
+    assert words_on(d, 0) == "first|[in|too]|new|last"
+    assert words_on(open_made(one("<mc:AlternateContent><mc:Fallback>${sp("D", p("old"))}</mc:Fallback></mc:AlternateContent>")), 0) == "old"
+    let shapes = first_slide(d).shapes
+    let .Group(inside) = shapes[1].holds else { assert false; return }
+    let ids = [shapes[0].id, shapes[1].id, inside[0].id, inside[1].id, shapes[2].id, shapes[3].id]
+    for i in 0..ids.len() { for j in 0..i { assert ids[i] != ids[j] } }
+}
+
+test "an area comes from the slide, in any unit, and is never negative" {
+    let at = "<a:xfrm><a:off x=\"-5\" y=\"1in\"/><a:ext cx=\"2.54cm\" cy=\"SIDE\"/></a:xfrm>"
+    let shape = sp("A", "").replace("<p:spPr/>", "<p:spPr>$at</p:spPr>")
+    let area = first_slide(open_made(one(shape.replace("SIDE", "72pt")))).shapes[0].area
+    if area is .Some(a) { assert a.x().to_emu() == -5 && a.y().to_emu() == 914400 && a.width().to_emu() == 914400 && a.height().to_emu() == 914400 } else { assert false }
+    assert first_slide(open_made(one(shape.replace("SIDE", "-1")))).shapes[0].area.is_none()
+    assert first_slide(open_made(one(shape.replace("SIDE", "9999999999999999")))).shapes[0].area.is_none()
+    assert first_slide(open_made(one(sp("A", "")))).shapes[0].area.is_none()
+}
+
+test "a table has a text for each cell" {
+    let d = open_made(one(table("<a:tr><a:tc><a:txBody>${p("a")}</a:txBody></a:tc><a:tc/></a:tr><a:tr><a:tc><a:txBody>${p("b")}${p("c")}</a:txBody></a:tc></a:tr>")))
+    assert words_on(d, 0) == "a;;b\nc;"
+    assert first_slide(d).shapes[0].area.is_some()
+}
+
+test "a picture in the file has an ID, and a video or a linked one has a name" {
+    let video = pic("V", "").replace("<p:nvPr/>", "<p:nvPr><a:videoFile r:link=\"rId2\"/></p:nvPr>")
+    let m = Made { pages: [Page { shapes: "${pic("P", "<a:blip r:embed=\"rId2\"/>")}$video${pic("L", "<a:blip r:link=\"rId3\"/>")}${pic("M", "<a:blip r:embed=\"rId9\"/>")}", links: [("image", "ppt/media/image1.png"), ("image", "https://example.com/a.png")] }], parts: [Extra { name: "ppt/media/image1.png", content: "image/png", xml: "bytes" }] }
+    let d = open_made(m)
+    assert words_on(d, 0) == "(picture)|(video)|(pic)|(pic)"
+    let shapes = first_slide(d).shapes
+    assert shapes[0].name == "P" && shapes[0].description == .Some("A logo")
+    if shapes[0].holds is .Picture(picture) { assert std.bytes.eq(d.picture_bytes(picture)?, b"bytes") } else { assert false }
+}
+
+test "anything else in a frame has its name" {
+    let d = open_made(one("${frame("S", "http://schemas.openxmlformats.org/drawingml/2006/diagram", "")}${frame("S", "http://purl.oclc.org/ooxml/drawingml/diagram", "")}<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"4\" name=\"Line\"/></p:nvCxnSpPr></p:cxnSp>"))
+    assert words_on(d, 0) == "(diagram)|(diagram)|(cxnSp)"
+    assert first_slide(d).shapes[2].name == "Line"
+}
+
+test "the notes are the words of the page, and not of its number" {
+    let notes = "<p:notes $NAMES><p:cSld><p:spTree>$HEAD${filling("<p:ph type=\"sldImg\"/>")}${sp("N", p("3")).replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"sldNum\" idx=\"4\"/></p:nvPr>")}${sp("N", "${p("Say this")}${p("and that")}").replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"body\" idx=\"1\"/></p:nvPr>")}</p:spTree></p:cSld></p:notes>"
+    let d = open_made(Made { pages: [Page {}, Page { links: [("notesSlide", "ppt/notesSlides/notesSlide1.xml")] }], parts: [Extra { name: "ppt/notesSlides/notesSlide1.xml", content: "notesSlide", xml: notes }] })
+    assert slide_of(d, 0).notes.is_none()
+    if slide_of(d, 1).notes is .Some(text) { assert text.words() == "Say this\nand that" } else { assert false }
+}
+
+fn transition_of(after: str) -> Option<Transition> { first_slide(open_made(Made { pages: [Page { after: after.clone() }] })).transition }
+
+test "a transition is read in the form that PowerPoint shows" {
+    assert transition_of("").is_none()
+    assert transition_of("<p:transition spd=\"slow\"><p:push dir=\"u\"/></p:transition>") == .Some(.Push)
+    assert transition_of("<p:transition><p:sndAc/><p:wipe/></p:transition>") == .Some(.Wipe)
+    assert transition_of("<p:transition><p:zoom/></p:transition>") == .Some(.Other)
+    // It only says when the next slide comes.
+    assert transition_of("<p:transition advTm=\"2000\"/>").is_none()
+    assert transition_of("<mc:AlternateContent><mc:Choice xmlns:m=\"http://schemas.microsoft.com/office/powerpoint/2015/09/main\" Requires=\"m\"><p:transition><m:morph/></p:transition></mc:Choice><mc:Fallback><p:transition><p:fade/></p:transition></mc:Fallback></mc:AlternateContent>") == .Some(.Morph)
+}
+
+test "an animation needs a step behind the first one" {
+    let step = "<p:cTn id=\"1\" nodeType=\"tmRoot\">INSIDE</p:cTn>"
+    let has = open_made(Made { pages: [Page { after: "<p:timing><p:tnLst><p:par>${step.replace("INSIDE", "")}</p:par></p:tnLst></p:timing>" }, Page { after: "<p:timing><p:tnLst><p:par>${step.replace("INSIDE", "<p:childTnLst><p:seq><p:cTn id=\"2\"/></p:seq></p:childTnLst>")}</p:par></p:tnLst></p:timing>" }] })
+    assert !slide_of(has, 0).has_animation && slide_of(has, 1).has_animation
+}
+
+test "a colour of the theme itself isn't the one that the master gives to the text" {
+    let words = ["tx1", "dk1", "bg1", "lt1", "tx2", "dk2", "bg2", "lt2"]
+    let xml = ""
+    for x in words { xml.push("<a:r><a:rPr><a:solidFill><a:schemeClr val=\"$x\"/></a:solidFill></a:rPr><a:t>x</a:t></a:r>") }
+    let d = open_made(one(sp("A", "<a:p>$xml</a:p>")))
+    let id = first_slide(d).shapes[0].id
+    let .Text(text) = first_slide(d).shapes[0].holds else { assert false; return }
+    let colors: Vec<Option<Color>> = []
+    for piece in text.paragraphs[0].pieces { if piece is .Run { look, .. } { colors.push(look.color) } }
+    assert colors == [.Some(.Theme(.Text1)), .Some(.Theme(.Dark1)), .Some(.Theme(.Background1)), .Some(.Theme(.Light1)), .Some(.Theme(.Text2)), .Some(.Theme(.Dark2)), .Some(.Theme(.Background2)), .Some(.Theme(.Light2))]
+    // Written again, each is the same one, so dark letters stay dark on a dark master.
+    d.set_paragraphs(id, text)?
+    let now = saved(move d)
+    for x in words { assert part_text(now.file, SLIDE).contains("<a:schemeClr val=\"$x\"/>") }
+}

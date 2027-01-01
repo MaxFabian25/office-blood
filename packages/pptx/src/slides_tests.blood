@@ -1,0 +1,622 @@
+/// Deleting, copying, moving and adding whole slides.
+namespace pptx_blood
+
+const TYPE_LIST: str = "[Content_Types].xml"
+const MAIN_RELATIONS: str = "ppt/_rels/presentation.xml.rels"
+
+/// Three slides called A, B and C. B has notes, a chart with a workbook, and a picture that A shows too. A and C have links to B.
+fn three() -> Made {
+    let link = sp("L", "<a:p><a:r><a:rPr><a:hlinkClick r:id=\"rId2\" action=\"ppaction://hlinksldjump\"/></a:rPr><a:t>to B</a:t></a:r></a:p>")
+    Made {
+        pages: [
+            Page { shapes: "${sp("T", p("A"))}$link${pic("P", "<a:blip r:embed=\"rId3\"/>")}", links: [("slide", "ppt/slides/slide2.xml"), ("image", "ppt/media/image1.png")] },
+            Page { shapes: "${sp("T", p("B"))}${chart_frame("rId3")}${pic("P", "<a:blip r:embed=\"rId4\"/>")}${pic("Q", "<a:blip r:embed=\"rId5\"/>")}", links: [("notesSlide", "ppt/notesSlides/notesSlide1.xml"), ("chart", "ppt/charts/chart1.xml"), ("image", "ppt/media/image1.png"), ("image", "ppt/media/image2.png")] },
+            Page { shapes: "${sp("T", p("C"))}<p:pic><p:nvPicPr><p:cNvPr id=\"3\" name=\"R\"><a:hlinkHover r:id=\"rId2\"/></p:cNvPr></p:nvPicPr></p:pic>", links: [("slide", "ppt/slides/slide2.xml")] },
+        ], parts: [
+            Extra { name: "ppt/notesSlides/notesSlide1.xml", content: "notesSlide", xml: "<p:notes $NAMES><p:cSld><p:spTree>${sp("N", p("say B")).replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"body\"/></p:nvPr>")}</p:spTree></p:cSld></p:notes>" },
+            chart_part("ppt/charts/chart1.xml", "<c:barChart>${ser(0, "S", "x", "1")}</c:barChart>"),
+            Extra { name: "ppt/embeddings/book1.xlsx", content: "a/xlsx", xml: "book", from: "ppt/charts/chart1.xml", kind: "package" }, image("ppt/media/image1.png", "1"), image("ppt/media/image2.png", "2"),
+            Extra { name: "ppt/viewProps.xml", content: "viewProps", xml: "<p:viewPr $NAMES><p:outlineViewPr><p:sldLst><p:sld r:id=\"rId1\"/></p:sldLst></p:outlineViewPr></p:viewPr>", from: MAIN, kind: "viewProps" },
+        ],
+        after: "<p:custShowLst><p:custShow name=\"S\" id=\"0\"><p:sldLst><p:sld r:id=\"rId3\"/><p:sld r:id=\"rId2\"/></p:sldLst></p:custShow></p:custShowLst>$SECTIONS",
+    }
+}
+
+/// `one` has the first slide, and `two` the others.
+const SECTIONS: str = "<p:extLst><p:ext uri=\"{521415D9-36F7-43E2-AB2F-B90AF26B5E84}\"><p14:sectionLst xmlns:p14=\"http://schemas.microsoft.com/office/powerpoint/2010/main\"><p14:section name=\"one\" id=\"{1}\"><p14:sldIdLst><p14:sldId id=\"256\"/></p14:sldIdLst></p14:section><p14:section name=\"two\" id=\"{2}\"><p14:sldIdLst><p14:sldId id=\"257\"/><p14:sldId id=\"258\"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst>"
+
+/// The deck of `three`, with a relation from the outline and from the notes to the second slide.
+fn three_file() -> Vec<u8> { match try three_related() { .Ok(file) => file, .Err(refused) => { assert refused.message() == ""; [] } } }
+
+fn three_related() -> Vec<u8> fails { opc.Refused } {
+    let c = opc.Change.of(opc.Package.open(deck_file(three()), opc.Limits {})?)
+    for part in ["ppt/viewProps.xml", "ppt/notesSlides/notesSlide1.xml"] { let _ = c.relate(part_of(part), "slide", part_of("ppt/slides/slide2.xml"))? }
+    c.finish()?
+}
+
+fn open_file(file: Vec<u8>) -> Deck { match try Deck.open(file.clone(), Limits {}) { .Ok(d) => d, .Err(refused) => { assert refused.message == ""; open_made(one("")) } } }
+
+/// The first text of each slide.
+fn titles(d: Deck) -> str {
+    let out = ""
+    for i in 0..d.slides().len() { if slide_of(d, i).shapes[0].holds is .Text(text) { out.push(text.words()) } }
+    out
+}
+
+/// The numbers of the slides, and those in each section.
+fn numbers_in(file: Vec<u8>) -> str {
+    let out = ""
+    let all = part_text(file, MAIN)
+    for piece in all.split("<") {
+        if piece.starts_with("p:sldId ") || piece.starts_with("p14:sldId ") { out.push(" ${part_between_of(piece, " id=\"", "\"")}") }
+        if piece.starts_with("p14:section ") { out.push(" |") }
+    }
+    out[1..out.len()].clone()
+}
+
+fn part_between_of(all: str, from: str, to: str) -> str { let start = std.bytes.find(all, 0, all.len(), from) + from.len(); all[start..std.bytes.find(all, start, all.len(), to)].clone() }
+
+test "a deleted slide takes along what only it uses, and nothing names it any more" {
+    let d = open_file(three_file())
+    let gone = d.slides()[1]
+    let old = slide_of(d, 1).shapes[0].id
+    d.delete_slide(gone)?
+    assert titles(d) == "AC"
+    let a = saved(move d)
+    assert titles(a.deck) == "AC" && numbers_in(a.file) == "256 258 | 256 | 258"
+    assert a.changed == [
+        TYPE_LIST, MAIN_RELATIONS, "ppt/_rels/viewProps.xml.rels", "ppt/charts/_rels/chart1.xml.rels", "ppt/charts/chart1.xml", "ppt/embeddings/book1.xlsx", "ppt/media/image2.png",
+        "ppt/notesSlides/_rels/notesSlide1.xml.rels", "ppt/notesSlides/notesSlide1.xml", MAIN, RELATIONS, "ppt/slides/_rels/slide2.xml.rels", "ppt/slides/_rels/slide3.xml.rels", SLIDE, "ppt/slides/slide2.xml",
+        "ppt/slides/slide3.xml", "ppt/viewProps.xml",
+    ]
+    assert !part_text(a.file, SLIDE).contains("hlink") && !part_text(a.file, "ppt/slides/slide3.xml").contains("hlink") && !part_text(a.file, "ppt/viewProps.xml").contains("<p:sld ")
+    assert part_text(a.file, SLIDE).contains("<a:rPr></a:rPr><a:t>to B</a:t>") && part_between(a.file, MAIN, "id=\"0\">", "</p:custShow>") == "<p:sldLst><p:sld r:id=\"rId2\"/></p:sldLst>"
+    // What was deleted is refused from then on.
+    let d = open_file(three_file())
+    d.delete_slide(gone)?
+    for what in ["delete", "copy", "move", "words", "read"] { assert whole_slide(mut d, what, gone) == "GONE: This slide was deleted." }
+    let words = try { d.set_text(old, "x")?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+    assert words == "This slide was deleted."
+    let other = open_made(one(sp("A", p("a"))))
+    for what in ["delete", "copy", "move", "words", "read"] { assert whole_slide(mut other, what, d.slides()[0]) == "OTHER_DECK: This slide belongs to another deck." }
+    assert saved(move other).changed == []
+}
+
+/// A deck of three slides whose list names the first one again, in third place.
+fn first_again() -> Vec<u8> {
+    let file = three_file()
+    let entry = part_between(file, "ppt/presentation.xml", "<p:sldIdLst>", "/>")
+    swapped(file, "ppt/presentation.xml", "<p:sldId id=\"258\"", "${entry.replace("256", "400")}/><p:sldId id=\"258\"")
+}
+
+test "a slide that the list names twice can be read, and only changes to the others go through" {
+    let file = first_again()
+    let d = open_file(file)
+    let slides = d.slides()
+    assert slides.len() == 4 && slides[2] == slides[0] && slides[1] != slides[0] && words_on(d, 2) == words_on(d, 0)
+    for what in ["delete", "copy", "move", "words", "text", "fill", "next", "section", "shape", "picture"] {
+        assert to_twice(mut d, what, slides[0]) == "USED_ELSEWHERE: Slide 1 is slide 3 of this deck too, so nobody can change only one of them."
+    }
+    let same = saved(move d)
+    assert same.file == file
+    // One word in all slides is there once for the slide that comes twice.
+    let d = open_file(file)
+    assert titles(d) == "ABAC" && d.fill(.None, "A", "new")? == 1
+    d.delete_slide(slides[1])?
+    let copy = d.copy_slide(slides[3])?
+    d.move_slide(copy, 0)?
+    let a = saved(move d)
+    let now = a.deck.slides()
+    assert now.len() == 4 && now[1] == now[2] && titles(a.deck) == "CnewnewC" && part_text(a.file, "ppt/presentation.xml").contains("id=\"400\"")
+}
+
+/// The same as `whole_slide` with more calls.
+fn to_twice(mut d: Deck, what: str, slide: SlideId) -> str {
+    if what == "delete" || what == "copy" || what == "move" || what == "words" { return whole_slide(mut d, what, slide) }
+    try {
+        let zero = Length.emu(0) ?? fail refuse_change(.OutOfRange, .None, "", "")
+        match what {
+            "text" => d.set_text(d.read(slide)?.shapes[0].id, "x")?,
+            "fill" => { let _ = d.fill(.Some(slide), "a", "b")? },
+            "next" => d.set_transition(slide, .Some(.Fade))?,
+            "section" => d.start_section(slide, "S")?,
+            "shape" => { let _ = d.add_shape(slide, NewShape { name: "N", description: .Decorative, area: Area.of(zero, zero, zero, zero), holds: .Text(Text.plain("n")) })? },
+            _ => d.remove_shape(d.read(slide)?.shapes[0].id)?,
+        }
+        ""
+    } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+test "a slide in the list very often is refused, because reading each entry would unpack too much" {
+    let file = first_again()
+    let size = part_text(file, SLIDE).len() + 1
+    assert whole(file.clone(), Limits { repeated: size, ..Limits {} }) == "read"
+    let refused = whole(file, Limits { repeated: size - 1, ..Limits {} })
+    assert refused.starts_with("TOO_LARGE: The slides of this deck stand in its list or share notes and charts so often")
+}
+
+test "a slide without a layout is read and changed like any other" {
+    let whole_file = deck_file(Made { pages: [Page { shapes: "${sp("A", p("one"))}${free_place(8, "T", "type=\"title\"")}" }, Page {}] })
+    // One without a relation to a layout, one whose layout isn't there, and one that names another slide as its layout.
+    for (old, new) in [("/slideLayout\"", "/other\""), ("slideLayout1.xml", "gone.xml"), ("slideLayouts/slideLayout1.xml", "slides/slide2.xml")] {
+        let file = swapped_relations(whole_file, RELATIONS, old, new)
+        let d = open_file(file)
+        let slide = first_slide(d)
+        assert slide.layout.is_none() && slide_of(d, 1).layout.is_some()
+        assert slide.shapes.len() == 2 && slide.shapes[1].kind == .Some(.Title) && slide.shapes[1].place.is_none()
+        assert saved(open_file(file)).file == file
+        let place = d.layouts()[0].places[0].id
+        let (.Some(zero), .Some(wide)) = (Length.emu(0), Length.emu(1000)) else { assert false; return }
+        let new = NewShape { name: "N", description: .Decorative, area: Area.of(zero, zero, wide, wide), holds: .Text(Text.plain("n")) }
+        let refused = try { let _ = d.add_shape(slide.id, NewShape { place: .Some(place), ..new.clone() })?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+        assert refused == "A new shape for slide 1 fills a place that its layout doesn't have."
+        let _ = d.add_shape(slide.id, new)?
+        d.set_text(slide.shapes[0].id, "two")?
+        d.set_transition(slide.id, .Some(.Fade))?
+        let copy = d.copy_slide(slide.id)?
+        assert d.read(copy)?.layout.is_none()
+        let a = saved(move d)
+        assert a.deck.slides().len() == 3 && words_on(a.deck, 0) == words_on(a.deck, 1) && words_on(a.deck, 1).contains("two") && slide_of(a.deck, 1).transition == .Some(.Fade)
+    }
+}
+
+/// `""`, or the refusal of a change to a slide.
+fn whole_slide(mut d: Deck, what: str, slide: SlideId) -> str {
+    try {
+        match what { "delete" => d.delete_slide(slide)?, "copy" => { let _ = d.copy_slide(slide)? }, "move" => d.move_slide(slide, 0)?, "words" => d.set_notes(slide, Text.plain("x"))?, _ => { let _ = d.read(slide)? } }
+        ""
+    } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+test "a slide that a zoom shows can't be deleted, and neither can one that something unknown uses" {
+    let zoom = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"9\" name=\"Z\"/></p:nvGraphicFramePr><a:graphic><a:graphicData uri=\"z\"><z:sldZm xmlns:z=\"http://schemas.microsoft.com/office/powerpoint/2016/slidezoom\"><z:sldZmObj sldId=\"257\" cId=\"1\"/></z:sldZm></a:graphicData></a:graphic></p:graphicFrame>"
+    let d = open_made(Made { pages: [Page { shapes: zoom.clone() }, Page {}, Page {}] })
+    let slides = d.slides()
+    assert whole_slide(mut d, "delete", slides[1]) == "USED_ELSEWHERE: Slide 1 shows slide 2 in a zoom. Remove the zoom in PowerPoint first."
+    assert whole_slide(mut d, "delete", slides[2]) == ""
+    // A copy of the zoom shows the same slide, also after the first one has gone.
+    let copy = d.copy_slide(slides[0])?
+    assert whole_slide(mut d, "delete", slides[0]) == ""
+    assert whole_slide(mut d, "delete", slides[1]).starts_with("USED_ELSEWHERE: Slide 1 shows slide 2")
+    assert whole_slide(mut d, "delete", copy) == "" && whole_slide(mut d, "delete", slides[1]) == "" && d.slides().len() == 0
+    assert saved(move d).deck.slides().len() == 0
+    let d = open_made(Made { pages: [Page {}, Page {}, Page { shapes: zoom.clone() }] })
+    assert whole_slide(mut d, "delete", d.slides()[1]).starts_with("USED_ELSEWHERE: Slide 3 shows slide 2 in a zoom.")
+    // A slide with a zoom of itself takes it along.
+    let d = open_made(Made { pages: [Page {}, Page { shapes: zoom }] })
+    assert whole_slide(mut d, "delete", d.slides()[1]) == ""
+    let odd = Made { pages: [Page { shapes: "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"A\"/></p:nvSpPr><x:new xmlns:x=\"x\" r:id=\"rId2\"/></p:sp>", links: [("slide", "ppt/slides/slide2.xml")] }, Page {}] }
+    let d = open_made(odd)
+    assert whole_slide(mut d, "delete", d.slides()[1]) == "USED_ELSEWHERE: ppt/slides/slide1.xml uses slide 2 in a way that this version doesn't know, so it can't be deleted."
+    assert saved(move d).changed == []
+}
+
+/// Copies the second slide until the deck takes no more, and says how often it did and what it said then.
+fn copied_until_full(mut d: Deck, most: u64) -> (u64, str) {
+    let slide = d.slides()[1]
+    for i in 0..most {
+        let said = try { let _ = d.copy_slide(slide)?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+        if said != "" { return (i, said) }
+    }
+    (most, "")
+}
+
+test "a copy that doesn't fit leaves the deck as it was, wherever it ended" {
+    // Each copy has a list for the slide, its notes and its chart, and the limit ends in any of them.
+    let counts: Vec<u64> = []
+    for limit in [600u64, 760, 920, 1080, 1240, 1400] {
+        let d = Deck.open(three_file(), Limits { package: opc.Limits { copied_bytes: limit, ..package_limits() }, ..Limits {} })?
+        let (count, said) = copied_until_full(mut d, 9)
+        assert count < 9 && said.ends_with("Finish the file and go on with the new one, or allow more with `Limits.copied_bytes`.") && d.slides().len() == 3 + count
+        let same = open_file(three_file())
+        let _ = copied_until_full(mut same, count)
+        assert std.bytes.eq(saved(move d).file, saved(move same).file)
+        if !counts.contains(count) { counts.push(count) }
+    }
+    assert counts.len() > 1
+    // The deck finds its parts by their names again, also those behind the ones that it took back.
+    let d = Deck.open(three_file(), Limits { package: opc.Limits { copied_bytes: 920, ..package_limits() }, ..Limits {} })?
+    let (count, _) = copied_until_full(mut d, 9)
+    let same = open_file(three_file())
+    let _ = copied_until_full(mut same, count)
+    d.delete_slide(d.slides()[1])?
+    same.delete_slide(same.slides()[1])?
+    assert std.bytes.eq(saved(move d).file, saved(move same).file)
+}
+
+/// Puts empty parts into a deck until the archive is full, and then takes some of them out again.
+fn fill_archive(mut d: Deck, room: u64) fails { opc.Refused } {
+    for i in 0..70000 { if (try d.change.add(part_of("x/$i.b"), "a/b", b"", .Stored)) is .Err(_) { break } }
+    d.change.remove_all([part_of("x/$i.b") for i in 0..room])?
+}
+
+test "a deck whose archive is full refuses a copy, and still becomes a file" {
+    let d = open_file(three_file())
+    fill_archive(mut d, 25)?
+    let (count, said) = copied_until_full(mut d, 9)
+    assert count == 3 && said == "The file would have more than 65,534 parts, which this package doesn't write."
+    // What the refused copy took is free again, so a smaller slide still fits.
+    let _ = d.copy_slide(d.slides()[0])?
+    let after = saved(move d)
+    assert titles(after.deck) == "AABBBBC" && !after.changed.contains("ppt/notesSlides/notesSlide5.xml")
+}
+
+test "a new deck has a place for what is written last, also when its archive is full" {
+    let new = blank(plain_look())
+    fill_archive(mut new, 0)?
+    assert part_text(saved(move new).file, "docProps/app.xml").contains("Application")
+}
+
+test "a copy has notes, a chart and a workbook of its own, and shares the pictures" {
+    let d = open_file(three_file())
+    let copy = d.copy_slide(d.slides()[1])?
+    assert titles(d) == "ABBC" && d.slides()[2] == copy
+    d.set_notes(copy, Text.plain("say B2"))?
+    d.set_text(d.read(copy)?.shapes[0].id, "D")?
+    let a = saved(move d)
+    assert titles(a.deck) == "ABDC" && numbers_in(a.file) == "256 257 259 258 | 256 | 257 259 258"
+    assert slide_of(a.deck, 1).notes == .Some(Text.plain("say B")) && slide_of(a.deck, 2).notes == .Some(Text.plain("say B2"))
+    assert a.changed == [
+        TYPE_LIST, MAIN_RELATIONS, "ppt/charts/_rels/chart2.xml.rels", "ppt/charts/chart2.xml", "ppt/embeddings/book2.xlsx", "ppt/notesSlides/_rels/notesSlide2.xml.rels", "ppt/notesSlides/notesSlide2.xml",
+        MAIN, "ppt/slides/_rels/slide4.xml.rels", "ppt/slides/slide4.xml",
+    ]
+    assert part_text(a.file, "ppt/notesSlides/_rels/notesSlide2.xml.rels").contains("slides/slide4.xml") && part_text(a.file, "ppt/slides/_rels/slide4.xml.rels").contains("../media/image2.png")
+    // The first one can go now, and its pictures stay with the copy.
+    let d = open_file(a.file)
+    d.delete_slide(d.slides()[1])?
+    let b = saved(move d)
+    assert titles(b.deck) == "ADC" && !b.changed.contains("ppt/media/image2.png") && b.changed.contains("ppt/charts/chart1.xml")
+}
+
+test "a chart that two slides show already gets a copy with its workbook, and other parts of both don't" {
+    let links = [("chart", "ppt/charts/chart1.xml"), ("diagramData", "ppt/diagrams/data1.xml")].to_vec()
+    let m = Made { pages: [Page { shapes: chart_frame("rId2"), links: links.clone() }, Page { shapes: chart_frame("rId2"), links }], parts: three().parts }
+    m.parts.remove(0)?
+    m.parts.push(Extra { name: "ppt/diagrams/data1.xml", content: "x/diagram", xml: "<d/>" })
+    let d = open_made(m)
+    let _ = d.copy_slide(d.slides()[0])?
+    let changed = saved(move d).changed
+    assert changed.contains("ppt/charts/chart2.xml") && changed.contains("ppt/embeddings/book2.xlsx") && !changed.contains("ppt/charts/chart1.xml") && !changed.contains("ppt/diagrams/data2.xml")
+}
+
+test "a copy of a slide that shares its notes with another one gets notes of its own" {
+    let notes = Extra { name: "ppt/notesSlides/notesSlide1.xml", content: "notesSlide", xml: "<p:notes $NAMES><p:cSld><p:spTree>${sp("N", p("both")).replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"body\"/></p:nvPr>")}</p:spTree></p:cSld></p:notes>" }
+    let page = Page { links: [("notesSlide", "ppt/notesSlides/notesSlide1.xml")] }
+    let d = open_made(Made { pages: [page.clone(), page], parts: [notes] })
+    let copy = d.copy_slide(d.slides()[0])?
+    assert whole_slide(mut d, "words", d.slides()[0]).starts_with("USED_ELSEWHERE") && whole_slide(mut d, "words", copy) == ""
+    let a = saved(move d)
+    let words = ["both", "x", "both"]
+    for i in 0..3 { assert slide_of(a.deck, i).notes == .Some(Text.plain(words[i])) }
+}
+
+test "comments stay with the first slide, and the copy is a slide of its own" {
+    let after = "<p:clrMapOvr/><p:extLst><p:ext uri=\"{6950BFC3-D8DA-4A85-94F7-54DA5524770B}\"><q:commentRel xmlns:q=\"http://schemas.microsoft.com/office/powerpoint/2018/8/main\" r:id=\"rId2\"/></p:ext><p:ext uri=\"{X}\"/></p:extLst>"
+    let m = Made { pages: [Page { shapes: sp("T", p("A")), after, links: [("http://schemas.microsoft.com/office/2018/10/relationships/comments", "ppt/comments/c1.xml")] }], parts: [Extra { name: "ppt/comments/c1.xml", content: "a/comments+xml", xml: "<c/>" }] }
+    let file = with_part(deck_file(m), SLIDE, part_text(deck_file(m), SLIDE).replace("</p:spTree>", "</p:spTree><p:extLst><p:ext uri=\"{BB962C8B-B14F-4D97-AF65-F5344CB8AC3E}\"><p14:creationId xmlns:p14=\"http://schemas.microsoft.com/office/powerpoint/2010/main\" val=\"77\"/></p:ext></p:extLst>"))
+    let d = open_file(file)
+    let _ = d.copy_slide(d.slides()[0])?
+    let a = saved(move d)
+    assert a.changed == [TYPE_LIST, MAIN_RELATIONS, MAIN, "ppt/slides/_rels/slide2.xml.rels", "ppt/slides/slide2.xml"]
+    let new = part_text(a.file, "ppt/slides/slide2.xml")
+    assert new.contains("<p:clrMapOvr/><p:extLst><p:ext uri=\"{X}\"/></p:extLst>") && new.contains("p14:creationId") && !new.contains("val=\"77\"") && !part_text(a.file, "ppt/slides/_rels/slide2.xml.rels").contains("comments")
+}
+
+test "a copy takes the changes along that the first slide and its notes already have" {
+    let d = open_file(three_file())
+    let first = d.slides()[1]
+    d.set_text(d.read(first)?.shapes[0].id, "X")?
+    d.set_notes(first, Text.plain("say X"))?
+    make(mut d, .Picture(2, JPEG.to_vec()))?
+    let copy = d.copy_slide(first)?
+    let again = d.copy_slide(copy)?
+    d.set_notes(copy, Text.plain("say Y"))?
+    let a = saved(move d)
+    assert titles(a.deck) == "AXXXC" && slide_of(a.deck, 1).notes == .Some(Text.plain("say X")) && slide_of(a.deck, 2).notes == .Some(Text.plain("say Y")) && slide_of(a.deck, 3).notes == .Some(Text.plain("say X"))
+    assert again != copy
+}
+
+test "the number of a new slide is free, also of what a section still names" {
+    for (first, second, section, new) in [("256", "300", "", "301"), ("256", "2147483647", "", "257"), ("256", "257", "400", "401"), ("2147483647", "257", "256", "258")] {
+        let file = deck_file(Made { pages: [Page {}, Page {}], after: if section.len() > 0 { SECTIONS.replace("<p14:sldId id=\"257\"/>", "").replace("<p14:sldId id=\"256\"/>", "").replace("\"258\"", "\"$section\"") } else { "" } })
+        let main = part_text(file, MAIN).replace("<p:sldId id=\"256\"", "<p:sldId id=\"first\"").replace("<p:sldId id=\"257\"", "<p:sldId id=\"$second\"").replace("id=\"first\"", "id=\"$first\"")
+        let d = open_file(with_part(file, MAIN, main))
+        let _ = d.copy_slide(d.slides()[0])?
+        assert part_text(saved(move d).file, MAIN).contains("<p:sldId id=\"$new\"")
+    }
+}
+
+/// The titles and the numbers after one slide was moved.
+fn moved(from: u64, to: u32) -> str {
+    let d = open_file(three_file())
+    if (try { d.move_slide(d.slides()[from], to)?; true } catch { FileRefusal { .. } => false, ChangeRefusal { .. } => false }) == false { return "refused" }
+    let now = titles(d)
+    let a = saved(move d)
+    assert titles(a.deck) == now && (from == to.to_u64() || a.changed == [MAIN])
+    "$now ${numbers_in(a.file)}"
+}
+
+test "a slide moves to its new place, and into the section of the one before it" {
+    assert moved(0, 1) == "BAC 257 256 258 | | 257 256 258"
+    assert moved(0, 2) == "BCA 257 258 256 | | 257 258 256"
+    assert moved(2, 0) == "CAB 258 256 257 | 258 256 | 257"
+    assert moved(2, 1) == "ACB 256 258 257 | 256 258 | 257"
+    assert moved(1, 2) == "ACB 256 258 257 | 256 | 258 257"
+    assert moved(1, 1) == "ABC 256 257 258 | 256 | 257 258" && moved(1, 3) == "refused"
+    let d = open_file(three_file())
+    let answer = try { d.move_slide(d.slides()[1], 3)?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+    assert answer == "WRONG_PLACE: Slide 2 can't go to place 3. The last place of this deck is 2, and the first is 0."
+}
+
+test "a signed deck keeps its slides" {
+    let d = Deck.open(signed(three_file())?, Limits {})?
+    for what in ["delete", "copy", "move"] { assert whole_slide(mut d, what, d.slides()[1]) == REFUSED }
+    assert added(mut d, []) == REFUSED && d.finish(.Presentation)?.changed_parts == []
+}
+
+// ---- New slides
+
+const PLACES: str = "<p:sp><p:nvSpPr><p:cNvPr id=\"5\" name=\"Title &amp; 1\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"6\" name=\"Body\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"body\" sz=\"quarter\" idx=\"13\" hasCustomPrompt=\"1\"/></p:nvPr></p:nvSpPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"7\" name=\"Photo\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"pic\" idx=\"14\"/></p:nvPr></p:nvSpPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"8\" name=\"Foot\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"ftr\" idx=\"15\"/></p:nvPr></p:nvSpPr></p:sp>"
+
+fn template(pages: Vec<Page>, after: str) -> Made { Made { pages: pages.clone(), after: after.clone(), layouts: [("L", PLACES)], kind: "template.main+xml" } }
+
+/// Adds a slide with a text for some of the places, by their number.
+fn added(mut d: Deck, texts: Vec<(u64, str)>) -> str {
+    try {
+        let layout = d.layouts()[0].clone()
+        let id = d.add_slide(NewSlide { layout: layout.id, fills: [(layout.places[x.0].id, Text.plain(x.1)) for x in texts] })?
+        if d.slides()[d.slides().len() - 1] == id { "" } else { "not the last" }
+    } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+test "a new slide has every place of its layout, and the foot only when it is filled" {
+    let d = open_made(template([], ""))
+    assert added(mut d, [(1, "one & <two>\nthree")]) == "" && added(mut d, [(0, "T"), (3, "foot")]) == ""
+    let a = saved(move d)
+    assert words_on(a.deck, 0) == "|one & <two>\nthree|" && words_on(a.deck, 1) == "T|||foot"
+    let places = a.deck.layouts()[0].clone().places
+    let shapes = slide_of(a.deck, 1).shapes
+    for i in 0..4 { assert shapes[i].place == .Some(places[i].id) && shapes[i].name == places[i].name }
+    assert part_text(a.file, SLIDE).contains("<p:ph type=\"body\" sz=\"quarter\" idx=\"13\" hasCustomPrompt=\"1\"/>") && numbers_in(a.file) == "256 257"
+    // Each shape has a number of its own, and 1 is the slide itself.
+    for shape in ["id=\"2\" name=\"Title &amp; 1\"", "id=\"3\" name=\"Body\"", "id=\"4\" name=\"Photo\"", "id=\"5\" name=\"Foot\""] { assert part_text(a.file, "ppt/slides/slide2.xml").contains("<p:cNvPr $shape/>") }
+    assert a.changed == [TYPE_LIST, MAIN_RELATIONS, MAIN, RELATIONS, "ppt/slides/_rels/slide2.xml.rels", SLIDE, "ppt/slides/slide2.xml"]
+}
+
+test "the words of a new slide go into their places, also when the layout has the date before them" {
+    let layout = "${free_place(2, "Date", "type=\"dt\" idx=\"10\"")}${free_place(3, "Title", "type=\"title\"")}${free_place(4, "Foot", "type=\"ftr\" idx=\"11\"")}${free_place(5, "Body", "idx=\"1\"")}"
+    let d = open_made(Made { pages: [], layouts: [("Date first", layout)] })
+    assert added(mut d, [(3, "body"), (1, "title")]) == ""
+    let a = saved(move d)
+    let shapes = slide_of(a.deck, 0).shapes
+    assert words_on(a.deck, 0) == "title|body" && shapes[0].name == "Title" && shapes[0].kind == .Some(.Title) && shapes[1].name == "Body"
+    assert shapes[1].place == .Some(a.deck.layouts()[0].places[3].id) && part_text(a.file, SLIDE).contains("<p:ph idx=\"1\"/>")
+}
+
+fn free_place(id: u64, name: str, mark: str) -> str { "<p:sp><p:nvSpPr><p:cNvPr id=\"$id\" name=\"$name\"/><p:cNvSpPr/><p:nvPr><p:ph $mark/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>" }
+
+test "a new slide goes behind the last one, into its section, or into the last section of an empty deck" {
+    let d = open_made(template([Page {}, Page {}, Page {}], SECTIONS))
+    assert added(mut d, []) == "" && numbers_in(saved(move d).file) == "256 257 258 259 | 256 | 257 258 259"
+    let bare = SECTIONS.replace("<p14:sldId id=\"256\"/>", "").replace("<p14:sldId id=\"257\"/><p14:sldId id=\"258\"/>", "")
+    let d = open_made(template([], bare))
+    assert added(mut d, []) == "" && numbers_in(saved(move d).file) == "256 | | 256"
+    // Without any slide, some programs leave the list out.
+    let file = deck_file(template([], ""))
+    let d = open_file(with_part(file, MAIN, part_text(file, MAIN).replace("<p:sldIdLst></p:sldIdLst>", "<p:handoutMasterIdLst/><p:sldSz/>")))
+    assert added(mut d, []) == ""
+    assert part_between(saved(move d).file, MAIN, "<p:handoutMasterIdLst/>", "<p:sldSz/>") == "<p:sldIdLst><p:sldId id=\"256\" r:id=\"rId2\"/></p:sldIdLst>"
+}
+
+test "a new slide can bring notes and a transition, and every fault of it is refused before it is there" {
+    let theme = Extra { name: "ppt/theme/theme1.xml", content: "application/vnd.openxmlformats-officedocument.theme+xml", xml: "<a:theme $NAMES/>", from: "ppt/slideMasters/slideMaster1.xml", kind: "theme" }
+    let d = open_made(Made { parts: [theme], ..template([Page {}], "") })
+    let layout = d.layouts()[0].clone()
+    let id = d.add_slide(NewSlide { layout: layout.id, notes: .Some(Text.plain("say it")), transition: .Some(.Push) })?
+    assert d.read(id)?.notes == .Some(Text.plain("say it")) && d.read(id)?.transition == .Some(.Push)
+    let bare = open_made(template([Page {}], ""))
+    let place = bare.layouts()[0].places[0].id
+    for (slide, message) in [
+        (NewSlide { layout: layout.id }, "OTHER_DECK: This layout belongs to another deck."), (NewSlide { layout: place.layout(), notes: .Some(Text.plain("a")) }, "MISSING_PART: The slide master has no theme, and notes need one."),
+        (NewSlide { layout: place.layout(), tags: [("", "a")] }, "BAD_TEXT: A tag has no name."),
+        (NewSlide { layout: place.layout(), transition: .Some(.Other) }, "ONLY_READ: A new slide can't get the transition \"Other\". It stands for one that this version can't write."),
+        (NewSlide { layout: place.layout(), fills: [(layout.places[0].id, Text.plain("a"))] }, "WRONG_PLACE: A new shape for slide 2 fills a place that its layout doesn't have."),
+        (NewSlide { layout: place.layout(), fills: [(place, Text.plain("a")), (place, Text.plain("b"))] }, "WRONG_PLACE: \"Title & 1\" on slide 2 fills a place that something else fills already."),
+    ] {
+        let answer = try { let _ = bare.add_slide(slide)?; "" } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+        assert answer == message
+    }
+    assert added(mut bare, [(2, "a")]) == "WRONG_PLACE: \"Photo\" on slide 2 can't fill its place, which is for a picture." && added(mut bare, [(1, "\u{1}")]).starts_with("BAD_TEXT")
+    // This comes out when the part of the slide is there already.
+    bare.limits.package.elements = 30
+    assert added(mut bare, []).starts_with("TOO_LARGE") && bare.slides().len() == 1
+    assert saved(move bare).changed == []
+}
+
+test "a template becomes a presentation unless it is to stay one" {
+    for (kind, becomes) in [
+        ("template.main+xml", "${TYPE}presentation.main+xml"), ("slideshow.main+xml", "${TYPE}presentation.main+xml"), ("presentation.main+xml", "${TYPE}presentation.main+xml"),
+        ("application/vnd.ms-powerpoint.template.macroEnabled.main+xml", "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml"),
+    ] {
+        let file = deck_file(Made { kind: kind.clone(), ..one(sp("A", p("a"))) })
+        let done = open_file(file).finish(.Presentation)?
+        assert opc.Package.open(done.file.clone(), opc.Limits {})?.content_type(part_of(MAIN)) == .Some(becomes.clone())
+        assert done.changed_parts == (if becomes.ends_with(kind) { [] } else { [TYPE_LIST] })
+        assert open_file(file).finish(.AsItWas)?.file == file
+    }
+}
+
+/// The same part with its main namespace as the one that needs no prefix.
+fn without_prefix(file: Vec<u8>, part: str) -> Vec<u8> { with_part(file, part, part_text(file, part).replace("<p:", "<").replace("</p:", "</").replace("xmlns:p=", "xmlns=")) }
+
+test "a deck that writes its elements without a prefix takes every change" {
+    let d = open_file(without_prefix(without_prefix(deck_file(template([Page { shapes: filling("") }], "")), MAIN), SLIDE))
+    let first = d.slides()[0]
+    d.set_text(d.read(first)?.shapes[0].id, "one")?
+    d.set_transition(first, .Some(.Fade))?
+    let _ = d.copy_slide(first)?
+    let a = saved(move d)
+    assert words_on(a.deck, 0) == "one" && words_on(a.deck, 1) == "one" && slide_of(a.deck, 1).transition == .Some(.Fade)
+}
+
+test "two copies from one deck don't take each other's slides" {
+    let (a, b) = (open_file(three_file()), open_file(three_file()))
+    let (one, other) = (a.copy_slide(a.slides()[0])?, b.copy_slide(b.slides()[1])?)
+    assert one != other && whole_slide(mut a, "delete", other) == "OTHER_DECK: This slide belongs to another deck." && whole_slide(mut b, "read", one) == "OTHER_DECK: This slide belongs to another deck."
+}
+
+/// A deck in the strict form, with one slide and a layout with places.
+fn strict_deck() -> Deck fails { opc.Refused, FileRefusal } {
+    let theme = Extra { name: "ppt/theme/theme1.xml", content: "application/vnd.openxmlformats-officedocument.theme+xml", xml: "<a:theme $NAMES/>", from: "ppt/slideMasters/slideMaster1.xml", kind: "theme" }
+    let c = opc.Change.of(opc.Package.open(deck_file(Made { is_strict: true, parts: [theme], ..template([Page { shapes: sp("A", p("a")) }], "") }), opc.Limits {})?)
+    for part in c.before().parts() {
+        let xml = as_text(c.bytes(part)?)
+        let new = xml.replace(P, P_STRICT).replace(A, A_STRICT).replace(R, R_STRICT)
+        if part.text().ends_with(".xml") && new != xml { c.replace(part, new)? }
+    }
+    Deck.open(c.finish()?, Limits {})?
+}
+
+test "a deck in the strict form gets slides and notes in it" {
+    let d = strict_deck()?
+    assert d.is_strict && added(mut d, [(0, "T")]) == ""
+    d.set_notes(d.slides()[1], Text.plain("say"))?
+    d.set_transition(d.slides()[0], .Some(.Morph))?
+    let a = saved(move d)
+    assert slide_of(a.deck, 1).notes == .Some(Text.plain("say")) && words_on(a.deck, 1).starts_with("T") && slide_of(a.deck, 0).transition == .Some(.Morph)
+    for part in ["ppt/slides/slide2.xml", "ppt/slides/_rels/slide2.xml.rels", "ppt/notesSlides/notesSlide1.xml", "ppt/notesMasters/notesMaster1.xml", MAIN] { assert !part_text(a.file, part).contains("openxmlformats.org/officeDocument") && !part_text(a.file, part).contains("openxmlformats.org/presentationml") }
+}
+
+/// A deck with a zoom on its first slide, and sections with the slides that `sections` names.
+fn zoomed(object: str, sections: Vec<(str, str, Vec<u32>)>, pages: u64) -> Made {
+    let list = ""
+    for x in sections {
+        list.push("<p14:section name=\"${x.0}\" id=\"${x.1}\"><p14:sldIdLst>")
+        for n in x.2 { list.push("<p14:sldId id=\"$n\"/>") }
+        list.push("</p14:sldIdLst></p14:section>")
+    }
+    let all: Vec<Page> = [Page { shapes: frame("Zoom", "zoom", object) }]
+    for i in 1..pages { all.push(Page { shapes: sp("T", p("$i")) }) }
+    Made { pages: all, after: "<p:extLst><p:ext uri=\"{521415D9-36F7-43E2-AB2F-B90AF26B5E84}\"><p14:sectionLst xmlns:p14=\"http://schemas.microsoft.com/office/powerpoint/2010/main\">$list</p14:sectionLst></p:ext></p:extLst>" }
+}
+
+test "the last slide of a section that a zoom shows can't go, whether the zoom shows one section or all" {
+    let sections: Vec<(str, str, Vec<u32>)> = [("A", "{0A}", [256]), ("B &amp; C", "{0B}", [257, 999, 258]), ("D", "{0D}", [259])]
+    let one = "<z:sectionZm xmlns:z=\"http://schemas.microsoft.com/office/powerpoint/2016/sectionzoom\"><z:sectionZmObj sectionId=\"{0b}\"/></z:sectionZm>"
+    let all = "<z:summaryZm xmlns:z=\"http://schemas.microsoft.com/office/powerpoint/2016/summaryzoom\"><z:summaryZmObj sectionId=\"{0b}\"/><z:summaryZmObj sectionId=\"{0E}\"/></z:summaryZm>"
+    for object in [one.clone(), all] {
+        let d = open_made(zoomed(object, sections, 4))
+        let slides = d.slides()
+        // Another slide is still in the section, and 999 is none. Nothing shows the third section.
+        assert whole_slide(mut d, "delete", slides[1]) == "" && whole_slide(mut d, "delete", slides[3]) == ""
+        let refusal = "USED_ELSEWHERE: Slide 1 shows the section \"B & C\" in a zoom, and slide 2 is the last one in it. Remove the zoom in PowerPoint first."
+        assert whole_slide(mut d, "delete", slides[2]) == refusal && whole_slide(mut d, "move", slides[2]) == refusal
+        // With the zoom, everything that it kept can go.
+        assert whole_slide(mut d, "delete", slides[0]) == "" && whole_slide(mut d, "delete", slides[2]) == ""
+        assert saved(move d).deck.slides().len() == 0
+    }
+    // The zoom stays with its slide, which goes elsewhere.
+    let own = open_made(zoomed(one.replace("{0b}", "{0a}"), sections, 4))
+    let first = own.slides()[0]
+    let said = try { own.move_slide(first, 2)?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+    assert said == "Slide 1 shows the section \"A\" in a zoom, and slide 1 is the last one in it. Remove the zoom in PowerPoint first."
+    assert whole_slide(mut own, "delete", first) == ""
+}
+
+test "the first section stands beside what else extends the presentation" {
+    let d = open_made(Made { pages: [Page {}], after: "<p:extLst><p:ext uri=\"x\"/></p:extLst>" })
+    d.start_section(d.slides()[0], "A")?
+    assert part_between(saved(move d).file, MAIN, "<p:extLst>", "<p14:section ").starts_with("<p:ext uri=\"x\"/><p:ext uri=\"{521415D9-")
+}
+
+test "a section that a zoom shows keeps its ID when it gets another name" {
+    let id = std.Uuid.parse("6a2f0b2c-1d0e-4e55-9a39-0f2f0f1a2b31")?
+    let object = "<z:sectionZm xmlns:z=\"z\"><z:sectionZmObj sectionId=\"{0B}\"/></z:sectionZm>"
+    let sections: Vec<(str, str, Vec<u32>)> = [("A", "{0A}", [256]), ("B", "{0B}", [257])]
+    let d = open_made(zoomed(object, sections, 2))
+    d.start_section(d.slides()[1], "New", .Some(id))?
+    d.start_section(d.slides()[0], "First", .Some(id))?
+    let main = part_text(saved(move d).file, MAIN)
+    assert main.contains("name=\"New\" id=\"{0B}\"") && main.contains("name=\"First\" id=\"{6A2F0B2C-1D0E-4E55-9A39-0F2F0F1A2B31}\"")
+}
+
+test "a section is the same one whatever its ID looks like, and its copies show it too" {
+    let guid = "6a2f0b2c-1d0e-4e55-9a39-0f2f0f1a2b31"
+    let long = "x".repeat(5000)
+    let ids: Vec<(str, str, bool)> = [("{$guid}", "{${std.text.ascii_upper_str(guid)}}", true), ("{$guid}", "{${guid.replace("31", "32")}}", false), (long.clone(), std.text.ascii_upper_str(long), true), ("${long}y", "${long}z", false), ("", "{$guid}", false)]
+    for (written, shown, is_same) in ids {
+        let object = "<z:sectionZm xmlns:z=\"z\"><z:sectionZmObj sectionId=\"$shown\"/></z:sectionZm>"
+        let sections: Vec<(str, str, Vec<u32>)> = [("A", "{0A}", [256]), ("B", written.clone(), [257])]
+        let d = open_made(zoomed(object, sections, 2))
+        let slides = d.slides()
+        // The copy of a copy shows what the first one did, also when the others are gone.
+        let copy = d.copy_slide(d.copy_slide(slides[0])?)?
+        d.delete_slide(slides[0])?
+        assert whole_slide(mut d, "delete", slides[1]).starts_with("USED_ELSEWHERE: Slide 1 shows the section \"B\" in a zoom, and slide 3 is the last one in it.") == is_same
+        d.delete_slide(d.slides()[0])?
+        assert whole_slide(mut d, "delete", slides[1]).starts_with("USED_ELSEWHERE") == is_same
+        assert whole_slide(mut d, "delete", copy) == ""
+    }
+}
+
+test "a relation to a list of relations stays out of the way" {
+    let list = "<Relationship Id=\"rId9\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml\" Target=\"TO\"/></Relationships>"
+    for to in ["_rels/slide1.xml.rels", "/ppt/_rels/presentation.xml.rels", "/ppt/slides/_rels/slide2.xml.rels"] {
+        let file = swapped_relations(deck_file(Made { pages: [Page { shapes: sp("T", p("A")) }, Page { shapes: sp("T", p("B")) }] }), RELATIONS, "</Relationships>", list.replace("TO", to))
+        for what in ["delete", "copy", "read"] {
+            let d = open_file(file)
+            let said = whole_slide(mut d, what, d.slides()[0])
+            assert "$what $to: $said" == "$what $to: "
+            assert titles(saved(move d).deck) == (match what { "delete" => "B", "copy" => "AAB", _ => "AB" })
+        }
+    }
+}
+
+test "a copy of a copy keeps a relation that leads to nothing" {
+    // What another program left: the part is gone, and the relation to it isn't.
+    let file = swapped_relations(deck_file(one(sp("T", p("A")))), RELATIONS, "</Relationships>", "<Relationship Id=\"rId9\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/tags\" Target=\"../tags/gone.xml\"/></Relationships>")
+    let d = open_file(file)
+    let first = d.slides()[0]
+    let second = d.copy_slide(first)?
+    let third = d.copy_slide(second)?
+    d.delete_slide(first)?
+    d.delete_slide(second)?
+    d.set_text(d.read(third)?.shapes[0].id, "C")?
+    let a = saved(move d)
+    assert titles(a.deck) == "C" && part_text(a.file, "ppt/slides/_rels/slide3.xml.rels").contains("Target=\"../tags/gone.xml\"")
+}
+
+test "notes belong to a slide alone once the other slide that showed them is gone" {
+    let notes = Extra { name: "ppt/notesSlides/notesSlide1.xml", content: "notesSlide", xml: "<p:notes $NAMES><p:cSld><p:spTree>${sp("N", p("both")).replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"body\"/></p:nvPr>")}</p:spTree></p:cSld></p:notes>" }
+    let link = ("notesSlide", "ppt/notesSlides/notesSlide1.xml")
+    let d = open_made(Made { pages: [Page { links: [link.clone(), link.clone()] }, Page { links: [link.clone()] }, Page { links: [link] }], parts: [notes] })
+    let slides = d.slides()
+    d.delete_slide(slides[1])?
+    assert whole_slide(mut d, "words", slides[0]) == "USED_ELSEWHERE: Slide 1 shares its notes with another slide, which would change too."
+    d.delete_slide(slides[2])?
+    assert whole_slide(mut d, "words", slides[0]) == ""
+    let a = saved(move d)
+    assert slide_of(a.deck, 0).notes == .Some(Text.plain("x"))
+}
+
+test "a copy shows the same layout, also one that no master names, and a part without a type" {
+    let lonely = Extra { name: "ppt/slideLayouts/slideLayout9.xml", content: "slideLayout", xml: "<p:sldLayout $NAMES><p:cSld name=\"Lonely\"/></p:sldLayout>" }
+    let odd = Extra { name: "ppt/media/sound.odd", content: "x/odd", xml: "sound", from: SLIDE, kind: "audio" }
+    let file = swapped_relations(deck_file(Made { pages: [Page { shapes: sp("T", p("A")) }], parts: [lonely, odd] }), RELATIONS, "slideLayout1.xml", "slideLayout9.xml")
+    let file = swapped_relations(file, TYPE_LIST, "<Override PartName=\"/ppt/media/sound.odd\" ContentType=\"x/odd\"/>", "")
+    assert opc.Package.open(file.clone(), opc.Limits {})?.content_type(part_of("ppt/media/sound.odd")).is_none()
+    let d = open_file(file)
+    let copy = d.copy_slide(d.slides()[0])?
+    assert d.read(copy)?.layout == d.read(d.slides()[0])?.layout && d.layouts().len() == 3
+    let a = saved(move d)
+    assert a.changed == [TYPE_LIST, MAIN_RELATIONS, MAIN, "ppt/slides/_rels/slide2.xml.rels", "ppt/slides/slide2.xml"] && a.deck.layouts().len() == 3
+}
+
+test "a link to a deleted slide takes its sound along" {
+    let link = "<a:p><a:r><a:rPr><a:hlinkClick r:id=\"rId2\" action=\"ppaction://hlinksldjump\"><a:snd r:embed=\"rId3\" name=\"x.wav\"/></a:hlinkClick></a:rPr><a:t>go</a:t></a:r></a:p>"
+    let sound = Extra { name: "ppt/media/audio1.wav", content: "audio/x-wav", xml: "RIFF" }
+    let d = open_made(Made { pages: [Page { shapes: sp("L", link), links: [("slide", "ppt/slides/slide2.xml"), ("audio", "ppt/media/audio1.wav")] }, Page {}], parts: [sound] })
+    d.delete_slide(d.slides()[1])?
+    let a = saved(move d)
+    assert a.changed.contains("ppt/media/audio1.wav") && !part_text(a.file, RELATIONS).contains("audio") && between(a, "<a:rPr>", "<a:t>") == "</a:rPr>"
+}

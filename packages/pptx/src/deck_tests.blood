@@ -1,0 +1,143 @@
+/// Opening decks, what is refused, and what an ID stands for.
+namespace pptx_blood
+
+const MAIN: str = "ppt/presentation.xml"
+
+/// The deck with a change in one part, where `old` stands once.
+fn swapped(file: Vec<u8>, name: str, old: str, new: str) -> Vec<u8> {
+    let xml = part_text(file, name)
+    assert xml.split(old).len() == 2
+    with_part(file, name, xml.replace(old, new))
+}
+
+fn two_pages() -> Vec<u8> { deck_file(Made { pages: [Page { shapes: sp("A", p("one")) }, Page { shapes: sp("A", p("two")) }] }) }
+
+test "a template and a show are decks too, and a workbook isn't" {
+    assert whole(deck_file(Made { pages: [Page {}], kind: "template.main+xml" }), Limits {}) == "read"
+    assert whole(deck_file(Made { pages: [Page {}], kind: "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml" }), Limits {}) == "read"
+    assert whole(deck_file(Made { pages: [], kind: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml" }), Limits {}) == "NOT_A_DECK: This is not a PowerPoint deck. The type of its main part is \"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"."
+    assert whole(with_part(two_pages(), MAIN, "<a/>"), Limits {}) == "NOT_A_DECK: This is not a PowerPoint deck. The first element of ppt/presentation.xml isn't <presentation>."
+    assert whole(b"hello".to_vec(), Limits {}) == "NOT_A_DECK: This is not an Office file. It is too short for one."
+    assert whole(with_part(two_pages(), MAIN, "<p:presentation $NAMES/>"), Limits {}) == "read"
+    let old = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".to_vec()
+    for _ in 0..600 { old.push(0) }
+    assert whole(old, Limits {}).starts_with("OLD_FORMAT: This is an Office file of the old kind")
+}
+
+test "what a file does wrong has a code and a sentence" {
+    let file = two_pages()
+    let second = part_between(file, MAIN, "id=\"257\" r:id=\"", "\"")
+    assert whole(swapped(file, MAIN, "id=\"257\"", "id=\"256\""), Limits {}) == "SLIDE_TWICE: Two slides of this deck have the number 256."
+    assert whole(swapped(file, MAIN, "id=\"257\" r:id=\"$second\"", "id=\"257\" r:id=\"rId99\""), Limits {}).ends_with("slide 2 has no relation rId99.")
+    assert whole(swapped(file, MAIN, "id=\"257\"", "id=\"4294967296\""), Limits {}).starts_with("DAMAGED_XML")
+    assert whole(with_part(file, "ppt/slides/slide2.xml", "<p:sldLayout $NAMES/>"), Limits {}) == "DAMAGED_XML: ppt/slides/slide2.xml is damaged at byte 0: its first element isn't <sld>."
+    assert whole(with_part(file, "ppt/slides/slide2.xml", "<p:sld"), Limits {}).starts_with("DAMAGED_XML")
+    assert whole(with_part(file, "ppt/slides/slide2.xml", "<!DOCTYPE a><p:sld $NAMES/>"), Limits {}).starts_with("DOCTYPE")
+    assert whole(deck_file(Made { pages: [Page { shapes: "<?xml version=\"1.0\"?><p:sld $NAMES/>" }] }), Limits {}) == "read"
+}
+
+test "every refusal keeps the whole name of its part" {
+    let name = "ppt/slides/a_part_whose_name_is_longer_than_the_eighty_bytes_that_a_sentence_has_room_for.xml"
+    let r = refuse_file(.TooLarge, name, 0, "")
+    assert name.len() > 80 && r.part == name
+}
+
+test "an ID counts for its own deck only" {
+    let (a, b) = (Deck.open(two_pages(), Limits {})?, open_made(one(sp("A", p("other")))))
+    assert refusal_of(b, a.slides()[0]) == "OTHER_DECK: This slide belongs to another deck."
+    assert refusal_of(a, b.slides()[0]) == "OTHER_DECK: This slide belongs to another deck." && refusal_of(a, a.slides()[0]) == "read"
+    // The same file twice is the same deck, as long as nobody changes it.
+    assert Deck.open(two_pages(), Limits {})?.slides() == a.slides()
+}
+
+fn refusal_of(d: Deck, slide: SlideId) -> str {
+    try { let _ = d.read(slide)?; "read" } catch { FileRefusal { message, .. } => message, ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+test "a layout that only a slide knows is one too, behind the others" {
+    let extra = Extra { name: "ppt/slideLayouts/mine.xml", content: "slideLayout", xml: "<p:sldLayout $NAMES><p:cSld name=\"Mine\"/></p:sldLayout>" }
+    let file = deck_file(Made { pages: [Page {}, Page {}], parts: [extra] })
+    let d = Deck.open(swapped_relations(file, "ppt/slides/_rels/slide1.xml.rels", "slideLayout1.xml", "mine.xml"), Limits {})?
+    let layouts = d.layouts()
+    assert [l.name.clone() for l in layouts] == ["Title and text", "Empty", "Mine"]
+    assert first_slide(d).layout == .Some(layouts[2].id)
+}
+
+/// The deck with another text in a list of relations, which the base writes itself.
+fn swapped_relations(file: Vec<u8>, name: str, old: str, new: str) -> Vec<u8> {
+    let package = match try opc.Package.open(file.clone(), opc.Limits {}) { .Ok(package) => package, .Err(_) => return [] }
+    let types = types_of(package)
+    let parts: Vec<(str, Vec<u8>)> = [("[Content_Types].xml", if name == "[Content_Types].xml" { std.bytes.of_str(as_text(types).replace(old, new)) } else { types })]
+    for part in package.parts() {
+        let bytes = package.bytes(part) ?? []
+        parts.push((part.text(), if part.text() == name { std.bytes.of_str(as_text(bytes).replace(old, new)) } else { bytes }))
+    }
+    archive_of(parts)
+}
+
+/// The list of types, made anew, because the base doesn't give the one of the file.
+fn types_of(package: opc.Package) -> Vec<u8> {
+    let out = "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+    for part in package.parts() { out.push("<Override PartName=\"/${part.text()}\" ContentType=\"${package.content_type(part) ?? "application/xml"}\"/>") }
+    std.bytes.of_str("$out</Types>")
+}
+
+/// An archive of stored parts.
+fn archive_of(parts: Vec<(str, Vec<u8>)>) -> Vec<u8> {
+    let (out, directory): (Vec<u8>, Vec<u8>) = ([], [])
+    for x in parts {
+        let at = out.len()
+        for end in [false, true] {
+            let head: Vec<u8> = []
+            if end { head.push_u32_le(0x02014b50); head.push_u16_le(20) } else { head.push_u32_le(0x04034b50) }
+            head.push_u16_le(20)
+            head.push_u32_le(0)
+            head.push_u32_le(0x00210000)
+            head.push_u32_le(std.hash.crc32(x.1))
+            head.push_u32_le(x.1.len().to_u32())
+            head.push_u32_le(x.1.len().to_u32())
+            head.push_u16_le(x.0.len().to_u16())
+            head.push_u16_le(0)
+            if end { head.push_u16_le(0); head.push_u32_le(0); head.push_u32_le(0); head.push_u32_le(at.to_u32()) }
+            head.push_str(x.0)
+            if end { directory.push_bytes(head) } else { out.push_bytes(head) }
+        }
+        out.push_bytes(x.1)
+    }
+    let from = out.len()
+    out.push_bytes(directory)
+    out.push_u32_le(0x06054b50)
+    out.push_u32_le(0)
+    out.push_u16_le(parts.len().to_u16())
+    out.push_u16_le(parts.len().to_u16())
+    out.push_u32_le(directory.len().to_u32())
+    out.push_u32_le(from.to_u32())
+    out.push_u16_le(0)
+    out
+}
+
+test "a slide that is a list of relations, or no XML, is damaged" {
+    let file = two_pages()
+    let list = swapped_relations(file, "ppt/_rels/presentation.xml.rels", "slides/slide2.xml", "slides/_rels/slide2.xml.rels")
+    assert whole(list, Limits {}) == "DAMAGED_XML: ppt/presentation.xml is damaged at byte ${std.bytes.find(part_text(file, MAIN), 0, part_text(file, MAIN).len(), b"<p:sldId id=\"257\"")}: slide 2 is a list of relations."
+    let picture = swapped_relations(file, "[Content_Types].xml", "slide2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"", "slide2.xml\" ContentType=\"image/svg+xml\"")
+    assert whole(picture, Limits {}) == "DAMAGED_XML: ppt/slides/slide2.xml is damaged at byte 0: its type is \"image/svg+xml\", and that isn't XML."
+}
+
+test "a slide, a layout or a main part whose type names its characters is read" {
+    for kind in ["slide", "slideLayout", "slideMaster", "presentation.main"] {
+        let old = "presentationml.$kind+xml\""
+        let types = part_text(two_pages(), "[Content_Types].xml")
+        assert types.contains(old)
+        assert whole(swapped_relations(two_pages(), "[Content_Types].xml", old, "presentationml.$kind+xml; charset=utf-8\""), Limits {}) == whole(two_pages(), Limits {})
+    }
+}
+
+test "a master that is named many times is read once" {
+    let file = two_pages()
+    let xml = part_text(file, MAIN)
+    let one = part_between_of(xml, "<p:sldMasterIdLst>", "</p:sldMasterIdLst>")
+    let many = with_part(file, MAIN, xml.replace(one, one.repeat(1000)))
+    // Read each time, the master alone would take more than this.
+    assert whole(many, Limits { elements: 4000, ..Limits {} }) == "read" && open_file(many).layouts().len() == 2
+}

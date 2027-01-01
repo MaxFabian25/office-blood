@@ -1,0 +1,66 @@
+name: Release
+
+# Uploads the npm package of a commit that passed its tests as a staged version.
+# It becomes public only when the maintainer approves it on npm with two-factor authentication.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    name: Pack
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require a commit that passed its tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success" --jq .total_count)
+          if ! [ "$passed" -gt 0 ]; then
+            echo "::error::CI hasn't passed on this commit of main yet. Start this again once it has."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run blood pkg fetch
+      - run: bun run build
+      - run: npm pack ./dist/npm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: office-blood-*.tgz
+          if-no-files-found: error
+
+  # Only this job may upload to npm, so it runs no code from this repository or its dependencies.
+  stage:
+    name: Stage on npm
+    needs: pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: package # In the working folder, setup-node would run a script that a .yarnrc names.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1 # Its npm 11.21.3 can stage; 11.15.0 is the oldest that can.
+          registry-url: https://registry.npmjs.org
+      - run: npm stage publish ./package/office-blood-*.tgz

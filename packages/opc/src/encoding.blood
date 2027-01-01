@@ -1,0 +1,104 @@
+/// Turns the XML of a part into UTF-8. Office writes UTF-8, and reads UTF-16 and ISO-8859-1 too.
+namespace opc
+
+@derive(Copy, Eq) priv enum Form { Unknown, Utf8, Latin1, Little16, Big16 }
+
+/// The state between two pieces of a part. For UTF-8 the pieces go through as they are.
+priv struct Decoder {
+    form: Form
+    /// The latest piece in UTF-8, when it had to be changed.
+    text: std.bytes.Bytes
+    /// The first byte of a UTF-16 unit, or 256, when the last piece ended inside one.
+    half: u32
+    /// The first half of a character pair, or 0.
+    high: u32
+    /// The bytes of the UTF-8 mark in front, which is no part of the XML.
+    mark: u64
+    done: u64
+}
+
+priv fn new_decoder() -> Decoder { Decoder { form: .Unknown, text: std.bytes.Bytes.new(), half: 256, high: 0, mark: 0, done: 0 } }
+
+/// Takes the next piece. The first one is at least 256 kB or the whole part, so it holds the XML declaration.
+priv fn decode_piece(mut d: Decoder, part: str, piece: [u8]) fails { Refused } {
+    let first = d.form == .Unknown
+    let from: u64 = 0
+    if first {
+        let (form, mark) = find_form(part, piece)?
+        d.form = form
+        from = mark
+        if form == .Utf8 { d.mark = mark }
+    }
+    if d.form == .Utf8 { return }
+    d.text.clear()
+    if d.form == .Latin1 {
+        for i in from..piece.len { let _ = d.text.push_scalar(piece[i].to_u32()) }
+    } else { decode_utf16(mut d, part, piece[from..piece.len])? }
+    if first {
+        // The bytes are UTF-8 now, and somebody may write them back.
+        if declared_encoding(d.text) is .Some((start, end)) {
+            let rest = d.text.view_range(end, d.text.len()).to_vec()
+            d.text.truncate(start)
+            d.text.push_str("UTF-8")
+            d.text.push_bytes(rest)
+        }
+    }
+    d.done += d.text.len()
+}
+
+/// Whether the part ended between two characters.
+priv fn is_complete(d: Decoder) -> bool { d.half == 256 && d.high == 0 }
+
+/// The latest piece in UTF-8, without the mark that can stand in front of it.
+priv fn decoded(d: Decoder, piece: [u8]) -> [u8] from { d, piece } { if d.form == .Utf8 { piece } else { d.text.view_of() } }
+
+@overflow(wrap)
+priv fn decode_utf16(mut d: Decoder, part: str, piece: [u8]) fails { Refused } {
+    d.text.reserve(piece.len + piece.len / 2 + 4)
+    for i in 0..piece.len {
+        if d.half == 256 { d.half = piece[i].to_u32(); continue }
+        let unit = if d.form == .Little16 { d.half | (piece[i].to_u32() << 8) } else { (d.half << 8) | piece[i].to_u32() }
+        d.half = 256
+        let is_low = unit >= 0xdc00 && unit < 0xe000
+        if is_low != (d.high != 0) { fail bad_xml(part, d.done + d.text.len(), "it holds half of a character") }
+        if unit >= 0xd800 && unit < 0xdc00 { d.high = unit; continue }
+        let _ = d.text.push_scalar(if is_low { 0x10000 + ((d.high - 0xd800) << 10) + (unit - 0xdc00) } else { unit })
+        d.high = 0
+    }
+}
+
+/// The encoding, and the bytes of the mark in front. The mark decides, then the first characters, then the declaration.
+priv fn find_form(part: str, head: [u8]) -> (Form, u64) fails { Refused } {
+    if std.bytes.starts_with(head, b"\xEF\xBB\xBF") { return (.Utf8, 3) }
+    if std.bytes.starts_with(head, b"\xFF\xFE\0\0") || std.bytes.starts_with(head, b"\0\0\xFE\xFF") || std.bytes.starts_with(head, b"\0\0\0<") || std.bytes.starts_with(head, b"<\0\0\0") { fail bad_encoding(part, "UTF-32") }
+    if std.bytes.starts_with(head, b"\xFF\xFE") { return (.Little16, 2) }
+    if std.bytes.starts_with(head, b"\xFE\xFF") { return (.Big16, 2) }
+    if std.bytes.starts_with(head, b"<\0") { return (.Little16, 0) }
+    if std.bytes.starts_with(head, b"\0<") { return (.Big16, 0) }
+    let .Some((from, to)) = declared_encoding(head) else { return (.Utf8, 0) }
+    let name = head[from..to]
+    if same_name(name, "utf-8") || same_name(name, "utf8") || same_name(name, "us-ascii") { return (.Utf8, 0) }
+    if same_name(name, "iso-8859-1") || same_name(name, "latin1") { return (.Latin1, 0) }
+    if name.len >= 6 && same_name(name[0..6], "utf-16") { fail refuse(.Encoding, part, 0, "${short(part)} says that it is in UTF-16, but it isn't.") }
+    fail bad_encoding(part, as_text(name))
+}
+
+priv fn bad_encoding(part: str, name: str) -> Refused {
+    refuse(.Encoding, part, 0, "${short(part)} is written in ${short(name)}. Only UTF-8, UTF-16 and ISO-8859-1 are read.")
+}
+
+/// Where the XML declaration names the encoding.
+priv fn declared_encoding(head: [u8]) -> Option<(u64, u64)> {
+    if head.len < 6 || !std.bytes.starts_with(head, b"<?xml") || !std.bytes.is_space(head[5]) { return .None }
+    let end = std.bytes.find(head, 0, head.len, b"?>")
+    let at = std.bytes.find(head, 0, end, b"encoding")
+    if at == end { return .None }
+    at += 8
+    while at < end && std.bytes.is_space(head[at]) { at += 1 }
+    if at == end || head[at] != '=' { return .None }
+    at += 1
+    while at < end && std.bytes.is_space(head[at]) { at += 1 }
+    if at == end || (head[at] != '"' && head[at] != '\'') { return .None }
+    let to = std.bytes.find_byte(head, at + 1, end, head[at])
+    if to == end { .None } else { .Some((at + 1, to)) }
+}

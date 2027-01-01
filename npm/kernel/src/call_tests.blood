@@ -1,0 +1,358 @@
+/// The calls through their JSON, as TypeScript sends them.
+namespace office_kernel
+
+/// A `'` in `call` stands for a quotation mark.
+fn ask(call: str, move files: Vec<Vec<u8>>) -> Reply { answer(std.bytes.of_str("{'version':1,'call':$call}".replace("'", "\"")), move files) }
+
+/// The JSON of the reply to a call with these limits.
+fn said_within(limits: str, call: str, move files: Vec<Vec<u8>>) -> str { answer(std.bytes.of_str("{'version':1,'limits':{$limits},'call':$call}".replace("'", "\"")), move files).text }
+
+/// The JSON of the reply to a call.
+fn said(call: str, move files: Vec<Vec<u8>>) -> str { ask(call, move files).text }
+
+/// The file that a call makes. A refusal shows in the failing assertion.
+fn made(call: str, move files: Vec<Vec<u8>>) -> Vec<u8> {
+    let Reply { text, bytes } = ask(call, move files)
+    if !text.starts_with("{\"type\":\"file\"") { assert text == "" }
+    bytes
+}
+
+const LOOK: str = "{'width':960,'height':540,'titleFont':'Georgia','bodyFont':'Arial','about':{'creator':'A test','time':'2026-12-24T12:00:00Z'},'hasNotes':true,'colors':{'text1':'#182833','background1':'#ffffff','text2':'#33434e','background2':'#e1ebeb','link':'#24549a','followedLink':'#733f87','accents':['#0f716d','#da8241','#336b92','#7d487d','#748427','#a23f45']},'layouts':[{'name':'Report','places':[{'kind':'title','area':{'x':36,'y':24,'width':888,'height':48}},{'kind':'body','area':{'x':36,'y':96,'width':400,'height':200}}]}]}"
+
+const SLIDE: str = "{'type':'addSlide','as':'first','slide':{'layout':{'name':'Report'},'fills':[{'place':{'kind':'title'},'text':'Hello {{who}}'}]}}"
+
+/// A deck that these changes make.
+fn deck_with(changes: str) -> str { "{\"type\":\"makeDeck\",\"look\":$LOOK,\"changes\":[$changes]}" }
+
+fn deck_file() -> Vec<u8> { made(deck_with(SLIDE), []) }
+
+fn write(steps: str) -> str { "{\"type\":\"writeWorkbook\",\"steps\":[$steps]}" }
+
+const SHEET: str = "{'type':'addSheet','name':'Data'}"
+
+fn book_file() -> Vec<u8> {
+    made(write("$SHEET,{'type':'addRows','sheet':'Data','rows':[['Day','Pieces'],[{'type':'date','date':'2026-12-24T18:30:00'},12.5],[null,true]]},{'type':'addSheet','name':'List'},{'type':'addTable','sheet':'List','cell':'A1','name':'Stock','columns':['Item','Left']},{'type':'append','table':'Stock','rows':[['Pear',3]]}"), [])
+}
+
+test "a new deck comes back as it was written" {
+    let text = said("{\"type\":\"readDeck\"}", [deck_file()])
+    for part in ["\"type\":\"deck\"", "\"number\":1", "Hello {{who}}", "\"kind\":\"title\"", "\"name\":\"Report\"", "\"x\":36"] { if !text.contains(part) { assert text == part } }
+}
+
+test "every change of a deck goes through its JSON" {
+    let changes = "$SLIDE,{'type':'fill','word':'{{who}}','text':'world'},{'type':'fill','slide':{'named':'first'},'word':'none','text':'x'},{'type':'addShape','as':'box','slide':{'number':1},'shape':{'name':'Box','description':'A box','area':{'x':10,'y':20,'width':30,'height':40},'holds':{'type':'preset','preset':'ellipse','fill':'accent2','line':{'color':'#102030','width':1.5,'dash':'dot'},'text':'in'},'angle':90,'isMirrored':true,'isUpsideDown':true,'tags':[{'name':'KEY','value':'v'}]}},{'type':'setText','shape':{'named':'box'},'text':'new words'},{'type':'setParagraphs','shape':{'slide':{'number':1},'name':'Box'},'text':{'paragraphs':[{'pieces':['plain ',{'type':'run','text':'bold','look':{'bold':true,'size':20,'color':'#ff0000','link':{'type':'web','address':'https://example.com/'}}},{'type':'break'},{'type':'slideNumber'}],'align':'center','level':2,'bullet':{'sign':'-'},'left':10,'firstLine':-5,'lineSpacing':{'type':'lines','percent':90},'before':{'type':'exact','points':4}}],'frame':{'anchor':'middle','left':1,'wraps':false,'fit':{'type':'shrink','letters':90,'closer':10}}}},{'type':'addShape','as':'grid','slide':{'named':'first'},'shape':{'name':'Grid','description':{'type':'itself'},'area':{'x':10,'y':200,'width':200,'height':40},'holds':{'type':'table','columns':[{'width':100},{'width':100}],'rows':[{'height':20,'cells':['a',{'text':'b','fill':'#eeeeee'}]}],'hasHeader':false}}},{'type':'setCell','table':{'named':'grid'},'row':0,'column':1,'text':'changed cell'},{'type':'addShape','as':'numbers','slide':{'named':'first'},'shape':{'name':'Numbers','description':'Sales','area':{'x':300,'y':200,'width':200,'height':200},'holds':{'type':'chart','chart':{'kind':'bars','stacking':'stacked','data':{'categories':['a','b'],'series':[{'name':'S','values':[1,null]}]},'legend':'right','scale':{'min':0,'max':10,'step':5}}}}},{'type':'setChart','shape':{'named':'numbers'},'data':{'categories':['a','b'],'series':[{'name':'T','values':[7.0,8.5]}]}},{'type':'addShape','as':'gone','slide':{'named':'first'},'shape':{'name':'Gone','description':{'type':'decorative'},'area':{'x':0,'y':0,'width':9,'height':0},'holds':{'type':'line','line':{'color':'accent1','width':1}}}},{'type':'removeShape','shape':{'named':'gone'}},{'type':'setNotes','slide':{'named':'first'},'text':'say this'},{'type':'setTransition','slide':{'named':'first'},'transition':'fade'},{'type':'copySlide','slide':{'named':'first'},'as':'copy'},{'type':'copySlide','slide':{'named':'first'},'as':'third'},{'type':'deleteSlide','slide':{'named':'third'}},{'type':'setNotes','slide':{'named':'copy'},'text':'the copy'},{'type':'moveSlide','slide':{'named':'copy'},'to':1},{'type':'setTransition','slide':{'named':'copy'},'transition':null},{'type':'startSection','slide':{'number':2},'name':'Part two'}"
+    let Reply { text: about, bytes: file } = ask(deck_with(changes), [])
+    assert about.contains("\"filled\":[1,0]")
+    let text = said("{\"type\":\"readDeck\"}", [file])
+    for part in ["Hello world", "\"text\":\"bold\"", "\"bold\":true", "\"address\":\"https://example.com/\"", "changed cell", "\"values\":[7.0,8.5]", "\"name\":\"T\"", "\"level\":2", "\"sign\":\"-\"", "\"percent\":90", "\"anchor\":\"middle\"", "\"transition\":\"fade\""] { if !text.contains(part) { assert text == part } }
+    for part in ["\"Gone\"", "new words"] { assert !text.contains(part) }
+    // The copy comes first now.
+    let first = text.find("the copy") ?? 0
+    assert first > 0 && first < (text.find("say this") ?? 0)
+    assert !text.contains("\"number\":3")
+}
+
+test "a refused change says which one it is, and nothing comes back" {
+    for (call, wants) in [
+        (deck_with("$SLIDE,{\"type\":\"setText\",\"shape\":\"shape-1-2-3\",\"text\":\"\"}"), "\"_tag\":\"DeckChangeRefusal\",\"code\":\"OTHER_DECK\""),
+        (deck_with("$SLIDE,{\"type\":\"moveSlide\",\"slide\":{\"number\":2},\"to\":1}"), "This deck has no slide 2 now. It has 1"),
+        (deck_with("$SLIDE,{\"type\":\"deleteSlide\",\"slide\":{\"number\":0}}"), "This deck has no slide 0 now"),
+        (deck_with("$SLIDE,{\"type\":\"moveSlide\",\"slide\":{\"number\":1},\"to\":0}"), "can't get the number 0"),
+        (deck_with("$SLIDE,{\"type\":\"deleteSlide\",\"slide\":{\"named\":\"second\"}}"), "No change before this one made a slide"),
+        (deck_with("$SLIDE,{\"type\":\"deleteSlide\",\"slide\":{\"named\":\"first\",\"number\":1}}"), "and not both"),
+        (deck_with("$SLIDE,{\"type\":\"deleteSlide\",\"slide\":{}}"), "A slide is named by its ID"),
+        (deck_with("$SLIDE,$SLIDE"), "Two changes make a slide"),
+        (deck_with("$SLIDE,{\"type\":\"setText\",\"shape\":{\"slide\":{\"number\":1},\"name\":\"none\"},\"text\":\"\"}"), "The slide has no shape with the name"),
+        (deck_with("$SLIDE,{\"type\":\"setText\",\"shape\":{\"name\":\"none\"},\"text\":\"\"}"), "A shape is named by its ID"),
+        (deck_with("$SLIDE,{\"type\":\"addSlide\",\"slide\":{\"layout\":{\"name\":\"x\"}}}"), "The deck has no layout with the name"),
+        (deck_with("$SLIDE,{\"type\":\"addSlide\",\"slide\":{\"layout\":{\"name\":\"Report\"},\"fills\":[{\"place\":{\"kind\":\"chart\"},\"text\":\"\"}]}}"), "has no such place"),
+        (deck_with("$SLIDE,{\"type\":\"addShape\",\"slide\":{\"number\":1},\"shape\":{\"name\":\"a\",\"description\":\"b\",\"area\":{\"x\":0,\"y\":0,\"width\":-1,\"height\":0},\"holds\":{\"type\":\"text\",\"text\":\"\"}}}"), "can't have a negative side"),
+        (deck_with("$SLIDE,{\"type\":\"addShape\",\"slide\":{\"number\":1},\"shape\":{\"name\":\"a\",\"description\":\"b\",\"holds\":{\"type\":\"picture\",\"picture\":{\"named\":\"logo\"}}}}"), "The call has no picture"),
+        (deck_with("$SLIDE,{\"type\":\"addShape\",\"slide\":{\"number\":1},\"shape\":{\"name\":\"a\",\"description\":\"b\",\"holds\":{\"type\":\"chart\",\"chart\":{\"kind\":\"pie\",\"stacking\":\"stacked\",\"data\":{\"categories\":[],\"series\":[]}}}}}"), "Only columns and bars"),
+        (deck_with("$SLIDE,{\"type\":\"addShape\",\"slide\":{\"number\":1},\"shape\":{\"name\":\"a\",\"description\":\"b\",\"holds\":{\"type\":\"preset\",\"preset\":\"ellipse\",\"fill\":\"blue\"}}}"), "is no colour"),
+        (deck_with("$SLIDE,{\"type\":\"startSection\",\"slide\":{\"number\":1},\"name\":\"a\",\"id\":\"1\"}"), "is no UUID"),
+    ] {
+        let Reply { text, bytes } = ask(call, [])
+        if !text.contains(wants) { assert text == wants }
+        assert text.contains("\"change\":1}") && bytes.is_empty()
+    }
+}
+
+test "what is wrong before the first change has no place in the list" {
+    for (from, to, wants) in [
+        ("'#a23f45']", "'#a23f45','#a23f45']", "six accents"), ("'#a23f45']", "'accent1']", "no colour for a theme"), ("2026-12-24T12:00:00Z", "yesterday", "is no time"),
+        ("'width':960", "'width':1e300", "The width of a slide can't be"),
+        ("'width':888,'height':48}", "'width':888,'height':48},'pattern':{'paragraphs':[{'pieces':[{'type':'run','text':'x','look':{'link':{'type':'slide','slide':{'number':1}}}}]}]}", "can't lead to a slide"),
+    ] {
+        let text = said(deck_with(SLIDE).replace(from, to), [])
+        if !text.contains(wants) { assert text == wants }
+        assert text.contains("RequestRefusal") && !text.contains("\"change\"")
+    }
+}
+
+test "a new workbook comes back as it was written" {
+    let file = book_file()
+    let about = said("{\"type\":\"readWorkbook\"}", [file.clone()])
+    for part in ["\"dateSystem\":\"from1900\"", "{\"name\":\"Data\",\"visible\":\"shown\"},{\"name\":\"List\"", "\"name\":\"Stock\"", "\"data\":\"A2:B2\"", "\"columns\":[\"Item\",\"Left\"]"] { assert about.contains(part) }
+    let cells = said("{\"type\":\"readCells\",\"sheet\":\"Data\"}", [file.clone()])
+    for part in ["\"cell\":\"A1\",\"value\":\"Day\"", "\"dated\":{\"type\":\"date\",\"date\":\"2026-12-24T18:30:00\"}", "\"value\":12.5", "\"value\":true"] { if !cells.contains(part) { assert cells == part } }
+    assert said("{\"type\":\"readCells\",\"sheet\":\"Data\",\"area\":\"B2:C9\"}", [file]) == "{\"type\":\"cells\",\"cells\":[{\"cell\":\"B2\",\"value\":12.5},{\"cell\":\"B3\",\"value\":true}]}"
+}
+
+test "every change of a workbook goes through its JSON" {
+    let file = made("{'type':'changeWorkbook','changes':[{'type':'put','sheet':'Data','cell':'B2','value':{'type':'formula','formula':'SUM(1,2)','result':3}},{'type':'put','sheet':'Data','cell':'B4','value':{'type':'error','error':'#N/A'}},{'type':'put','sheet':'Data','cell':'B5','value':{'type':'formula','formula':'1/0','result':{'type':'error','error':'#DIV/0!'}}},{'type':'clear','sheet':'Data','cell':'B3'},{'type':'restyle','sheet':'Data','cell':'A1','style':{'format':'0.00','bold':true,'size':10.5,'fill':'#ddebf7','top':'thin','horizontal':'center','wrap':true}},{'type':'append','table':'Stock','rows':[['Fig',4],[null,5]]},{'type':'addSheet','name':'More'},{'type':'put','sheet':'More','cell':'A1','value':'new'}]}", [book_file()])
+    let cells = said("{\"type\":\"readCells\",\"sheet\":\"Data\"}", [file.clone()])
+    for part in ["\"cell\":\"B2\",\"value\":3.0,\"formula\":\"SUM(1,2)\"", "\"cell\":\"B4\",\"value\":{\"type\":\"error\",\"error\":\"#N/A\"}", "\"error\":\"#DIV/0!\"", "\"format\":\"0.00\""] { if !cells.contains(part) { assert cells == part } }
+    assert !cells.contains("\"cell\":\"B3\",\"value\"")
+    assert said("{\"type\":\"readCells\",\"sheet\":\"More\"}", [file.clone()]).contains("\"value\":\"new\"")
+    let list = said("{\"type\":\"readCells\",\"sheet\":\"List\"}", [file.clone()])
+    for part in ["\"value\":\"Pear\"", "\"value\":\"Fig\"", "\"cell\":\"B4\",\"value\":5.0"] { assert list.contains(part) }
+    let renamed = made("{'type':'renameColumns','names':[{'table':'Stock','column':'Left','name':'Rest'}]}", [file])
+    assert said("{\"type\":\"readWorkbook\"}", [renamed]).contains("[\"Item\",\"Rest\"]")
+}
+
+test "a refused change of a workbook has its code, its place and its number" {
+    for (change, wants) in [
+        ("{'type':'put','sheet':'None','cell':'A1','value':1}", "\"_tag\":\"WorkbookFileRefusal\",\"code\":\"NO_SHEET\""),
+        ("{'type':'put','sheet':'Data','cell':'A9','value':{'type':'formula','formula':'SUM('}}", "\"_tag\":\"WorkbookChangeRefusal\",\"code\":\"BAD_FORMULA\",\"sheet\":\"Data\",\"cell\":\"A9\""),
+        ("{'type':'put','sheet':'Data','cell':'7B','value':1}", "\\\"7B\\\" is no cell"),
+        ("{'type':'put','sheet':'Data','cell':'A9','value':{'type':'error','error':'#OOPS'}}", "No program can write the error"),
+        ("{'type':'put','sheet':'Data','cell':'A9','value':{'type':'date','date':'2026-02-30'}}", "is no date"),
+        ("{'type':'put','sheet':'Data','cell':'A9','value':{'type':'date','date':'2026-12-24T18:30:00Z'}}", "is no date"),
+        ("{'type':'put','sheet':'Data','cell':'A9','value':{'type':'date','date':'24.12.2026'}}", "is no date"),
+        ("{'type':'restyle','sheet':'Data','cell':'A9','style':{'color':'red'}}", "is no colour"),
+        ("{'type':'restyle','sheet':'Data','cell':'A9','style':{'size':10.3}}", "whole and half sizes"),
+        ("{'type':'restyle','sheet':'Data','cell':'A9','style':{'size':-1}}", "whole and half sizes"), ("{'type':'restyle','sheet':'Data','cell':'A9','style':{'size':1e300}}", "whole and half sizes"),
+        ("{'type':'restyle','sheet':'Data','cell':'A9','style':{'color':'0f716d7'}}", "is no colour"), ("{'type':'restyle','sheet':'Data','cell':'A9','style':{'color':'#0f716d7'}}", "is no colour"),
+        ("{'type':'put','sheet':'Data','cell':'A9','value':{'type':'date','date':'2026-12-24T18:30:00.125Z'}}", "is no date"), ("{'type':'put','sheet':'Data','cell':'A9','value':{'type':'date','date':'2026/12/24'}}", "is no date"),
+        ("{'type':'append','table':'None','rows':[[1]]}", "NO_TABLE"),
+    ] {
+        let Reply { text, bytes } = ask("{\"type\":\"changeWorkbook\",\"changes\":[{\"type\":\"clear\",\"sheet\":\"Data\",\"cell\":\"A9\"},$change]}", [book_file()])
+        if !text.contains(wants) { assert text == wants }
+        if !text.contains("\"change\":1}") { assert text == "" }
+        assert bytes.is_empty()
+    }
+}
+
+test "what only shows at the end has a place in the file and none in the list" {
+    let text = said("{'type':'changeWorkbook','changes':[{'type':'put','sheet':'List','cell':'A1','value':'Other'}]}", [book_file()])
+    assert text.starts_with("{\"_tag\":\"WorkbookChangeRefusal\",\"code\":\"TABLE_HEADER\",\"sheet\":\"List\",\"cell\":\"A1\"")
+    // The sentence calls the function by its name in TypeScript.
+    assert text.contains("rename it with `renameColumns`.") && !text.contains("\"change\"")
+}
+
+test "the steps of a new workbook name what is there" {
+    for (step, wants) in [
+        ("{'type':'addRows','sheet':'None','rows':[]}", "No step before this one adds a sheet"),
+        ("{'type':'addRows','sheet':'Data','rows':[[1]],'style':'none'}", "has no style"),
+        ("{'type':'addRows','sheet':'Data','rows':[[1]],'style':'a','styles':['a']}", "and not both"),
+        ("{'type':'merge','sheet':'Data','area':'A1:'}", "is no area"),
+        ("{'type':'link','sheet':'Data','cell':'A1','to':{'type':'cell','sheet':'None','cell':'A1'}}", "No step before this one adds a sheet"),
+        ("{'type':'addSheet','name':'data'}", "SHEET_EXISTS"),
+    ] {
+        let text = said("{\"type\":\"writeWorkbook\",\"styles\":[{\"name\":\"a\",\"style\":{\"bold\":true}}],\"steps\":[$SHEET,$step]}", [])
+        if !text.contains(wants) { assert text == wants }
+        assert text.contains("\"change\":1}")
+    }
+    assert said("{\"type\":\"writeWorkbook\",\"styles\":[{\"name\":\"a\",\"style\":{}},{\"name\":\"a\",\"style\":{}}],\"steps\":[$SHEET]}", []).contains("Two styles have the name")
+}
+
+test "a request that isn't one is refused in words" {
+    for (request, wants) in [
+        ("", "is no request"), ("{}", "is no request"), ("{\"version\":2,\"call\":{\"type\":\"readDeck\"}}", "takes version 1"), ("{\"version\":1,\"call\":{\"type\":\"other\"}}", "is no request"),
+        ("{\"version\":1,\"call\":{\"type\":\"readCells\",\"sheet\":\"a\",\"more\":1}}", "is no request"), ("{\"version\":1,\"limits\":{\"sells\":1},\"call\":{\"type\":\"readDeck\"}}", "is no request"),
+        ("{\"version\":1,\"call\":{\"type\":\"readDeck\"}}", "The call has 0 files, and it needs 1"), ("{\"version\":1,\"call\":{\"type\":\"readDeck\"}} x", "is no request"),
+    ] {
+        let text = answer(std.bytes.of_str(request), []).text
+        if !text.contains(wants) { assert text == wants }
+        assert text.starts_with("{\"_tag\":\"RequestRefusal\"")
+    }
+}
+
+test "a file that isn't one is refused with its code and place" {
+    let junk = std.bytes.of_str("no file")
+    assert said("{\"type\":\"readDeck\"}", [junk.clone()]).starts_with("{\"_tag\":\"DeckFileRefusal\",\"code\":\"NOT_A_DECK\",\"part\":\"\",\"at\":0")
+    assert said("{\"type\":\"readWorkbook\"}", [junk]).starts_with("{\"_tag\":\"WorkbookFileRefusal\",\"code\":\"NOT_A_WORKBOOK\"")
+    assert said("{\"type\":\"readWorkbook\"}", [deck_file()]).contains("NOT_A_WORKBOOK")
+    assert said("{\"type\":\"readDeck\"}", [book_file()]).contains("NOT_A_DECK")
+}
+
+test "the limits of a call hold" {
+    for (limits, call, file) in [
+        ("\"base\":\"worker\",\"answerBytes\":100", "{\"type\":\"readDeck\"}", deck_file()), ("\"answerBytes\":100", "{\"type\":\"readCells\",\"sheet\":\"Data\"}", book_file()),
+        ("\"cells\":2", "{\"type\":\"readCells\",\"sheet\":\"Data\"}", book_file()), ("\"package\":{\"fileBytes\":100}", "{\"type\":\"readWorkbook\"}", book_file()), ("\"elements\":5", "{\"type\":\"readDeck\"}", deck_file()),
+    ] {
+        let text = said_within(limits, call, [file.clone()])
+        if !text.contains("\"code\":\"TOO_LARGE\"") { assert text == "" }
+    }
+    assert deck_limits(Limits { base: .Worker }).elements == pptx_blood.Limits.worker().elements && deck_limits(Limits { base: .Worker }).package.file_bytes == 16777216 && deck_limits(Limits {}) == pptx_blood.Limits {}
+    assert book_limits(Limits { base: .Worker }).cells == xlsx_blood.Limits.worker().cells && book_limits(Limits { base: .Worker }).package.file_bytes == 16777216 && book_limits(Limits {}) == xlsx_blood.Limits {}
+}
+
+test "every answer keeps its limit, and one that is as long fits" {
+    let svg = std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"2\"/>")
+    let with_picture = made(deck_with("$SLIDE,${BOX.replace("{'type':'text','text':'in'}", "{'type':'picture','picture':{'named':'mark'}}")}").replace("\"type\":\"makeDeck\"", "\"type\":\"makeDeck\",\"pictures\":[\"mark\"]"), [svg.clone()])
+    let id = first_picture(with_picture)?
+    let calls: Vec<(str, Vec<Vec<u8>>)> = [
+        ("{'type':'readDeck'}", [deck_file()]), ("{'type':'readDeck'}", [made(deck_with(""), [])]), ("{'type':'readPictures','ids':[]}", [deck_file()]),
+        ("{'type':'changeDeck','changes':[{'type':'fill','word':'who','text':'you'}]}", [deck_file()]), (deck_with(SLIDE), []),
+        ("{'type':'readWorkbook'}", [book_file()]), ("{'type':'readCells','sheet':'Data'}", [book_file()]), ("{'type':'changeWorkbook','changes':[{'type':'clear','sheet':'Data','cell':'A1'}]}", [book_file()]),
+        ("{'type':'renameColumns','names':[{'table':'Stock','column':'Left','name':'Rest'}]}", [book_file()]), (write(SHEET), []),
+    ]
+    for (call, files) in calls {
+        let whole = said(call, files.clone())
+        assert whole.starts_with("{\"type\"")
+        assert said_within("'answerBytes':${whole.len()}", call, files.clone()) == whole
+        let text = said_within("'answerBytes':${whole.len() - 1}", call, files.clone())
+        if !(text.contains("\"code\":\"TOO_LARGE\"") && text.contains("the limit for one answer")) { assert text == "" }
+        // What a file makes long stops on its way, and doesn't wait for the last check.
+        if call.contains("readDeck") || call.contains("readWorkbook") || call.contains("readCells") { assert !text.contains("This answer takes") }
+        assert text.starts_with(if call.contains("Deck") || call.contains("Pictures") { "{\"_tag\":\"DeckFileRefusal\"" } else { "{\"_tag\":\"WorkbookFileRefusal\"" })
+    }
+    let twice = "{'type':'readPictures','ids':['$id','$id']}"
+    let sizes = said(twice, [with_picture.clone()])
+    assert said_within("'answerBytes':${2 * svg.len() + sizes.len()}", twice, [with_picture.clone()]) == sizes
+    assert said_within("'answerBytes':${2 * svg.len() + sizes.len() - 1}", twice, [with_picture.clone()]).contains("This answer takes more than")
+    assert said_within("'answerBytes':${2 * svg.len() - 1}", twice, [with_picture]).contains("These pictures take more than")
+}
+
+test "a file that is too large is refused by its size, before it comes" {
+    let read = "{'type':'readDeck'}"
+    let change = "{'type':'changeDeck','changes':[],'pictures':['a','b']}"
+    let make = deck_with("").replace("\"type\":\"makeDeck\"", "\"type\":\"makeDeck\",\"pictures\":[\"a\",\"b\"]")
+    let cases: Vec<(str, str, Vec<u64>, str)> = [
+        ("'base':'worker'", read.clone(), [16777217], "The file has 16,777,217 bytes. The limit is 16,777,216."), ("", read.clone(), [536870913], "The limit is 536,870,912"),
+        ("'base':'worker'", "{'type':'readWorkbook'}", [18446744073709551615], "WorkbookFileRefusal"), ("'base':'worker'", read.clone(), [16777216], ""),
+        ("'package':{'wholeBytes':10}", change.clone(), [900, 11], "This picture has 11 bytes"), ("'package':{'wholeBytes':10}", change.clone(), [900, 10, 10], ""),
+        ("'package':{'fileBytes':10}", change.clone(), [10, 5, 6], "The pictures of this call have more than 10 bytes"), ("'package':{'fileBytes':10}", make.clone(), [5, 6], "The pictures of this call"),
+        ("'package':{'fileBytes':10,'wholeBytes':4}", make.clone(), [5], "This picture has 5 bytes"), ("'package':{'fileBytes':18446744073709551615,'wholeBytes':18446744073709551615}", make.clone(), [18446744073709551615, 1], ""),
+    ]
+    for (limits, call, sizes, wants) in cases {
+        let .Ok(r) = read_request(std.bytes.of_str("{'version':1,'limits':{$limits},'call':$call}".replace("'", "\""))) else { assert limits == call; return }
+        let so_far = Sizes {}
+        let text = ""
+        for i in 0..sizes.len() { if refuse_size(r, mut so_far, sizes[i]) is .Some(reply) { assert i + 1 == sizes.len(); text = reply.text.clone() } }
+        if wants == "" { assert text == "" } else if !(text.contains(wants) && text.contains("\"code\":\"TOO_LARGE\"")) { assert text == wants }
+    }
+    // A program in Blood hears the same.
+    assert said_within("'package':{'fileBytes':10}", make, [[1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6]]).contains("The pictures of this call have more than 10 bytes")
+    // The packages would say the same about the file.
+    let file = deck_file()
+    assert said_within("'package':{'fileBytes':100}", read, [file.clone()]) == match move try pptx_blood.Deck.open(file, pptx_blood.Limits { package: opc.Limits { file_bytes: 100, ..opc.Limits {} }, ..pptx_blood.Limits {} }) {
+        .Ok(_) => "", .Err(r) => std.json.encode<Refusal>(.DeckFileRefusal { code: r.code.name(), part: r.part, at: r.at, message: r.message, change: .None })
+    }
+}
+
+test "the host hears that a file isn't taken, and why" {
+    let small = office_start(b"{\"version\":1,\"limits\":{\"package\":{\"fileBytes\":100}},\"call\":{\"type\":\"readDeck\"}}")
+    assert office_file(small, 101) == 0 && office_file(small, 5) == 0
+    let other = office_start(b"{}")
+    assert office_file(other, 1) == 0 && office_file(12345, 1) == 0
+    for (started, wants) in [(small, "The file has 101 bytes. The limit is 100."), (other, "is no request")] {
+        let reply = office_call(started)
+        let room: Vec<u8> = Vec.filled<u8>(office_length(reply, 0), 0)
+        assert office_take(reply, 0, 0, mut room) == room.len() && std.text.from_utf8_lossy(room).contains(wants)
+    }
+}
+
+test "the host sends and takes files in pieces" {
+    let file = book_file()
+    let started = office_start(b"{\"version\":1,\"call\":{\"type\":\"changeWorkbook\",\"changes\":[]}}")
+    assert office_file(started, file.len()) == 1
+    office_give(started, file[0..1000])
+    office_give(started, file[1000..file.len()])
+    let reply = office_call(started)
+    assert reply != 0 && office_call(started) == 0
+    let all: Vec<u8> = []
+    let room: Vec<u8> = Vec.filled<u8>(777, 0)
+    while all.len() < office_length(reply, 1) { let n = office_take(reply, 1, all.len(), mut room); assert n > 0; all.push_bytes(room[0..n]) }
+    assert std.bytes.eq(all, file)
+    assert office_length(reply, 0) > 0 && office_take(reply, 1, 99999999, mut room) == 0 && office_length(12345, 0) == 0
+}
+
+fn part_name(text: str) -> opc.PartName { opc.PartName.parse(text) ?? opc.PartName.root() }
+
+/// One part of a file, as a text. A file without it gives none.
+fn part_of(file: Vec<u8>, part: str) -> str { read_part(file, part) ?? "" }
+
+fn read_part(file: Vec<u8>, part: str) -> str fails { opc.Refused } {
+    let package = opc.Package.open(file.clone(), opc.Limits {})?
+    std.text.from_utf8_lossy(package.xml(part_name(part))?)
+}
+
+/// The type of the first part of a deck.
+fn kind_of(file: Vec<u8>) -> str fails { opc.Refused } { opc.Package.open(file.clone(), opc.Limits {})?.content_type(part_name("/ppt/presentation.xml")) ?? "" }
+
+const BOX: str = "{'type':'addShape','as':'NAME','slide':{'number':1},'shape':{'name':'Box','description':'A box','area':{'x':10,'y':20,'width':30,'height':40},'holds':{'type':'text','text':'in'}}}"
+
+test "what a style and a date say stands in the workbook" {
+    let file = made("{'type':'changeWorkbook','changes':[{'type':'restyle','sheet':'Data','cell':'A1','style':{'color':'#0f716d','right':'thick','left':'thin'}},{'type':'put','sheet':'Data','cell':'A3','value': 7},{'type':'put','sheet':'Data','cell':'A4','value':{'type':'date','date':'2026-12-24T18:30:05.125'}}]}", [book_file()])
+    let styles = part_of(file, "/xl/styles.xml")
+    for part in ["FF0F716D", "<left style=\"thin\"", "<right style=\"thick\""] { if !styles.contains(part) { assert styles == part } }
+    let cells = said("{\"type\":\"readCells\",\"sheet\":\"Data\"}", [file])
+    for part in ["\"cell\":\"A3\",\"value\":7.0", "2026-12-24T18:30:05.125"] { if !cells.contains(part) { assert cells == part } }
+}
+
+test "the options of a call reach the file" {
+    let put = "'changes':[{'type':'put','sheet':'Data','cell':'B2','value':1}]"
+    assert part_of(made("{'type':'changeWorkbook',$put}", [book_file()]), "/xl/workbook.xml").contains("fullCalcOnLoad")
+    assert !part_of(made("{'type':'changeWorkbook',$put,'recalculates':false}", [book_file()]), "/xl/workbook.xml").contains("fullCalcOnLoad")
+    let change = opc.Change.of(opc.Package.open(deck_file(), opc.Limits {})?)
+    change.retype(part_name("/ppt/presentation.xml"), "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml")?
+    let template = change.finish()?
+    assert kind_of(made("{'type':'changeDeck','changes':[]}", [template.clone()]))?.contains("presentation.main")
+    assert kind_of(made("{'type':'changeDeck','changes':[],'keepsTemplate':true}", [template]))?.contains("template.main")
+}
+
+test "a name that two things have is no name" {
+    let one = BOX.replace("NAME", "one")
+    let words = "{'type':'setText','shape':{'slide':{'number':1},'name':'Box'},'text':'x'}"
+    for (changes, wants) in [("$SLIDE,$one,$one", "Two changes make a shape"), ("$SLIDE,$one,${BOX.replace("NAME", "two")},$words", "The slide has 2 shapes with the name")] {
+        let text = said(deck_with(changes), [])
+        if !text.contains(wants) { assert text == wants }
+    }
+    // Both layouts have a title, and the slide has the first of them. A second body in it is one too many.
+    let more = deck_with(SLIDE).replace("'height':200}}]}]", "'height':200}},{'kind':'chart','name':'Left','area':{'x':1,'y':1,'width':1,'height':1}},{'kind':'chart','name':'Right','area':{'x':1,'y':1,'width':1,'height':1}}]},{'name':'Other','places':[{'kind':'title','area':{'x':1,'y':1,'width':9,'height':9}},{'kind':'media','area':{'x':1,'y':1,'width':9,'height':9}}]}]")
+    let _ = made(more, [])
+    for (kind, wants) in [("chart", "has 2 such places"), ("media", "has no such place")] {
+        let text = said(more.replace("'place':{'kind':'title'}", "'place':{'kind':'$kind'}"), [])
+        if !text.contains(wants) { assert text == wants }
+    }
+}
+
+test "a shape in a group has its name and its place" {
+    let inside = "{'name':'In','description':'In','area':{'x':10,'y':20,'width':30,'height':40},'holds':{'type':'text','text':'old'}}"
+    let group = "{'type':'addShape','slide':{'number':1},'shape':{'name':'Group','description':'All','area':{'x':10,'y':20,'width':30,'height':40},'holds':{'type':'group','shapes':[$inside]}}}"
+    let file = made(deck_with("$SLIDE,$group,{'type':'setText','shape':{'slide':{'number':1},'name':'In'},'text':'new inside'}"), [])
+    assert said("{\"type\":\"readDeck\"}", [file]).contains("new inside")
+    let text = said(deck_with("$SLIDE,${group.replace("'holds':{'type':'text'", "'place':{'kind':'body'},'holds':{'type':'text'")}"), [])
+    // The package says it, and not a layout that nobody looked up.
+    if !text.contains("WRONG_PLACE") { assert text == "" }
+}
+
+test "letters can stand as far from each other as they are" {
+    let changes = "$SLIDE,{'type':'setParagraphs','shape':{'slide':{'number':1},'name':'Title'},'text':{'paragraphs':[{'pieces':[{'type':'run','text':'x','look':{'kerning':0}},{'type':'run','text':'y','look':{'kerning':12}}]}]}}"
+    let text = said("{\"type\":\"readDeck\"}", [made(deck_with(changes), [])])
+    for part in ["\"kerning\":0.0", "\"kerning\":12.0"] { if !text.contains(part) { assert text == part } }
+}
+
+/// The ID of the first picture in a deck.
+fn first_picture(file: Vec<u8>) -> str fails { NotFound } {
+    let text = said("{\"type\":\"readDeck\"}", [file.clone()])
+    let from = text.find("\"picture\":\"")? + 11
+    text[from..text.find_from("\"", from)?].clone()
+}
+
+test "pictures come back with their lengths" {
+    let svg = std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"2\"/>")
+    let call = deck_with("$SLIDE,${BOX.replace("{'type':'text','text':'in'}", "{'type':'picture','picture':{'named':'mark'}}")}").replace("\"type\":\"makeDeck\"", "\"type\":\"makeDeck\",\"pictures\":[\"mark\"]")
+    let file = made(call, [svg.clone()])
+    let id = first_picture(file)?
+    let Reply { text, bytes } = ask("{'type':'readPictures','ids':['$id','$id']}", [file])
+    assert text == "{\"type\":\"pictures\",\"sizes\":[${svg.len()},${svg.len()}]}" && bytes.len() == 2 * svg.len()
+}
+
+test "space may stand before every value" {
+    let text = said("{'type':'changeWorkbook','changes':[{'type':'put','sheet':'Data','cell':'A9','value':  'words'}]}", [book_file()])
+    assert text.starts_with("{\"type\":\"file\"")
+}

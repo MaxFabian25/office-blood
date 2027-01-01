@@ -1,0 +1,154 @@
+/// Writes new workbooks as a list of jobs says, so that Excel and other readers can look at them.
+namespace checks.write
+
+/// How a cell looks. An empty text and a 0 leave it as Excel has it.
+@derive(std.Json)
+pub struct Made { format: str, font: str, half_points: u32, bold: str, italic: str, color: str, fill: str, line: str, horizontal: str, vertical: str, wrap: str }
+
+/// One step. `place` is a cell, an area or what stays in view, and `styles` has the numbers of the styles, or -1 for none.
+///
+/// | kind | `text` | `cells` |
+/// |---|---|---|
+/// | sheet | | the widths of the columns, or nothing for one |
+/// | row, cell | | the contents |
+/// | table | its name | its columns |
+/// | append | the name of the table | the contents |
+/// | merge | | |
+/// | link | the address, or nothing | the tip, and the sheet and the cell of a link inside |
+///
+/// A content starts with the sign of its kind: `'` text, `#` number, `=` formula, `~` formula that fills cells, `?` 0 or 1, `!` error,
+/// and `@` a date such as `@2026 12 24 18 30 0 0`.
+@derive(std.Json)
+pub struct Step { kind: str, sheet: str, place: str, text: str, cells: Vec<str>, styles: Vec<i64> }
+
+@derive(std.Json)
+pub struct Job { stored: bool, styles: Vec<Made>, steps: Vec<Step> }
+
+@derive(std.Json)
+pub struct Jobs { jobs: Vec<Job> }
+
+/// Why each step was refused, or nothing, and why the workbook was. `milliseconds` is the time of the processor.
+@derive(std.Json)
+pub struct Done { refused: str, steps: Vec<str>, milliseconds: u64 }
+
+/// What the steps made so far, under the names that they gave.
+struct Desk { writer: xlsx_blood.Writer, sheets: Map<str, xlsx_blood.SheetId>, first: Option<xlsx_blood.SheetId>, styles: Vec<xlsx_blood.StyleId> }
+
+fn number(text: str) -> f64 { let value: Option<f64> = try std.num.parse_f64(text); value ?? 0.0 }
+
+fn color(text: str) -> Option<xlsx_blood.Color> {
+    if text.len() != 6 { return .None }
+    let n: u32 = 0
+    for i in 0..6 { let b = text.byte(i); n = n * 16 + (if b >= 'a' { b - 'a' + 10 } else { b - '0' }).to_u32() }
+    .Some(xlsx_blood.Color { red: (n >> 16).to_u8(), green: (n >> 8 & 255).to_u8(), blue: (n & 255).to_u8() })
+}
+
+fn word(text: str) -> Option<str> { if text.len() > 0 { .Some(text.clone()) } else { .None } }
+
+fn yes(text: str) -> Option<bool> { match text { "yes" => .Some(true), "no" => .Some(false), _ => .None } }
+
+pub fn style_of(m: Made) -> xlsx_blood.Style {
+    let line: Option<xlsx_blood.Line> = match m.line { "none" => .Some(.None), "thin" => .Some(.Thin), "medium" => .Some(.Medium), "thick" => .Some(.Thick), "double" => .Some(.Double), _ => .None }
+    xlsx_blood.Style {
+        format: word(m.format), font: word(m.font), half_points: if m.half_points > 0 { .Some(m.half_points) } else { .None }, bold: yes(m.bold), italic: yes(m.italic),
+        color: color(m.color), fill: color(m.fill), top: line, right: line, bottom: line, left: line, wrap: yes(m.wrap),
+        horizontal: match m.horizontal { "left" => .Some(.Left), "center" => .Some(.Center), "right" => .Some(.Right), _ => .None },
+        vertical: match m.vertical { "top" => .Some(.Top), "center" => .Some(.Center), "bottom" => .Some(.Bottom), _ => .None },
+        ..xlsx_blood.Style {}
+    }
+}
+
+fn content(text: str) -> Option<xlsx_blood.Content> {
+    // The names of columns come here too, and start with any character.
+    if text.len() == 0 || text.byte(0) >= 128 { return .None }
+    let rest = text[1..text.len()].clone()
+    match text.byte(0) {
+        '\'' => .Some(.Text(rest)),
+        '#' => if xlsx_blood.Finite.of(number(rest)) is .Some(n) { .Some(.Number(n)) } else { .None },
+        '=' => .Some(.Formula(xlsx_blood.NewFormula { text: rest })),
+        '~' => .Some(.Formula(xlsx_blood.NewFormula { text: rest, fills: true })),
+        '?' => .Some(.Bool(rest == "1")),
+        '!' => if xlsx_blood.ErrorCode.parse(rest) is .Some(e) { .Some(.Error(e)) } else { .None },
+        '@' => {
+            let n: Vec<u32> = [number(part).to_u32() for part in rest.split(" ")]
+            if n.len() != 7 { return .None }
+            if xlsx_blood.Moment.of(xlsx_blood.Parts { year: n[0], month: n[1], day: n[2], hour: n[3], minute: n[4], second: n[5], millisecond: n[6] }) is .Some(m) { .Some(.Moment(m)) } else { .None }
+        },
+        _ => .None,
+    }
+}
+
+fn style_at(d: Desk, step: Step, i: u64) -> Option<xlsx_blood.StyleId> { if i < step.styles.len() && step.styles[i] >= 0 { .Some(d.styles[step.styles[i].to_u64()]) } else { .None } }
+
+/// One style is for the whole row, and more are one for each cell.
+fn look_of(d: Desk, step: Step) -> xlsx_blood.Look {
+    if step.styles.len() == 1 && style_at(d, step, 0) is .Some(id) { return .All(id) }
+    if step.styles.len() == 0 { .Plain } else { .Each([style_at(d, step, i) for i in 0..step.styles.len()]) }
+}
+
+/// The sheet with this name, or the first one. A program can only name one that it made.
+fn sheet_of(d: Desk, name: str) -> Option<xlsx_blood.SheetId> { if d.sheets.lookup(name) is .Some(id) { .Some(id) } else { d.first } }
+
+fn take(mut d: Desk, step: Step) fails { xlsx_blood.ChangeRefusal } {
+    if step.kind == "sheet" {
+        let columns: Vec<xlsx_blood.Column> = [xlsx_blood.Column { width: if step.cells[i].len() > 0 { .Some(number(step.cells[i]).to_u32()) } else { .None }, style: style_at(d, step, i), ..xlsx_blood.Column {} } for i in 0..step.cells.len()]
+        let id = d.writer.add_sheet(step.sheet, xlsx_blood.Layout { columns, freeze: xlsx_blood.Place.parse(step.place), ..xlsx_blood.Layout {} })?
+        d.sheets.insert(step.sheet.clone(), id)
+        if d.first.is_none() { d.first = .Some(id) }
+        return
+    }
+    let cells: Vec<Option<xlsx_blood.Content>> = [content(c) for c in step.cells]
+    let look = look_of(d, step)
+    if step.kind == "append" { return d.writer.append(step.text, cells, look)? }
+    let .Some(sheet) = sheet_of(d, step.sheet) else { return }
+    if step.kind == "row" { return d.writer.add_row(sheet, cells, look)? }
+    if step.kind == "merge" { if xlsx_blood.Area.parse(step.place) is .Some(area) { d.writer.merge(sheet, area)? }; return }
+    let .Some(place) = xlsx_blood.Place.parse(step.place) else { return }
+    match step.kind {
+        "table" => d.writer.add_table(sheet, place, step.text, step.cells)?,
+        "link" => {
+            let to = xlsx_blood.Destination.Address(step.text.clone())
+            if step.text.len() == 0 && xlsx_blood.Place.parse(step.cells[2]) is .Some(there) { to = .Cell(sheet_of(d, step.cells[1]) ?? sheet, there) }
+            d.writer.link(sheet, place, to, word(step.cells[0]))?
+        },
+        _ => d.writer.put(sheet, place, cells[0], style_at(d, step, 0))?,
+    }
+}
+
+/// The new workbook, or nothing when it is refused, and what happened to each step. A refused step leaves everything as it was.
+pub fn written(job: Job) -> (Vec<u8>, Done) {
+    let done = Done { refused: "", steps: [], milliseconds: 0 }
+    let d = Desk { writer: xlsx_blood.Writer.new(xlsx_blood.WriterOptions { packing: if job.stored { .Stored } else { .Deflated }, ..xlsx_blood.WriterOptions {} }), sheets: Map.new<str, xlsx_blood.SheetId>(), first: .None, styles: [] }
+    for m in job.styles {
+        match try d.writer.style(style_of(m)) { .Ok(id) => d.styles.push(id), .Err(r) => { done.refused = "${r.code.name()}: ${r.message}"; return ([], done) } }
+    }
+    for step in job.steps { done.steps.push(match try take(mut d, step) { .Ok(_) => "", .Err(r) => "${r.code.name()}: ${r.message}" }) }
+    let Desk { writer, .. } = move d
+    try { (writer.finish()?, done) } catch {
+        xlsx_blood.FileRefusal { code, message, .. } => { done.refused = "${code.name()}: $message"; ([], done) },
+        xlsx_blood.ChangeRefusal { code, message, .. } => { done.refused = "${code.name()}: $message"; ([], done) },
+    }
+}
+
+/// A report with this many rows of ten cells: a number, a short text that comes often, one that comes once, a date, a price, four more
+/// numbers and a formula.
+pub fn report(rows: u64) -> Vec<u8> fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    let w = xlsx_blood.Writer.new(xlsx_blood.WriterOptions {})
+    let head = w.style(xlsx_blood.Style { bold: .Some(true), fill: .Some(xlsx_blood.Color { red: 221, green: 235, blue: 247 }), ..xlsx_blood.Style {} })?
+    let money = w.style(xlsx_blood.Style { format: .Some("#,##0.00"), ..xlsx_blood.Style {} })?
+    let columns: Vec<xlsx_blood.Column> = [xlsx_blood.Column { width: .Some(12), style: if i == 4 { .Some(money) } else { .None }, ..xlsx_blood.Column {} } for i in 0..10]
+    let sheet = w.add_sheet("Orders", xlsx_blood.Layout { columns, freeze: xlsx_blood.Place.parse("A2"), ..xlsx_blood.Layout {} })?
+    w.add_row(sheet, [.Some(.Text(name.clone())) for name in ["Number", "City", "Note", "Day", "Price", "A", "B", "C", "D", "Sum"]], .All(head))?
+    let cities = ["Oslo", "Bergen", "Aarhus", "Odense", "Malmö", "Lund", "Turku", "Vaasa"]
+    for i in 1..rows {
+        let n = i.to_i64()
+        let day = xlsx_blood.Moment.of(xlsx_blood.Parts { year: 2026, month: (i % 12 + 1).to_u32(), day: (i % 28 + 1).to_u32(), hour: 0, minute: 0, second: 0, millisecond: 0 })
+        let row: Vec<Option<xlsx_blood.Content>> = [
+            .Some(.Number(xlsx_blood.Finite.whole(n))), .Some(.Text(cities[i % 8].clone())), .Some(.Text("Order ${i * 7919 % 1000003}")), if day is .Some(m) { .Some(.Moment(m)) } else { .None },
+            .Some(.Number(xlsx_blood.Finite.of((n * 37 % 100000).to_f64() / 100.0) ?? xlsx_blood.Finite.whole(0))), .Some(.Number(xlsx_blood.Finite.whole(n % 7))), .Some(.Number(xlsx_blood.Finite.whole(n % 11))),
+            .Some(.Number(xlsx_blood.Finite.whole(n % 13))), .Some(.Number(xlsx_blood.Finite.whole(n % 17))), .Some(.Formula(xlsx_blood.NewFormula { text: "SUM(F${i + 1}:I${i + 1})", result: .Some(.Number(xlsx_blood.Finite.whole(n % 7 + n % 11 + n % 13 + n % 17))) })),
+        ]
+        w.add_row(sheet, row, .Plain)?
+    }
+    w.finish()?
+}

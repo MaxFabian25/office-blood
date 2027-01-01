@@ -1,0 +1,131 @@
+/// IDs as texts, for a program that reads a deck in one step and changes it in another one, such as in a request to a server.
+///
+/// The file is the only thing that both steps need to have in common. A changed file gives other IDs, so read it again.
+namespace pptx_blood
+
+/// The ID as a text. `Deck.slide_id` of the same file takes it back.
+///
+/// ```blood
+/// fn first(deck: pptx_blood.Deck) -> str { let slides = deck.slides(); if slides.is_empty() { "" } else { slides[0].text() } }
+/// ```
+pub fn SlideId.text(s: SlideId) -> str { "slide-${s.key}-${s.part}" }
+
+/// The ID as a text. `Deck.layout_id` of the same file takes it back.
+///
+/// ```blood
+/// fn layouts(deck: pptx_blood.Deck) -> Vec<str> { [layout.id.text() for layout in deck.layouts()] }
+/// ```
+pub fn LayoutId.text(l: LayoutId) -> str { "layout-${l.key}-${l.part}" }
+
+/// The ID as a text. `Deck.shape_id` of the same file takes it back.
+///
+/// ```blood
+/// fn shapes(slide: pptx_blood.Slide) -> Vec<str> { [shape.id.text() for shape in slide.shapes] }
+/// ```
+pub fn ShapeId.text(s: ShapeId) -> str { "shape-${s.slide.key}-${s.slide.part}-${s.at}" }
+
+/// The ID as a text. `Deck.place_id` of the same file takes it back.
+///
+/// ```blood
+/// fn places(layout: pptx_blood.Layout) -> Vec<str> { [place.id.text() for place in layout.places] }
+/// ```
+pub fn PlaceId.text(p: PlaceId) -> str { "place-${p.layout.key}-${p.layout.part}-${p.at}" }
+
+/// The ID as a text. `Deck.media_id` of the same file takes it back. An SVG and the picture beside it, for programs that don't know SVG,
+/// have one ID together.
+///
+/// ```blood
+/// fn picture_of(shape: pptx_blood.Shape) -> Option<str> { if shape.holds is .Picture(picture) { .Some(picture.text()) } else { .None } }
+/// ```
+pub fn MediaId.text(m: MediaId) -> str { if m.old_form is .Some(old) { "picture-${pair_key(m.key, m.part.to_u64(), old.to_u64())}-${m.part}-$old" } else { "picture-${m.key}-${m.part}" } }
+
+/// The slide with this ID, unless the text comes from another deck or is no ID.
+///
+/// ```blood
+/// fn drop(mut deck: pptx_blood.Deck, id: str) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } { deck.delete_slide(deck.slide_id(id)?)? }
+/// ```
+pub fn Deck.slide_id(d: Deck, text: str) -> SlideId fails { ChangeRefusal } {
+    let n = numbers_of(d, text, "slide", 2, "slide")?
+    let id = SlideId { key: n[0], part: n[1].to_u32() }
+    let _ = position_of(d, id)?
+    id
+}
+
+/// The layout with this ID, unless the text comes from another deck or is no ID.
+///
+/// ```blood
+/// fn add(mut deck: pptx_blood.Deck, layout: str) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     let _ = deck.add_slide(pptx_blood.NewSlide { layout: deck.layout_id(layout)? })?
+/// }
+/// ```
+pub fn Deck.layout_id(d: Deck, text: str) -> LayoutId fails { ChangeRefusal } {
+    let n = numbers_of(d, text, "layout", 2, "layout")?
+    if !(d.parts[n[1]].role is .Layout(_)) { fail foreign("layout") }
+    LayoutId { key: n[0], part: n[1].to_u32() }
+}
+
+/// The shape with this ID, unless the text comes from another deck or is no ID. The change itself finds out whether the shape is still
+/// there.
+///
+/// ```blood
+/// fn rename(mut deck: pptx_blood.Deck, id: str, text: str) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } { deck.set_text(deck.shape_id(id)?, text)? }
+/// ```
+pub fn Deck.shape_id(d: Deck, text: str) -> ShapeId fails { ChangeRefusal } {
+    let n = numbers_of(d, text, "shape", 3, "shape")?
+    let slide = SlideId { key: n[0], part: n[1].to_u32() }
+    let _ = position_of(d, slide)?
+    ShapeId { slide, at: n[2].to_u32() }
+}
+
+/// The place with this ID, unless the text comes from another deck or is no ID.
+///
+/// ```blood
+/// fn is_on(deck: pptx_blood.Deck, place: str, layout: pptx_blood.LayoutId) -> bool fails { pptx_blood.ChangeRefusal } { deck.place_id(place)?.layout() == layout }
+/// ```
+pub fn Deck.place_id(d: Deck, text: str) -> PlaceId fails { ChangeRefusal } {
+    let n = numbers_of(d, text, "place", 3, "place")?
+    let .Layout(at) = d.parts[n[1]].role else { fail foreign("place") }
+    if n[2] >= d.layouts[at.to_u64()].layout.places.len() { fail foreign("place") }
+    PlaceId { layout: LayoutId { key: n[0], part: n[1].to_u32() }, at: n[2].to_u32() }
+}
+
+/// The picture with this ID, unless the text comes from another deck or is no ID.
+///
+/// ```blood
+/// fn bytes(deck: pptx_blood.Deck, id: str) -> Vec<u8> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } { deck.picture_bytes(deck.media_id(id)?)? }
+/// ```
+pub fn Deck.media_id(d: Deck, text: str) -> MediaId fails { ChangeRefusal } {
+    let has_old = text.split("-").len() == 4
+    let n = numbers(text, "picture", if has_old { 3 } else { 2 }, "picture")?
+    for part in n[1..n.len()] { if part >= d.parts.len() || !(d.change.content_type(d.parts[part].name) ?? "").starts_with("image/") { fail foreign("picture") } }
+    let key = d.parts[n[1]].key
+    if n[0] != if has_old { pair_key(key, n[1], n[2]) } else { key } { fail foreign("picture") }
+    MediaId { key, part: n[1].to_u32(), old_form: if has_old { .Some(n[2].to_u32()) } else { .None } }
+}
+
+/// The first number in the ID of an SVG. It changes with each of the two parts, so that nobody puts the SVG of one picture beside the old form
+/// of another one by mistake.
+priv fn pair_key(key: u64, part: u64, old: u64) -> u64 { std.hash.xxh64("$key-$part-$old", 0) }
+
+priv fn foreign(what: str) -> ChangeRefusal { refuse_change(.OtherDeck, .None, "", "This $what belongs to another deck, or its ID isn't one. A deck that was changed gives new IDs.") }
+
+/// The `count` numbers behind the first word of an ID. The first is the key, and the second a part of this deck that has it.
+priv fn numbers_of(d: Deck, text: str, word: str, count: u64, what: str) -> Vec<u64> fails { ChangeRefusal } {
+    let out = numbers(text, word, count, what)?
+    if out[1] >= d.parts.len() || d.parts[out[1]].key != out[0] { fail foreign(what) }
+    out
+}
+
+/// The `count` numbers behind the first word of a text. Each of them fits into 32 bits, except the first.
+priv fn numbers(text: str, word: str, count: u64, what: str) -> Vec<u64> fails { ChangeRefusal } {
+    // No ID is longer than this, and somebody else may have sent the text.
+    if text.len() > 80 { fail foreign(what) }
+    let pieces = text.split("-")
+    if pieces.len() != count + 1 || pieces[0] != word { fail foreign(what) }
+    let out: Vec<u64> = []
+    for i in 1..pieces.len() {
+        let n: Option<u64> = try std.num.parse_u64(pieces[i])
+        if n is .Some(n) && (i == 1 || n <= 0xffffffff) { out.push(n) } else { fail foreign(what) }
+    }
+    out
+}

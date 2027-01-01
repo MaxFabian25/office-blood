@@ -1,0 +1,296 @@
+/// Putting shapes on slides, and taking them away.
+namespace pptx_blood
+
+fn box_at(x: f64, y: f64, width: f64, height: f64) -> Option<Area> { Area.of(pt(x), pt(y), pt(width), pt(height)) }
+
+fn shape(name: str, holds: New) -> NewShape { NewShape { name: name.clone(), description: .Itself, area: box_at(1.0, 2.0, 30.0, 40.0), holds: holds.clone() } }
+
+/// Adds a shape to the first slide, and gives the refusal if there is one.
+fn put(mut d: Deck, s: NewShape) -> str {
+    try { let _ = d.add_shape(d.slides()[0], s)?; "" } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+fn drop(mut d: Deck, id: ShapeId) -> str {
+    try { d.remove_shape(id)?; "" } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+const RED: Color = .Rgb { red: 255, green: 0, blue: 16 }
+
+test "every kind of shape comes onto a slide that is there" {
+    let d = open_made(one(sp("A", p("a"))))
+    let id: Option<std.Uuid> = try std.Uuid.parse("28a47ca3-24ee-5dfa-a632-b27bcefbc15f")
+    let picture = d.add_picture(PIXEL)?
+    let line = NewShape { description: .Decorative, is_upside_down: true, ..shape("line", .Line(Stroke { color: .Theme(.Accent2), width: pt(1.5), dash: .Some(.DashDot) })) }
+    let cell = Cell { text: Text { frame: Frame { left: .Some(pt(1.0)), top: .Some(pt(2.0)), right: .Some(pt(3.0)), bottom: .Some(pt(4.0)), anchor: .Some(.Bottom) }, ..Text.plain("one") }, fill: .Some(RED) }
+    let grid = Table.of([Column { width: pt(20.0), id: .Some(7) }, Column { width: pt(10.0) }], [Row { cells: [cell, Cell { text: Text.plain("two") }], height: pt(40.0), id: .Some(9) }], true)?
+    for s in [
+        NewShape { description: .Says("says & more"), id, angle: Angle.degrees(90.0), is_mirrored: true, ..shape("T & 1", .Text(Text { frame: Frame { fit: .Some(.Overflow) }, ..Text.plain("words\nmore") })) },
+        shape("form", .Preset { preset: .Chevron, fill: .Some(RED), text: .Some(Text.plain("on it")) }), shape("bare", .Preset { preset: .Ellipse, line: .Some(Stroke { color: RED, width: pt(2.0) }) }),
+        NewShape { description: .Says("a dot"), ..shape("photo", .Picture { picture }) }, shape("grid", .Table(grid)), NewShape { angle: Angle.degrees(0.0), ..shape("G", .Group([line, shape("inner", .Group([shape("deep", .Text(Text.plain("d")))]))])) },
+    ] { assert put(mut d, s) == "" }
+    let a = saved(move d)
+    assert words_on(a.deck, 0) == "a|words\nmore|on it||(picture)|one;two;|[(cxnSp)|[d]]"
+    let shapes = slide_of(a.deck, 0).shapes
+    for s in shapes { if s.name != "A" { assert s.area == box_at(1.0, 2.0, 30.0, 40.0) } }
+    assert shapes[1].name == "T & 1" && shapes[1].description == .Some("says & more") && shapes[2].description.is_none()
+    let xml = part_text(a.file, SLIDE)
+    let place = "<a:off x=\"12700\" y=\"25400\"/><a:ext cx=\"381000\" cy=\"508000\"/>"
+    for (from, to, inside) in [
+        ("<p:cNvPr id=\"8\" name=\"T &amp; 1\"", "</p:spPr>", " descr=\"says &amp; more\"><a:extLst><a:ext uri=\"{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}\"><a16:creationId xmlns:a16=\"$A16\" id=\"{28A47CA3-24EE-5DFA-A632-B27BCEFBC15F}\"/></a:ext></a:extLst></p:cNvPr><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm rot=\"5400000\" flipH=\"1\">$place</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>"),
+        ("name=\"form\"/>", "</p:spPr>", "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>$place</a:xfrm><a:prstGeom prst=\"chevron\"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val=\"FF0010\"/></a:solidFill><a:ln><a:noFill/></a:ln>"),
+        ("name=\"bare\"/>", "</p:sp>", "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>$place</a:xfrm><a:prstGeom prst=\"ellipse\"><a:avLst/></a:prstGeom><a:noFill/><a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"FF0010\"/></a:solidFill></a:ln></p:spPr>"),
+        ("name=\"photo\" descr=\"a dot\"/>", "</p:pic>", "<p:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rId2\"/><a:srcRect l=\"12500\" t=\"0\" r=\"12500\" b=\"0\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm>$place</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>"),
+        ("name=\"grid\"/>", "<a:tc>", "<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm>$place</p:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\"><a:tbl><a:tblPr firstRow=\"1\" bandRow=\"0\"/><a:tblGrid><a:gridCol w=\"254000\"><a:extLst><a:ext uri=\"{9D8B030D-6E8A-4147-A177-3AD203B41FA5}\"><a16:colId xmlns:a16=\"$A16\" val=\"7\"/></a:ext></a:extLst></a:gridCol><a:gridCol w=\"127000\"/></a:tblGrid><a:tr h=\"508000\">"),
+        ("<a:tcPr ", "</a:tr>", "marL=\"12700\" marT=\"25400\" marR=\"38100\" marB=\"50800\" anchor=\"b\"><a:solidFill><a:srgbClr val=\"FF0010\"/></a:solidFill></a:tcPr></a:tc><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>two</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc><a:extLst><a:ext uri=\"{0D108BD9-81ED-4DB2-BD59-A6C34878D82A}\"><a16:rowId xmlns:a16=\"$A16\" val=\"9\"/></a:ext></a:extLst>"),
+        ("name=\"G\"/>", "<p:cxnSp>", "<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm>$place<a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"381000\" cy=\"508000\"/></a:xfrm></p:grpSpPr>"),
+        ("name=\"line\"", "</p:cxnSp>", "><a:extLst><a:ext uri=\"{C183D7F6-B498-43B3-948B-1728B52AA6E4}\"><adec:decorative xmlns:adec=\"$ADEC\" val=\"1\"/></a:ext></a:extLst></p:cNvPr><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm flipV=\"1\">$place</a:xfrm><a:prstGeom prst=\"line\"><a:avLst/></a:prstGeom><a:ln w=\"19050\"><a:solidFill><a:schemeClr val=\"accent2\"/></a:solidFill><a:prstDash val=\"dashDot\"/></a:ln></p:spPr>"),
+    ] { assert part_between_of(xml, from, to) == inside }
+    if shapes[5].holds is .Table(rows) { assert rows[0][0].frame == Frame { left: .Some(pt(1.0)), top: .Some(pt(2.0)), right: .Some(pt(3.0)), bottom: .Some(pt(4.0)), anchor: .Some(.Bottom) } } else { assert false }
+}
+
+test "a picture that several calls put on a slide has one relation there" {
+    let d = open_made(one(sp("A", p("a"))))
+    let picture = d.add_picture(PIXEL)?
+    for name in ["one", "two", "three"] { assert put(mut d, shape(name, .Picture { picture })) == "" }
+    let a = saved(move d)
+    assert part_text(a.file, "ppt/slides/_rels/slide1.xml.rels").split("/image\"").len() == 2 && part_text(a.file, SLIDE).split("<a:blip r:embed=\"rId2\"/>").len() == 4
+}
+
+test "the words of a new shape wrap in it or go on in one line, as they were asked to" {
+    for (wraps, word) in [(true, "square"), (false, "none")] {
+        let d = open_made(one(""))
+        assert put(mut d, shape("W", .Text(Text { frame: Frame { wraps: .Some(wraps) }, ..Text.plain("w") }))) == ""
+        assert part_text(saved(move d).file, SLIDE).contains("<a:bodyPr wrap=\"$word\"/>")
+    }
+}
+
+test "a line has the dashes that were asked for, and only the first new element declares a name" {
+    // Nothing on this slide has the prefix `a`.
+    let d = open_made(one("<?xml version=\"1.0\"?><sld xmlns=\"$P\"><cSld><spTree><nvGrpSpPr/><grpSpPr/></spTree></cSld></sld>"))
+    let kinds: Vec<(Option<Dash>, str)> = [(.None, ""), (.Some(.Solid), "<a:prstDash val=\"solid\"/>"), (.Some(.Dash), "<a:prstDash val=\"dash\"/>"), (.Some(.Dot), "<a:prstDash val=\"dot\"/>"), (.Some(.DashDot), "<a:prstDash val=\"dashDot\"/>")]
+    let lines: Vec<NewShape> = []
+    for (dash, _) in kinds { lines.push(shape("line", .Line(Stroke { color: RED, width: pt(1.0), dash }))) }
+    assert put(mut d, shape("G", .Group(lines))) == ""
+    let xml = part_text(saved(move d).file, SLIDE)
+    assert xml.split("xmlns:a=").len() == 2
+    let written = xml.split("</a:solidFill>")
+    for i in 0..kinds.len() { assert written[i + 1].starts_with("${kinds[i].1}</a:ln>") }
+}
+
+test "a new picture loses as much on each side as it is told, and a drawing stands beside a pixel for older programs" {
+    let d = open_made(one(""))
+    let (photo, drawn) = (d.add_picture(PIXEL)?, d.add_picture(std.bytes.of_str(DRAWN))?)
+    let crop = Crop { left: pct(1.0), top: pct(2.0), right: pct(3.0), bottom: pct(4.0) }
+    assert put(mut d, shape("photo", .Picture { picture: photo, crop: .Some(crop) })) == "" && put(mut d, shape("drawn", .Picture { picture: drawn })) == ""
+    let a = saved(move d)
+    let xml = part_text(a.file, SLIDE)
+    assert xml.contains("<a:srcRect l=\"1000\" t=\"2000\" r=\"3000\" b=\"4000\"/>")
+    assert part_between_of(xml, "name=\"drawn\"/>", "</p:blipFill>").contains("svgBlip") && a.changed.contains(media(std.bytes.of_str(DRAWN), "svg"))
+}
+
+test "a new shape gets a number that no other has, before what ends the list" {
+    let ends = "${sp("A", p("a"))}<p:extLst/>"
+    let two = New.Group([shape("x", .Text(Text.plain("x")))])
+    for (old, first, second) in [("7", "8", "9"), ("2147483646", "2", "3"), ("4294967295", "2", "3"), ("x", "2", "3")] {
+        let d = open_made(one(ends.replace("id=\"7\"", "id=\"$old\"")))
+        assert put(mut d, shape("G", two)) == ""
+        let xml = part_text(saved(move d).file, SLIDE)
+        assert xml.contains("<p:cNvPr id=\"$first\" name=\"G\"/>") && xml.contains("<p:cNvPr id=\"$second\" name=\"x\"/>") && xml.contains("</p:grpSp><p:extLst/>")
+    }
+    // Numbers that are taken are left out, also when the highest one can't go up.
+    let d = open_made(one("${ends.replace("id=\"7\"", "id=\"2147483646\"")}${sp("B", p("b")).replace("id=\"7\"", "id=\"3\"")}"))
+    assert put(mut d, shape("G", two)) == "" && part_text(saved(move d).file, SLIDE).contains("<p:cNvPr id=\"4\" name=\"x\"/>")
+}
+
+test "a shape fills a place of the layout, with an area of its own or without" {
+    let d = open_made(template([Page {}], ""))
+    let places = d.layouts()[0].clone().places
+    let picture = d.add_picture(PIXEL)?
+    assert put(mut d, NewShape { place: .Some(places[0].id), ..shape("T", .Text(Text.plain("t"))) }) == ""
+    assert put(mut d, NewShape { place: .Some(places[2].id), area: .None, ..shape("P", .Picture { picture }) }) == ""
+    assert put(mut d, NewShape { place: .Some(places[1].id), area: .None, ..shape("B", .Preset { preset: .Rectangle, text: .Some(Text.plain("b")) }) }) == ""
+    let shapes = slide_of(d, 0).shapes
+    assert shapes[0].place == .Some(places[0].id) && shapes[1].place == .Some(places[2].id) && shapes[2].place == .Some(places[1].id) && shapes[1].area.is_none()
+    for (place, holds, message) in [
+        (places[0].id, New.Text(Text.plain("t")), "\"X\" on slide 1 fills a place that something else fills already."), (places[3].id, New.Line(Stroke { color: RED, width: pt(1.0) }), "\"X\" on slide 1 can't fill its place, which is for words."),
+        (places[3].id, New.Picture { picture }, "\"X\" on slide 1 can't fill its place, which is for words."), (places[2].id, New.Text(Text.plain("t")), "\"X\" on slide 1 can't fill its place, which is for a picture."),
+        (PlaceId { layout: places[0].id.layout(), at: 9 }, New.Text(Text.plain("t")), "A new shape for slide 1 fills a place that its layout doesn't have."),
+    ] { assert put(mut d, NewShape { place: .Some(place), ..shape("X", holds) }) == "WRONG_PLACE: $message" }
+    assert put(mut d, shape("G", .Group([NewShape { place: .Some(places[3].id), ..shape("X", .Text(Text.plain("t"))) }]))) == "WRONG_PLACE: \"X\" on slide 1 stands in a group, and nothing in a group can fill a place."
+    let xml = part_text(saved(move d).file, SLIDE)
+    assert part_between_of(xml, "name=\"T\"/>", "</p:spPr>").starts_with("<p:cNvSpPr txBox=\"1\"/><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm>")
+    assert part_between_of(xml, "name=\"P\"/>", "<p:blipFill>") == "<p:cNvPicPr><a:picLocks noGrp=\"1\" noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr><p:ph type=\"pic\" idx=\"14\"/></p:nvPr></p:nvPicPr>" && xml.contains("</p:blipFill><p:spPr/></p:pic>")
+}
+
+test "a picture and a table go into the places of a new slide, and the places that a shape fills aren't there twice" {
+    let any = "<p:sp><p:nvSpPr><p:cNvPr id=\"9\" name=\"Any\"/><p:cNvSpPr/><p:nvPr><p:ph idx=\"16\"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"12700\" y=\"0\"/><a:ext cx=\"25400\" cy=\"12700\"/></a:xfrm></p:spPr></p:sp>"
+    let d = open_made(Made { layouts: [("L", "$PLACES$any")], ..template([], "") })
+    let layout = d.layouts()[0].clone()
+    let grid = New.Table(Table.of([Column { width: pt(2.0) }], [Row { cells: [Cell { text: Text.plain("c") }], height: pt(1.0) }], false)?)
+    let picture = d.add_picture(PIXEL)?
+    let first = d.add_slide(NewSlide { layout: layout.id, fills: [(layout.places[0].id, Text.plain("T"))], shapes: [
+        NewShape { place: .Some(layout.places[2].id), area: .None, description: .Says("one dot"), ..shape("photo", .Picture { picture }) }, NewShape { place: .Some(layout.places[4].id), area: .None, ..shape("grid", grid) }, shape("free", .Text(Text.plain("f"))),
+    ], tags: [("KEY & 1", "a \"b\"")] })?
+    let _ = d.add_slide(NewSlide { layout: layout.id, shapes: [NewShape { place: .Some(layout.places[4].id), area: .None, ..shape("photo", .Picture { picture }) }] })?
+    // The place says where the table is and how much of the picture is seen, twice as wide as high.
+    assert d.read(first)?.shapes[3].area == Area.of(pt(1.0), pt(0.0), pt(2.0), pt(1.0))
+    let a = saved(move d)
+    assert words_on(a.deck, 0) == "T||(picture)|c;|f" && words_on(a.deck, 1) == "|||(picture)"
+    assert slide_of(a.deck, 0).shapes[2].description == .Some("one dot") && slide_of(a.deck, 1).shapes[3].place == .Some(a.deck.layouts()[0].places[4].id)
+    assert part_text(a.file, "ppt/slides/slide2.xml").contains("<a:srcRect l=\"0\" t=\"25000\" r=\"0\" b=\"25000\"/>")
+    assert part_text(a.file, SLIDE).contains("</p:spTree><p:custDataLst><p:tags r:id=\"rId3\"/></p:custDataLst></p:cSld>")
+    assert part_text(a.file, "ppt/tags/tag1.xml") == "$DECLARATION<p:tagLst xmlns:p=\"$P\"><p:tag name=\"KEY &amp; 1\" val=\"a &quot;b&quot;\"/></p:tagLst>"
+}
+
+const GIF: [u8; 11] = b"GIF89a\x02\x01\x03\0\0"
+
+test "a picture says how large it is, or nothing" {
+    let jpeg: [u8; 23] = b"\xff\xd8\xff\xe0\0\x04ab\xff\xff\xc4\0\x02\xff\xc2\0\x0b\x08\0\x20\x01\x00\x01"
+    let tall = PIXEL.to_vec()
+    tall[23] = 3
+    let sizes: Vec<(Vec<u8>, f64, f64)> = [
+        (PIXEL.to_vec(), 1.0, 1.0), (tall, 1.0, 3.0), (jpeg.to_vec(), 256.0, 32.0), (jpeg[0..19].to_vec(), 0.0, 0.0), (JPEG.to_vec(), 0.0, 0.0), (GIF.to_vec(), 258.0, 3.0), (std.bytes.of_str("GIF89a"), 0.0, 0.0),
+        (std.bytes.of_str(DRAWN), 0.0, 0.0), (std.bytes.of_str(DRAWN.replace("/>", " viewBox=\"0 0, 40 10.5\" width=\"3\"/>")), 40.0, 10.5), (std.bytes.of_str(DRAWN.replace("/>", " width=\"24px\" height=\"12px\"/>")), 24.0, 12.0),
+        (std.bytes.of_str(DRAWN.replace("/>", " width=\"100%\" height=\"12\"/>")), 0.0, 12.0), (std.bytes.of_str("BM something else"), 0.0, 0.0),
+    ]
+    let d = open_file(two_pages())
+    for x in sizes { assert size_of_picture(d, new_budget(d.limits), x.0) == (x.1, x.2) }
+    // Where nobody knows the size, or the area is a line, the picture is shown as it is.
+    let d = open_made(one(""))
+    let (wide, unknown) = (d.add_picture(jpeg)?, d.add_picture(std.bytes.of_str(DRAWN))?)
+    let b = new_budget(d.limits)
+    assert middle_of(mut d, b, wide, box_at(0.0, 0.0, 32.0, 32.0))? == Crop { left: pct(43.75), right: pct(43.75) } && middle_of(mut d, b, wide, box_at(0.0, 0.0, 256.0, 16.0))? == Crop { top: pct(25.0), bottom: pct(25.0) }
+    for (picture, area) in [(unknown, box_at(0.0, 0.0, 1.0, 1.0)), (wide, box_at(0.0, 0.0, 1.0, 0.0)), (wide, box_at(0.0, 0.0, 0.0, 1.0)), (wide, .None), (wide, box_at(0.0, 0.0, 1.0, 2000000000.0))] { assert middle_of(mut d, b, picture, area)? == Crop {} }
+    // One that was in the deck before is looked at too.
+    let old = open_made(with_pictures([FIRST]))
+    if first_slide(old).shapes[0].holds is .Picture(id) { assert middle_of(mut old, new_budget(old.limits), id, box_at(0.0, 0.0, 1.0, 1.0))? == Crop {} } else { assert false }
+}
+
+test "a place for a table takes no picture, and a table in it has to know how large it is" {
+    let place = "<p:sp><p:nvSpPr><p:cNvPr id=\"9\" name=\"Grid\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"tbl\" idx=\"16\"/></p:nvPr></p:nvSpPr></p:sp>"
+    let d = open_made(Made { layouts: [("L", "$place${place.replace("id=\"9\"", "id=\"10\"").replace("\"tbl\"", "\"chart\"").replace("\"16\"", "\"17\"")}")], ..template([Page {}], "") })
+    let into = Option.Some(d.layouts()[0].places[0].id)
+    let picture = d.add_picture(PIXEL)?
+    assert put(mut d, NewShape { place: into, ..shape("X", .Picture { picture }) }) == "WRONG_PLACE: \"X\" on slide 1 can't fill its place, which is for a table."
+    let grid = NewShape { place: into, ..shape("X", table_of(1, 1, "c")) }
+    let drawn = shape("X", .Chart(NewChart { kind: .Lines, data: sales() }))
+    assert put(mut d, NewShape { place: .Some(d.layouts()[0].places[1].id), area: .None, ..drawn }) == "OUT_OF_RANGE: \"X\" on slide 1 needs an area, because the layout doesn't say how large the place for it is."
+    assert put(mut d, NewShape { area: .None, ..grid.clone() }) == "OUT_OF_RANGE: \"X\" on slide 1 needs an area, because the layout doesn't say how large the place for it is."
+    assert put(mut d, grid) == "" && words_on(d, 0) == "c;"
+}
+
+test "a shape that can't be written is refused, and the slide stays" {
+    let d = open_made(one(sp("A", p("a"))))
+    let other = open_made(one(""))
+    let foreign = other.add_picture(JPEG)?
+    let deep = shape("G", .Group([]))
+    for _ in 0..33 { deep = shape("G", .Group([deep])) }
+    let grid = New.Table(Table.of([Column { width: pt(1.0) }], [Row { cells: [Cell { text: Text.plain("\u{1}") }], height: pt(1.0) }], false)?)
+    let colored = New.Table(Table.of([Column { width: pt(1.0) }], [Row { cells: [Cell { text: Text.plain("a"), fill: .Some(.Other) }], height: pt(1.0) }], false)?)
+    let stroke = Stroke { color: RED, width: pt(1.0) }
+    let picture = d.add_picture(PIXEL)?
+    for (s, message) in [
+        (NewShape { area: .None, ..shape("X", .Group([])) }, "OUT_OF_RANGE: The new shape \"X\" has no area. Only one that fills a place of the layout can do without."), (shape("\u{1}", .Group([])), "BAD_TEXT"),
+        (NewShape { description: .Says("\u{1}"), ..shape("X", .Group([])) }, "BAD_TEXT"), (NewShape { tags: [("", "a")], ..shape("X", .Group([])) }, "BAD_TEXT: A tag has no name."), (NewShape { tags: [("a", "\u{1}")], ..shape("X", .Group([])) }, "BAD_TEXT"), (NewShape { tags: [("Key", "a"), ("KEY", "b")], ..shape("X", .Group([])) }, "BAD_TEXT: Two tags have the name \"KEY\"."),
+        (NewShape { tags: [("\u{1}", "a")], ..shape("X", .Group([])) }, "BAD_TEXT"), (shape("X", .Text(Text.plain("\u{1}"))), "BAD_TEXT"), (shape("X", .Preset { preset: .Triangle, text: .Some(Text.plain("\u{1}")) }), "BAD_TEXT"),
+        (shape("X", .Preset { preset: .Triangle, fill: .Some(.Other) }), "ONLY_READ"), (shape("X", .Preset { preset: .Triangle, line: .Some(Stroke { color: .Other, ..stroke }) }), "ONLY_READ"), (shape("X", .Line(Stroke { color: .Other, ..stroke })), "ONLY_READ"),
+        (shape("X", .Line(Stroke { width: pt(-1.0), ..stroke })), "OUT_OF_RANGE: The width of a line is -1.0 points, and PowerPoint takes 0.0 to 1584.0."), (shape("X", .Picture { picture: foreign }), "OTHER_DECK: This picture belongs to another deck."),
+        (shape("X", .Picture { picture, crop: .Some(Crop { left: pct(50.0), right: pct(50.0) }) }), "OUT_OF_RANGE: The crop of \"X\" leaves nothing of the picture."), (shape("X", .Picture { picture, crop: .Some(Crop { bottom: pct(120.0) }) }), "OUT_OF_RANGE: The crop of \"X\" leaves nothing of the picture."),
+        (NewShape { is_mirrored: true, ..shape("X", grid.clone()) }, "OUT_OF_RANGE: The table \"X\" is turned or mirrored, and PowerPoint can't do that with a table."), (NewShape { angle: Angle.degrees(1.0), ..shape("X", grid.clone()) }, "OUT_OF_RANGE"),
+        (NewShape { is_upside_down: true, ..shape("X", grid.clone()) }, "OUT_OF_RANGE"), (shape("X", grid.clone()), "BAD_TEXT"), (shape("X", colored), "ONLY_READ"), (deep, "OUT_OF_RANGE: The group \"G\" stands in more than 32 others."), (shape("G", .Group([shape("\u{1}", .Group([]))])), "BAD_TEXT"),
+    ] { let answer = put(mut d, s); assert if message.contains(":") { answer == message } else { answer.starts_with("$message: ") } }
+    assert saved(move d).changed == []
+    let signed_deck = Deck.open(signed(deck_file(one(sp("A", p("a")))))?, Limits {})?
+    assert put(mut signed_deck, shape("X", .Group([]))).starts_with("SIGNED") && drop(mut signed_deck, shape_id(signed_deck, 0)).starts_with("SIGNED")
+}
+
+test "a shape goes with what only it uses, and the IDs of the others go on meaning the same ones" {
+    let m = with_pictures([FIRST, SECOND])
+    m.pages[0].shapes.push("${sp("A", p("a"))}<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"20\" name=\"G\"/></p:nvGrpSpPr>${sp("B", p("b"))}${sp("C", p("c"))}</p:grpSp>${sp("D", p("d"))}")
+    let d = open_made(m)
+    let ids: Vec<ShapeId> = []
+    for s in first_slide(d).shapes { ids.push(s.id); if s.holds is .Group(inside) { for x in inside { ids.push(x.id) } } }
+    let slide = d.slides()[0]
+    assert drop(mut d, ids[1]) == "" && words_on(d, 0) == "(picture)|a|[b|c]|d"
+    d.set_text(ids[2], "A")?
+    d.set_text(ids[5], "C")?
+    assert words_on(d, 0) == "(picture)|A|[b|C]|d" && drop(mut d, ids[1]) == "GONE: Slide 1 doesn't have this shape any more."
+    let new = d.add_shape(slide, shape("N", .Text(Text.plain("n"))))?
+    assert drop(mut d, ids[4]) == "" && words_on(d, 0) == "(picture)|A|[C]|d|n"
+    let group = d.add_shape(slide, shape("H", .Group([shape("h", .Text(Text.plain("h")))])))?
+    d.set_text(new, "N")?
+    assert drop(mut d, ids[3]) == "" && words_on(d, 0) == "(picture)|A|d|N|[h]" && drop(mut d, ids[5]).starts_with("GONE")
+    d.set_text(ids[6], "D")?
+    assert drop(mut d, group) == "" && words_on(d, 0) == "(picture)|A|D|N"
+    let last = d.add_shape(slide, shape("L", .Text(Text.plain("l"))))?
+    d.set_text(last, "L")?
+    d.set_text(new, "m")?
+    let read = first_slide(d).shapes
+    assert read[1].id == ids[2] && read[3].id == new && read[4].id == last && words_on(d, 0) == "(picture)|A|D|m|L"
+    let a = saved(move d)
+    assert words_on(a.deck, 0) == "(picture)|A|D|m|L" && a.changed.contains("ppt/media/image2.png") && !a.changed.contains("ppt/media/image1.png")
+}
+
+test "both forms of a shape go, a line lets go of it, and one with an animation stays" {
+    let old = sp("O", p("old"))
+    let glued = "<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"30\" name=\"Line\"/><p:cNvCxnSpPr><a:stCxn id=\"40\" idx=\"0\"/><a:endCxn id=\"7\" idx=\"1\"/></p:cNvCxnSpPr></p:nvCxnSpPr></p:cxnSp>"
+    let both = "<mc:AlternateContent><mc:Choice Requires=\"a14\">${sp("N", p("new")).replace("id=\"7\"", "id=\"40\"")}</mc:Choice><mc:Fallback>${old.replace("id=\"7\"", "id=\"40\"")}</mc:Fallback></mc:AlternateContent>"
+    let d = open_made(one("$both$glued${sp("A", p("a"))}"))
+    assert drop(mut d, shape_id(d, 0)) == ""
+    let xml = part_text(saved(move d).file, SLIDE)
+    assert !xml.contains("AlternateContent") && !xml.contains("stCxn") && xml.contains("<a:endCxn id=\"7\" idx=\"1\"/>")
+    // With a second shape in the same form, only the one goes, and the old form of both.
+    let two = both.replace("</mc:Choice>", "${sp("M", p("m"))}</mc:Choice>")
+    let d = open_made(one(two))
+    assert drop(mut d, shape_id(d, 0)) == "" && words_on(d, 0) == "m" && !part_text(saved(move d).file, SLIDE).contains("old")
+    let timing = "<p:timing><p:tnLst><p:par><p:cTn><p:spTgt spid=\"7\"/></p:cTn></p:par></p:tnLst></p:timing>"
+    let d = open_made(Made { pages: [Page { shapes: "$glued${sp("A", p("a"))}", after: timing.clone() }] })
+    assert drop(mut d, shape_id(d, 1)) == "USED_ELSEWHERE: \"A\" on slide 1 takes part in an animation. Take it out of the animation in PowerPoint first." && drop(mut d, shape_id(d, 0)) == ""
+    // Two shapes with one number: the animation can mean the other one.
+    let d = open_made(Made { pages: [Page { shapes: "${sp("A", p("a"))}${sp("B", p("b"))}", after: timing }] })
+    assert drop(mut d, shape_id(d, 0)) == "" && words_on(d, 0) == "b"
+}
+
+test "a deck in the strict form gets shapes in it" {
+    let d = strict_deck()?
+    let picture = d.add_picture(PIXEL)?
+    let words = Text { frame: Frame { fit: .Some(.Shrink { letters: pct(62.5), closer: pct(20.0) }) }, ..Text.plain("t") }
+    let shapes: Vec<NewShape> = [shape("grid", table_of(1, 2, "c")), shape("photo", .Picture { picture }), NewShape { tags: [("KEY", "v")], ..shape("words", .Text(words)) }]
+    for s in shapes { assert put(mut d, s) == "" }
+    let _ = d.add_slide(NewSlide { layout: d.layouts()[0].id, shapes })?
+    let a = saved(move d)
+    assert words_on(a.deck, 0) == "a|c;c;|(picture)|t" && words_on(a.deck, 1) == "|||c;c;|(picture)|t"
+    for part in [SLIDE, "ppt/slides/slide2.xml"] {
+        // The deck that the tests make declares this name in every part.
+        let xml = part_text(a.file, part).replace("xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"", "")
+        assert xml.contains("<a:graphicData uri=\"http://purl.oclc.org/ooxml/drawingml/table\">") && xml.contains("<a:srcRect l=\"12.5%\" t=\"0.0%\" r=\"12.5%\" b=\"0.0%\"/>") && xml.contains("<a:normAutofit fontScale=\"62.5%\" lnSpcReduction=\"20.0%\"/>")
+        assert !xml.contains("openxmlformats.org/drawingml") && !xml.contains("openxmlformats.org/presentationml")
+        assert xml.contains("<p:nvPr><p:custDataLst><p:tags r:id=\"rId3\"/></p:custDataLst></p:nvPr>")
+    }
+    assert part_text(a.file, "ppt/tags/tag1.xml") == "$DECLARATION<p:tagLst xmlns:p=\"$P_STRICT\"><p:tag name=\"KEY\" val=\"v\"/></p:tagLst>"
+}
+
+test "a table has one cell for each column, and IDs that differ" {
+    let cell = Cell { text: Text.plain("a") }
+    let (column, row) = (Column { width: pt(1.0), id: .Some(1) }, Row { cells: [cell.clone()], height: pt(1.0), id: .Some(1) })
+    let short = Row { cells: [], height: pt(1.0) }
+    let wrong: Vec<(Vec<Column>, Vec<Row>, str)> = [
+        ([column], [row.clone(), short], "Row 2 of the table has 0 cells for 1 columns. Give it one for each."), ([], [row.clone()], "A table needs a column and a row."), ([column], [], "A table needs a column and a row."),
+        ([column, column], [Row { cells: [cell.clone(), cell.clone()], height: pt(1.0) }], "Two columns or two rows of the table have the ID 1."), ([column], [row.clone(), row.clone()], "Two columns or two rows of the table have the ID 1."),
+        ([Column { width: pt(-1.0) }], [row.clone()], "A side of a cell is -1.0 points, and PowerPoint takes 0.0 to 2147483647.0."),
+    ]
+    for x in wrong { if (try Table.of(x.0, x.1, false)) is .Err(refused) { assert refused.message == x.2 } else { assert false } }
+}
+
+test "an angle and a percentage stay within their bounds, and are rounded" {
+    let angles: [(f64, Option<f64>); 6] = [(-0.1, .None), (0.0, .Some(0.0)), (0.00001, .Some(1.0 / 60000.0)), (22.5, .Some(22.5)), (359.999995, .None), (360.0, .None)]
+    for (n, expected) in angles {
+        let found: Option<f64> = if Angle.degrees(n) is .Some(a) { .Some(a.to_degrees()) } else { .None }
+        assert found == expected
+    }
+    let parts: [(str, Option<f64>); 9] = [("62500", .Some(62.5)), ("62.5%", .Some(62.5)), (" 1000% ", .Some(1000.0)), ("1000.1%", .None), ("-1%", .None), ("1000000", .Some(1000.0)), ("1000001", .None), ("x", .None), ("%", .None)]
+    for (text, expected) in parts {
+        let found: Option<f64> = if parse_percent(text) is .Some(p) { .Some(p.to_f64()) } else { .None }
+        assert found == expected
+    }
+}

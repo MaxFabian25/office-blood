@@ -1,0 +1,108 @@
+/// Every limit of a workbook with changes that the dice choose: what `finish` gives opens again within it.
+namespace xlsx_blood
+
+const LIMITS: [str; 14] = ["file_bytes", "part_bytes", "all_bytes", "xml_bytes", "relation_bytes", "list_bytes", "relations", "token_bytes", "parts", "whole_bytes", "elements", "cells", "memory", "work"]
+
+/// The usual limits with `n` in place of one of them.
+fn one_limit(i: u64, n: u64) -> Limits {
+    let l = Limits {}
+    match i {
+        0 => l.package.file_bytes = n, 1 => l.package.part_bytes = n, 2 => l.package.all_bytes = n, 3 => l.package.xml_bytes = n, 4 => l.package.relation_bytes = n, 5 => l.package.list_bytes = n,
+        6 => l.package.relations = n, 7 => l.package.token_bytes = n, 8 => l.package.parts = n, 9 => l.package.whole_bytes = n, 10 => l.package.elements = n, 11 => l.cells = n, 12 => l.memory = n, _ => l.work = n,
+    }
+    l
+}
+
+/// A workbook with everything that an edit can make longer.
+fn full_book() -> Vec<u8> {
+    let rows = "<row r=\"40\"><c r=\"A40\" s=\"1\"><v>1</v></c><c r=\"B40\" t=\"s\"><v>0</v></c><c r=\"C40\"><f t=\"shared\" si=\"0\" ref=\"C40:C41\">A40+1</f><v>2</v></c></row><row r=\"41\"><c r=\"C41\"><f t=\"shared\" si=\"0\"/><v>2</v></c></row>"
+    let m = orders(rows, "", "")
+    m.after = "<definedNames><definedName name=\"Rate\">Data!$$A$$40</definedName></definedNames>"
+    file_of(with(move m, shared_texts("<si><t>shared text</t></si>")))
+}
+
+/// A list of changes that the dice say. Each of them is possible.
+fn any_steps(seed: u64) -> Vec<str> {
+    let dice = Dice { state: seed }
+    let out: Vec<str> = []
+    for k in 0..1 + dice.roll(7) {
+        let (place, n) = ("${["F", "G", "AB"][dice.roll(3)]}${1 + dice.roll(30)}", dice.roll(200))
+        out.push(match dice.roll(10) {
+            0 => "number $place $n", 1 => "text $place ${"t &".repeat(n)}", 2 => "formula $place =SUM(A1:A$n)*Rate", 3 => "bold $place", 4 => "format $place 0.${"0".repeat(1 + n % 20)}", 5 | 6 => "append Orders $n|2",
+            7 => "day $place", 8 => "spill $place =A1:A2", _ => "sheet S$k ${"n".repeat(n % 20)}",
+        }.trim())
+    }
+    out
+}
+
+fn changed_with(file: Vec<u8>, steps: Vec<str>, limits: Limits) -> Vec<u8> fails { FileRefusal, ChangeRefusal } {
+    let book = Book.open(file.clone(), limits)?
+    if steps[0].starts_with("rename ") { return book.rename_columns([Rename { table: "Orders", column: "Qty", name: steps[0][7..steps[0].len()].clone() }], EditOptions {})?.file.clone() }
+    let e = Edit.of(move book)?
+    let sheet = e.book().sheets()[0]
+    for step in steps { change(mut e, step, mut sheet)? }
+    e.finish(EditOptions {})?.file.clone()
+}
+
+/// Each sheet has its share of the work by its length, so a sheet that is added can leave too little for the formulas of another one. Whether
+/// that is so, only reading all of them could say. The workbook opens all the same.
+fn is_whole(file: Vec<u8>, limits: Limits) -> str {
+    let usual = Limits {}
+    try { if limits.work == usual.work { let _ = read_through(file.clone(), limits)? }; let b = Book.open(file.clone(), limits)?; let _ = b.tables()?; "" } catch { FileRefusal { message, .. } => message }
+}
+
+/// With the smallest value of a limit that a change is taken within, the finished file has to be read whole, when the first file is.
+/// Gives what went wrong.
+fn hold_to(i: u64) -> str {
+    let file = full_book()
+    let (least, enough): (u64, u64) = (0, 4194304)
+    while least < enough { let middle = (least + enough) / 2; if is_whole(file, one_limit(i, middle)) == "" { enough = middle } else { least = middle + 1 } }
+    let (wrong, made): (str, u64) = ("", 0)
+    for seed in 0..20u64 {
+        let steps: Vec<str> = if seed % 5 == 4 { ["rename ${"c".repeat(1 + 13 * seed % 250)}"] } else { any_steps(100 * i + seed) }
+        let (from, to): (u64, u64) = (least, 4194304)
+        let last: Option<Vec<u8>> = .None
+        let first: Option<Vec<u8>> = try changed_with(file, steps, Limits {})
+        // A cell of an array can be where the dice put another one.
+        if first.is_none() { continue }
+        made += 1
+        while from < to {
+            let middle = (from + to) / 2
+            let done: Option<Vec<u8>> = try changed_with(file, steps, one_limit(i, middle))
+            if done is .Some(out) { to = middle; last = .Some(out) } else { from = middle + 1 }
+        }
+        let .Some(out) = last else { continue }
+        let said = is_whole(out, one_limit(i, from))
+        if said.len() > 0 { wrong.push("${opc.short("$steps")} with ${opc.grouped(from)}: $said\n") }
+    }
+    if made < 14 { wrong.push("only $made of the changes can be made\n") }
+    if wrong.len() > 0 { dbg(wrong.clone()); "${LIMITS[i]}: $wrong" } else { "" }
+}
+
+test "a workbook that was changed opens again within file_bytes" { assert hold_to(0) == "" }
+
+test "a workbook that was changed opens again within part_bytes" { assert hold_to(1) == "" }
+
+test "a workbook that was changed opens again within all_bytes" { assert hold_to(2) == "" }
+
+test "a workbook that was changed opens again within xml_bytes" { assert hold_to(3) == "" }
+
+test "a workbook that was changed opens again within relation_bytes" { assert hold_to(4) == "" }
+
+test "a workbook that was changed opens again within list_bytes" { assert hold_to(5) == "" }
+
+test "a workbook that was changed opens again within relations" { assert hold_to(6) == "" }
+
+test "a workbook that was changed opens again within token_bytes" { assert hold_to(7) == "" }
+
+test "a workbook that was changed opens again within parts" { assert hold_to(8) == "" }
+
+test "a workbook that was changed opens again within whole_bytes" { assert hold_to(9) == "" }
+
+test "a workbook that was changed opens again within elements" { assert hold_to(10) == "" }
+
+test "a workbook that was changed opens again within cells" { assert hold_to(11) == "" }
+
+test "a workbook that was changed opens again within memory" { assert hold_to(12) == "" }
+
+test "a workbook that was changed opens again within work" { assert hold_to(13) == "" }

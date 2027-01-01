@@ -1,0 +1,85 @@
+/// Sections, which group the slides in PowerPoint's list.
+namespace pptx_blood
+
+/// Starts a section at a slide. It goes as far as the next one, and slides that are added behind its last one belong to it. When a
+/// section starts there already, it gets the new name, and it keeps its ID when a zoom shows it. In a deck without sections, those before
+/// the slide get one named "Default Section", as in PowerPoint.
+///
+/// ```blood
+/// fn split(mut deck: pptx_blood.Deck, slide: pptx_blood.SlideId) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } { deck.start_section(slide, "Appendix")? }
+/// ```
+pub fn Deck.start_section(mut d: Deck, slide: SlideId, name: str, id: Option<std.Uuid> = .None) fails { FileRefusal, ChangeRefusal } {
+    let k = d.known
+    let at = position_to_change(d, slide)?
+    let number = at.to_u32() + 1
+    check_unsigned(d)?
+    check_text(name, .Some(number), "")?
+    let b = new_budget(d.limits)
+    if id.is_some() { read_zooms(mut d, b)? }
+    let w = work_on_main(d, b, number)?
+    d.made = std.hash.xxh64(name, std.hash.xxh64("section $number", d.made))
+    let own = id ?? std.Uuid { hi: d.made & 0xffffffffffff0fff | 0x4000, lo: std.hash.xxh64(name, d.made) >> 2 | 0x8000000000000000 }
+    let members = members_in(w.t, k)
+    let me = member_of(members, d.slides[at].number)
+    settle(d, b)?
+    let x = new_draft()
+    if me is .Some(me) {
+        let list = w.t.parent(me)
+        let section: Option<opc.Element> = if list is .Some(list) { w.t.parent(list) } else { .None }
+        settle(d, b)?
+        let .Some(list) = list else { return }
+        let .Some(section) = section else { return }
+        let inside = w.t.children(list)
+        if inside.next() == .Some(me) {
+            w.cuts.set_attribute(w.t, section, "name", name)
+            let old = section_shown(plain(w.t, section, "id") ?? "")
+            if id.is_some() && zoom_on(d, old, 0xffffffff).is_none() { w.cuts.set_attribute(w.t, section, "id", uuid_xml(own)) }
+        } else {
+            // This slide and those behind it go over to the new one.
+            let around = w.t.parent(section) ?? section
+            let p = w.t.pen(around).p14
+            open_section(b, mut x, p, name, own)
+            x.paste_rest(w.t, me, around)
+            close_section(b, mut x, p)
+            let ((from, _), (_, to)) = (w.t.place(me), w.t.place_inside(list))
+            w.cuts.cut(w.t, from, to)
+            w.cuts.put_behind(w.t, section, x)
+        }
+    } else {
+        for m in members { if m.1 > 0 { fail refuse(d, b, w, .WrongPlace, "is in none of the sections of this deck. PowerPoint puts it into one when it saves the deck.")? } }
+        // Sections can all be empty, and then their list takes the new ones.
+        let old = find_sections(w.t, k)
+        let extensions = w.t.child(w.t.root(), k.p, "extLst")
+        let pen = w.t.pen(old ?? extensions ?? w.t.root())
+        let p = pen.p14
+        if old.is_none() {
+            if extensions.is_none() { x.put(b, "<${pen.p}extLst${pen.names}>") }
+            x.put(b, "<${pen.p}ext${pen.names} uri=\"{521415D9-36F7-43E2-AB2F-B90AF26B5E84}\"><${p.prefix}sectionLst${p.names}>")
+        }
+        // Only the first element declares names.
+        let inner = Name { prefix: p.prefix.clone(), names: if old.is_none() { "" } else { p.names.clone() } }
+        if at > 0 { open_section(b, mut x, inner, "Default Section", std.Uuid { hi: own.hi ^ 1, lo: own.lo }) }
+        for i in 0..d.slides.len() {
+            if i == at { if at > 0 { close_section(b, mut x, inner) }; open_section(b, mut x, inner, name, own) }
+            x.put(b, "<${p.prefix}sldId id=\"${d.slides[i].number}\"/>")
+        }
+        close_section(b, mut x, inner)
+        if old is .Some(old) { w.cuts.append(w.t, old, x) } else {
+            x.put(b, "</${p.prefix}sectionLst></${pen.p}ext>")
+            if extensions is .Some(list) { w.cuts.append(w.t, list, x) } else { x.put(b, "</${pen.p}extLst>"); w.cuts.append(w.t, w.t.root(), x) }
+        }
+    }
+    let slides = d.slides.clone()
+    keep_main(mut d, b, w, slides)?
+}
+
+/// The list of sections, which can be there without any slide in it.
+priv fn find_sections(t: PartXml, k: Known) -> Option<opc.Element> {
+    let all = t.inside(t.root())
+    while all.next() is .Some(e) { if t.is(e, k.p14, "sectionLst") { return .Some(e) } }
+    .None
+}
+
+priv fn open_section(b: Budget, mut x: Draft, p: Name, name: str, id: std.Uuid) { x.put(b, "<${p.prefix}section${p.names} name=\"${opc.escape_attribute(name)}\" id=\"${uuid_xml(id)}\"><${p.prefix}sldIdLst>") }
+
+priv fn close_section(b: Budget, mut x: Draft, p: Name) { x.put(b, "</${p.prefix}sldIdLst></${p.prefix}section>") }

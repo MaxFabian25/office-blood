@@ -1,0 +1,89 @@
+/// Slides that are made from a layout.
+namespace pptx_blood
+
+/// A slide to add. What it doesn't fill stays empty, and nobody sees an empty place in a show.
+@derive(Eq, Show)
+pub struct NewSlide {
+    pub layout: LayoutId
+    /// The words for places of the layout.
+    pub fills: Vec<(PlaceId, Text)> = []
+    /// Everything else, above the places, with the lowest first. One with a `place` stands for that place.
+    pub shapes: Vec<NewShape> = []
+    pub notes: Option<Text> = .None
+    pub transition: Option<Transition> = .None
+    /// Names and values for programs. PowerPoint keeps them and shows them nowhere.
+    pub tags: Vec<(str, str)> = []
+}
+
+/// Adds a slide behind the last one. It gets every place of its layout but those for the date, the footer and the slide number, which it
+/// gets when they are filled. `Deck.move_slide` puts it elsewhere.
+///
+/// ```blood
+/// /// A slide for each region, in the first layout of the company's template.
+/// fn regions(mut deck: pptx_blood.Deck, names: Vec<str>) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     let layout = deck.layouts()[0].clone()
+///     for name in names {
+///         let slide = pptx_blood.NewSlide { layout: layout.id }
+///         for place in layout.places { if place.kind is .Title { slide.fills.push((place.id, pptx_blood.Text.plain(name))) } }
+///         let _ = deck.add_slide(slide)?
+///     }
+/// }
+/// ```
+pub fn Deck.add_slide(mut d: Deck, slide: NewSlide) -> SlideId fails { FileRefusal, ChangeRefusal } {
+    let id = slide.layout
+    let known = d.layouts.get_cloned(if id.part.to_u64() < d.parts.len() && d.parts[id.part.to_u64()].role is .Layout(at) { at.to_u64() } else { d.layouts.len() })
+    let layout = if known is .Some(l) && l.layout.id == id { l.layout.clone() } else { fail refuse_change(.OtherDeck, .None, "", "This layout belongs to another deck.") }
+    check_unsigned(d)?
+    let number = d.slides.len().to_u32() + 1
+    if slide.transition == .Some(.Other) { fail refuse_change(.OnlyRead, .Some(number), "", "A new slide can't get the transition \"Other\". It stands for one that this version can't write.") }
+    if slide.notes is .Some(notes) { check_text_of(d, notes, .Some(number), "")? }
+    check_tags(slide.tags, .Some(number), "")?
+    let filled = Vec.filled<bool>(layout.places.len(), false)
+    // Which of the texts goes into each place.
+    let texts = Vec.filled<Option<u64>>(filled.len(), .None)
+    for i in 0..slide.fills.len() {
+        let place = slide.fills[i].0
+        let name = if place.layout == id && place.at.to_u64() < filled.len() { layout.places[place.at.to_u64()].name.clone() } else { "" }
+        check_shape(d, in_place(place, name, slide.fills[i].1), .Some(id), mut filled, number, 0)?
+        texts[place.at.to_u64()] = .Some(i)
+    }
+    for s in slide.shapes { check_shape(d, s, .Some(id), mut filled, number, 0)? }
+    let b = new_budget(d.limits)
+    read_ways(mut d)?
+    // A slide can turn out too large, or the deck can lack what notes need, when its part is there already.
+    let before = begin(mut d)
+    try { add_slide_parts(mut d, b, id, layout, slide, filled, texts, number)? } catch {
+        FileRefusal { code, part, at, message } => { take_back(mut d, before); fail FileRefusal { code, part, at, message } },
+        ChangeRefusal { code, slide, shape, message } => { take_back(mut d, before); fail ChangeRefusal { code, slide, shape, message } },
+    }
+}
+
+priv fn add_slide_parts(mut d: Deck, b: Budget, id: LayoutId, layout: Layout, slide: NewSlide, filled: Vec<bool>, texts: Vec<Option<u64>>, number: u32) -> SlideId fails { FileRefusal, ChangeRefusal } {
+    let part = add_part(mut d, "ppt/slides/slide1.xml", "${TYPES}presentationml.slide+xml", b"")?
+    let _ = relate(mut d, part, "slideLayout", id.part)?
+    let (page, master): (Option<u32>, Option<str>) = (.None, .None)
+    if slide.notes.is_some() { let (new, id) = new_notes(mut d, part)?; page = .Some(new); master = id }
+    let canvas = new_canvas(part, number, own_pen(d))
+    canvas.places = marks_xml(d, b, id)?
+    canvas.xml.put(b, "$DECLARATION<p:sld ${names_of(d)} xmlns:c=\"${if d.is_strict { C_STRICT } else { C }}\" xmlns:a16=\"$A16\" xmlns:adec=\"$ADEC\"><p:cSld><p:spTree>$ROOT")
+    for i in 0..filled.len() {
+        let place = layout.places[i]
+        if texts[i] is .Some(k) { push_shape(mut d, b, mut canvas, in_place(place.id, place.name, slide.fills[k].1))?; continue }
+        // The slide shows the prompt of a place without words. What is at its foot comes only when somebody asks for it.
+        if !filled[i] && !(place.kind is .Date | .Footer | .SlideNumber) { push_shape(mut d, b, mut canvas, in_place(place.id, place.name, Text { paragraphs: [] }))? }
+    }
+    for s in slide.shapes { push_shape(mut d, b, mut canvas, s)? }
+    canvas.xml.put(b, "</p:spTree>${tags_xml(mut d, part, canvas.pen, slide.tags)?}</p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>")
+    // What nobody could read never gets into a deck.
+    let xml = new_xml(d, b, name_of(d, part), canvas.xml)?.take()
+    d.made = std.hash.xxh64(xml, d.made)
+    d.parts[part.to_u64()].key = d.made
+    hold(mut d, part, xml)?
+    let new = SlideId { key: d.made, part }
+    if slide.notes is .Some(notes) && page is .Some(page) { fill_notes(mut d, b, new, page, notes, number)? }
+    if slide.transition.is_some() { put_transition(mut d, b, work_on(d, b, new, number)?, slide.transition)? }
+    if is_much(d.limits, size_of_slide(d, part, Map.new<u32, u64>())?) { try_slide(d, part)? }
+    enter(mut d, b, part, if d.slides.is_empty() { .None } else { .Some(d.slides.len() - 1) }, master)?
+}
+
+priv fn in_place(place: PlaceId, name: str, text: Text) -> NewShape { NewShape { name: name.clone(), description: .Itself, area: .None, holds: .Text(text.clone()), place: .Some(place) } }

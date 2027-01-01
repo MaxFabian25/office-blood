@@ -1,0 +1,170 @@
+/// Files for the tests, written by hand so that they can lie.
+namespace opc.tests
+
+/// How a record gives its sizes: in its header, or in a descriptor behind its bytes in one of four forms.
+@derive(Copy, Eq) enum Sizes { InHeader, Signed, Bare, SignedWide, BareWide }
+
+struct Item {
+    name: Vec<u8>
+    data: Vec<u8>
+    stored: bool = false
+    /// Packed bytes that were made by hand.
+    raw: Option<Vec<u8>> = .None
+    sizes: Sizes = .InHeader
+    /// All sizes and the place are in Zip64 fields.
+    wide: bool = false
+    comment: str = ""
+    /// A second name in an extra field, in the record and in the directory.
+    other_name: str = ""
+    listed_name: str = ""
+}
+
+fn item(name: str, data: str) -> Item { Item { name: std.bytes.of_str(name), data: std.bytes.of_str(data) } }
+fn stored(name: str, data: str) -> Item { Item { stored: true, ..item(name, data) } }
+
+/// An archive of these records. With `wide_end`, its end is written for Zip64 as well.
+fn archive_with(items: Vec<Item>, wide_end: bool, comment: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let directory: Vec<u8> = []
+    for x in items {
+        let place = out.len()
+        let raw = match x.raw {
+            .Some(bytes) => bytes.clone(),
+            .None => if x.stored { x.data.clone() } else { std.compress.deflate.deflate(x.data) },
+        }
+        let crc = std.hash.crc32(x.data)
+        let late = x.sizes != .InHeader
+        let flags: u16 = if late { 0x0808 } else { 0x0800 }
+        let method: u16 = if x.stored { 0 } else { 8 }
+        for end in [false, true] {
+            let head: Vec<u8> = []
+            if end { head.push_u32_le(0x02014b50); head.push_u16_le(20) } else { head.push_u32_le(0x04034b50) }
+            head.push_u16_le(if x.wide { 45 } else { 20 })
+            head.push_u16_le(flags)
+            head.push_u16_le(method)
+            head.push_u32_le(0x5a21_6b3c)
+            head.push_u32_le(if late && !end { 0 } else { crc })
+            let hidden = late && !end
+            head.push_u32_le(if hidden { 0 } else if x.wide { 0xffffffff } else { raw.len().to_u32() })
+            head.push_u32_le(if hidden { 0 } else if x.wide { 0xffffffff } else { x.data.len().to_u32() })
+            head.push_u16_le(x.name.len().to_u16())
+            // An unknown extra field comes first, as other programs write them.
+            let extra: Vec<u8> = [0x55, 0x54, 1, 0, 7]
+            if x.wide && !hidden {
+                extra.push_u16_le(1)
+                extra.push_u16_le(if end { 24 } else { 16 })
+                extra.push_u64_le(x.data.len())
+                extra.push_u64_le(raw.len())
+                if end { extra.push_u64_le(place) }
+            }
+            let other: [u8] = if end { x.listed_name } else { x.other_name }
+            if other.len > 0 {
+                extra.push_u16_le(0x7075)
+                extra.push_u16_le(other.len.to_u16() + 5)
+                extra.push(1)
+                extra.push_u32_le(std.hash.crc32(x.name))
+                extra.push_bytes(other)
+            }
+            head.push_u16_le(extra.len().to_u16())
+            if end {
+                head.push_u16_le(x.comment.len().to_u16())
+                head.push_u16_le(0)
+                head.push_u16_le(0)
+                head.push_u32_le(0)
+                head.push_u32_le(if x.wide { 0xffffffff } else { place.to_u32() })
+            }
+            head.push_bytes(x.name)
+            head.push_bytes(extra)
+            if end { head.push_bytes(x.comment); directory.push_bytes(head) } else { out.push_bytes(head) }
+        }
+        out.push_bytes(raw)
+        if late {
+            if x.sizes == .Signed || x.sizes == .SignedWide { out.push_u32_le(0x08074b50) }
+            out.push_u32_le(crc)
+            if x.sizes == .Signed || x.sizes == .Bare { out.push_u32_le(raw.len().to_u32()); out.push_u32_le(x.data.len().to_u32()) }
+            else { out.push_u64_le(raw.len()); out.push_u64_le(x.data.len()) }
+        }
+    }
+    let from = out.len()
+    out.push_bytes(directory)
+    let end64 = out.len()
+    if wide_end {
+        out.push_u32_le(0x06064b50)
+        out.push_u64_le(44)
+        out.push_u16_le(45)
+        out.push_u16_le(45)
+        out.push_u64_le(0)
+        out.push_u64_le(items.len())
+        out.push_u64_le(items.len())
+        out.push_u64_le(directory.len())
+        out.push_u64_le(from)
+        out.push_u32_le(0x07064b50)
+        out.push_u32_le(0)
+        out.push_u64_le(end64)
+        out.push_u32_le(1)
+    }
+    out.push_u32_le(0x06054b50)
+    out.push_u32_le(0)
+    let count: u16 = if wide_end { 0xffff } else { items.len().to_u16() }
+    out.push_u16_le(count)
+    out.push_u16_le(count)
+    out.push_u32_le(if wide_end { 0xffffffff } else { directory.len().to_u32() })
+    out.push_u32_le(if wide_end { 0xffffffff } else { from.to_u32() })
+    out.push_u16_le(comment.len().to_u16())
+    out.push_bytes(comment)
+    out
+}
+
+const TYPES: str = "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/></Types>"
+const RELATIONS: str = "http://schemas.openxmlformats.org/package/2006/relationships"
+const OFFICE: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+const SHEET: str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+fn relations(inner: str) -> str { "<Relationships xmlns=\"$RELATIONS\">$inner</Relationships>" }
+fn relation(id: str, kind: str, target: str) -> str { "<Relationship Id=\"$id\" Type=\"$OFFICE/$kind\" Target=\"$target\"/>" }
+
+/// The smallest file with a main part, and what a test adds to it.
+fn book(move more: Vec<Item>) -> Vec<Item> {
+    let out = [
+        item("[Content_Types].xml", TYPES), item("_rels/.rels", relations(relation("rId1", "officeDocument", "xl/workbook.xml"))),
+        item("xl/workbook.xml", "<workbook xmlns=\"$SHEET\"/>"),
+    ]
+    for x in move more { out.push(x) }
+    out
+}
+
+fn file_of(move more: Vec<Item>) -> Vec<u8> { archive_with(book(move more), false, "") }
+
+fn open(move file: Vec<u8>) -> opc.Package fails { opc.Refused } { opc.Package.open(move file, opc.Limits {})? }
+
+fn named(text: str) -> opc.PartName { opc.PartName.parse(text) ?? opc.PartName.root() }
+
+fn text_of(package: opc.Package, part: str) -> str fails { opc.Refused } { std.text.from_utf8_lossy(package.bytes(named(part))?) }
+
+/// The sentence of the refusal, or `read` when the file is read with every part in it.
+fn whole(move file: Vec<u8>, limits: opc.Limits) -> str {
+    match try read_all(move file, limits) { .Ok(_) => "read", .Err(refused) => refused.message() }
+}
+
+fn read_all(move file: Vec<u8>, limits: opc.Limits) -> u64 fails { opc.Refused } {
+    let package = opc.Package.open(move file, limits)?
+    let sum: u64 = 0
+    for name in package.parts() { sum += package.bytes(name)?.len() }
+    sum
+}
+
+/// Where `needle` starts for the `nth` time, counted from 0.
+fn at_nth(file: Vec<u8>, needle: [u8], nth: u64) -> u64 {
+    let at = std.bytes.find(file, 0, file.len(), needle)
+    for _ in 0..nth { at = std.bytes.find(file, at + 1, file.len(), needle) }
+    at
+}
+
+/// Numbers that look random and are the same in every run.
+struct Dice { state: u64 }
+
+fn Dice.roll(mut d: Dice, below: u64) -> u64 {
+    let r = std.rand.seeded(d.state)
+    defer d.state = r.state
+    r.below(below)
+}

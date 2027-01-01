@@ -1,0 +1,330 @@
+/// Reads slides, layouts and pictures.
+namespace pptx_blood
+
+/// What one call has read already, so that it reads no part twice. `layout` is the place of the slide's layout in `Deck.layouts`.
+priv struct Reading { slide: SlideId, layout: Option<u32>, charts: Map<u32, Option<ChartData>>, count: u32 }
+
+/// A slide as it is now, with the changes so far.
+///
+/// ```blood
+/// /// The words on a slide, also those in groups and tables.
+/// fn words(deck: pptx_blood.Deck, slide: pptx_blood.SlideId) -> Vec<str> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     let out: Vec<str> = []
+///     for shape in deck.read(slide)?.shapes { collect(shape, mut out) }
+///     out
+/// }
+/// fn collect(shape: pptx_blood.Shape, mut out: Vec<str>) {
+///     match shape.holds {
+///         .Text(text) => out.push(text.words()),
+///         .Table(rows) => for row in rows { for cell in row { out.push(cell.words()) } },
+///         .Group(inside) => for s in inside { collect(s, mut out) },
+///         _ => {},
+///     }
+/// }
+/// ```
+pub fn Deck.read(d: Deck, slide: SlideId) -> Slide fails { FileRefusal, ChangeRefusal } {
+    let _ = position_of(d, slide)?
+    read_slide(d, new_budget(d.limits), slide)?
+}
+
+priv fn read_slide(d: Deck, b: Budget, slide: SlideId) -> Slide fails { FileRefusal } {
+    let k = d.known
+    let part = name_of(d, slide.part)
+    let t = slide_xml(d, b, part)?
+    let relations = relations_of(d, part)?
+    let s = Source { deck: d, relations }
+    let layout = layout_of(d, relations)
+    let reading = Reading { slide, layout: place_of_layout(d, layout), charts: Map.new<u32, Option<ChartData>>(), count: 0 }
+    let out = Slide { id: slide, layout, is_hidden: !says_yes(plain(t, t.root(), "show") ?? "1"), shapes: [], notes: .None, transition: read_transition(t, k), has_animation: has_animation(t, k) }
+    if t.follow(t.root(), k.p, ["cSld", "spTree"]) is .Some(tree) { out.shapes = read_shapes(s, t, tree, mut reading)? }
+    if part_for(d, relations, "notesSlide") is .Some(notes) { out.notes = read_notes(d, b, name_of(d, notes))? }
+    settle(d, b)?
+    out
+}
+
+/// The layout of a slide. PowerPoint writes no slide without one, but other programs open such a slide.
+priv fn layout_of(d: Deck, relations: opc.Relations) -> Option<LayoutId> {
+    let part = part_for(d, relations, "slideLayout")?
+    if d.parts[part.to_u64()].role is .Layout(_) { .Some(LayoutId { key: d.parts[part.to_u64()].key, part }) } else { .None }
+}
+
+/// Where a layout is in `Deck.layouts`.
+priv fn place_of_layout(d: Deck, layout: Option<LayoutId>) -> Option<u32> { if d.parts[layout?.part.to_u64()].role is .Layout(at) { .Some(at) } else { .None } }
+
+/// The part that the first relation of a kind leads to.
+priv fn part_for(d: Deck, relations: opc.Relations, kind: str) -> Option<u32> {
+    let r = relations.first(kind)?
+    if r.target is .Part(name) { find_part(d, name) } else { .None }
+}
+
+priv fn slide_xml(d: Deck, b: Budget, part: opc.PartName) -> PartXml from { b } fails { FileRefusal } {
+    let t = xml_of(d, b, part)?
+    check_slide(d, part, t)?
+    t
+}
+
+priv fn check_slide(d: Deck, part: opc.PartName, t: PartXml) fails { FileRefusal } { if !t.is(t.root(), d.known.p, "sld") { fail bad_part(part.text(), 0, "its first element isn't <sld>") } }
+
+// ---- Shapes
+
+priv const SHAPES: [str; 6] = ["sp", "pic", "graphicFrame", "grpSp", "cxnSp", "contentPart"]
+
+/// The shapes directly inside a slide or a group. Where the file offers two forms of one, this is the one that PowerPoint shows.
+priv fn shapes_in(t: PartXml, k: Known, group: opc.Element) -> Vec<opc.Element> {
+    let out: Vec<opc.Element> = []
+    let children = t.children(group)
+    while children.next() is .Some(e) {
+        let .Some(at) = chosen(t, k, e) else { continue }
+        if at == e { if is_shape(t, k, e) { out.push(e) }; continue }
+        let inside = t.children(at)
+        while inside.next() is .Some(x) { if is_shape(t, k, x) { out.push(x) } }
+    }
+    out
+}
+
+priv fn is_shape(t: PartXml, k: Known, e: opc.Element) -> bool { t.space(e) == k.p && is_among(SHAPES, as_text(t.name(e))) }
+
+/// The place of a shape in its slide counts each shape in the order of the file, and those of a group behind the group.
+priv fn read_shapes(s: Source, t: PartXml, group: opc.Element, mut reading: Reading) -> Vec<Shape> fails { FileRefusal } {
+    let all = shapes_in(t, s.deck.known, group)
+    let out = Vec.with_capacity<Shape>(all.len())
+    for e in all { out.push(read_shape(s, t, e, mut reading)?) }
+    out
+}
+
+priv fn read_shape(s: Source, t: PartXml, e: opc.Element, mut reading: Reading) -> Shape fails { FileRefusal } {
+    let k = s.deck.known
+    let _ = t.budget.look(ITEM)
+    if s.deck.gone.lookup(reading.slide.part) is .Some(gone) { while gone.contains(reading.count) { reading.count += 1 } }
+    let id = ShapeId { slide: reading.slide, at: reading.count }
+    reading.count += 1
+    let out = Shape { id, name: "", description: .None, area: read_area(t, k, e), kind: .None, place: .None, holds: .Other(as_text(t.name(e))) }
+    if about(t, k, e) is .Some(properties) {
+        out.name = plain(t, properties, "name") ?? ""
+        out.description = plain(t, properties, "descr")
+    }
+    if place_mark(t, k, e) is .Some(mark) {
+        out.kind = .Some(kind_of_place(t, mark))
+        if reading.layout is .Some(at) { out.place = matching(t.budget, s.deck.layouts[at.to_u64()], mark_of(t, mark)) }
+    }
+    match as_text(t.name(e)) {
+        "sp" => out.holds = .Text(if t.child(e, k.p, "txBody") is .Some(body) { read_text(s, t, body) } else { Text { paragraphs: [] } }),
+        "pic" => out.holds = read_picture(s, t, e),
+        "graphicFrame" => out.holds = read_frame(s, t, e, mut reading)?,
+        "grpSp" => out.holds = .Group(read_shapes(s, t, e, mut reading)?),
+        _ => {},
+    }
+    out
+}
+
+/// `<p:cNvPr>`, which has the name of a shape. It stands in the first element of each kind of shape.
+priv fn about(t: PartXml, k: Known, e: opc.Element) -> Option<opc.Element> { t.child(first_child(t, e)?, k.p, "cNvPr") }
+
+priv fn first_child(t: PartXml, e: opc.Element) -> Option<opc.Element> { let children = t.children(e); children.next() }
+
+/// `<p:ph>`, which says which place of the layout a shape fills.
+priv fn place_mark(t: PartXml, k: Known, e: opc.Element) -> Option<opc.Element> { t.follow(first_child(t, e)?, k.p, ["nvPr", "ph"]) }
+
+priv fn read_area(t: PartXml, k: Known, shape: opc.Element) -> Option<Area> {
+    let frame = if t.is(shape, k.p, "graphicFrame") { t.child(shape, k.p, "xfrm")? } else {
+        let look = t.child(shape, k.p, "spPr") ?? t.child(shape, k.p, "grpSpPr")?
+        t.child(look, k.a, "xfrm")?
+    }
+    let (off, size) = (t.child(frame, k.a, "off")?, t.child(frame, k.a, "ext")?)
+    Area.of(read_length(t, off, "x")?, read_length(t, off, "y")?, read_length(t, size, "cx")?, read_length(t, size, "cy")?)
+}
+
+priv fn read_length(t: PartXml, e: opc.Element, name: str) -> Option<Length> { parse_length(plain(t, e, name)?) }
+
+priv fn read_picture(s: Source, t: PartXml, e: opc.Element) -> Holds {
+    let k = s.deck.known
+    if media_kind(t, k, e) is .Some(kind) { return .Other(kind) }
+    let .Some(blip) = picture_of(t, k, e) else { return .Other("pic") }
+    let .Some(shown) = image_part(s, t, blip) else { return .Other("pic") }
+    let inside = t.inside(blip)
+    while inside.next() is .Some(x) {
+        if t.is(x, k.svg, "svgBlip") && image_part(s, t, x) is .Some(svg) { return .Picture(MediaId { key: s.deck.parts[svg.to_u64()].key, part: svg, old_form: .Some(shown) }) }
+    }
+    .Picture(MediaId { key: s.deck.parts[shown.to_u64()].key, part: shown, old_form: .None })
+}
+
+/// What a frame plays, unless it only shows a picture.
+priv fn media_kind(t: PartXml, k: Known, pic: opc.Element) -> Option<str> {
+    let inside = t.children(t.child(first_child(t, pic)?, k.p, "nvPr")?)
+    while inside.next() is .Some(x) {
+        if t.is(x, k.a, "videoFile") || t.is(x, k.a, "quickTimeFile") { return .Some("video") }
+        if t.is(x, k.a, "audioFile") || t.is(x, k.a, "wavAudioFile") || t.is(x, k.a, "audioCd") { return .Some("audio") }
+    }
+    .None
+}
+
+/// The part that `r:embed` leads to.
+priv fn image_part(s: Source, t: PartXml, e: opc.Element) -> Option<u32> {
+    let r = s.relations.by_id(t.attribute(e, s.deck.known.r, "embed")?)?
+    if r.target is .Part(name) { find_part(s.deck, name) } else { .None }
+}
+
+/// `<a:blip>` of a picture. On a Mac, PowerPoint can put a PDF beside it as the new form, and other programs show the old one.
+priv fn picture_of(t: PartXml, k: Known, pic: opc.Element) -> Option<opc.Element> {
+    if t.child(pic, k.p, "blipFill") is .Some(fill) { return t.child(fill, k.a, "blip") }
+    let old = t.follow(pic, k.mc, ["AlternateContent", "Fallback"])?
+    t.child(t.child(old, k.p, "blipFill")?, k.a, "blip")
+}
+
+priv fn read_frame(s: Source, t: PartXml, e: opc.Element, mut reading: Reading) -> Holds fails { FileRefusal } {
+    let k = s.deck.known
+    let .Some(data) = t.follow(e, k.a, ["graphic", "graphicData"]) else { return .Other("graphicFrame") }
+    let kind = last_step(plain(t, data, "uri") ?? "")
+    if t.child(data, k.a, "tbl") is .Some(table) { return .Table(read_table(s, t, table)) }
+    let .Some(chart) = t.child(data, k.c, "chart") else { return .Other(kind) }
+    let .Some(r) = s.relations.by_id(t.attribute(chart, k.r, "id") ?? "") else { return .Chart(.None) }
+    let .Part(name) = r.target else { return .Chart(.None) }
+    let .Some(part) = find_part(s.deck, name) else { return .Chart(.None) }
+    // Several frames can show one chart.
+    if reading.charts.lookup(part) is .Some(known) {
+        return .Chart(if known is .Some(data) && !t.budget.write(size_of(data)) { .None } else { known.clone() })
+    }
+    let t = xml_of(s.deck, t.budget, name)?
+    let data = read_chart(t, k, s.deck.limits, name.text())?
+    reading.charts.insert(part, data.clone())
+    .Chart(data)
+}
+
+priv fn read_table(s: Source, t: PartXml, table: opc.Element) -> Vec<Vec<Text>> {
+    let k = s.deck.known
+    let out = Vec.with_capacity<Vec<Text>>(count_in(t, table, k.a, "tr"))
+    let rows = t.children(table)
+    while rows.next() is .Some(row) {
+        if !t.is(row, k.a, "tr") { continue }
+        let _ = t.budget.look(ITEM)
+        let line = Vec.with_capacity<Text>(count_in(t, row, k.a, "tc"))
+        let cells = t.children(row)
+        while cells.next() is .Some(cell) {
+            if !t.is(cell, k.a, "tc") { continue }
+            let _ = t.budget.look(ITEM)
+            let text = if t.child(cell, k.a, "txBody") is .Some(body) { read_text(s, t, body) } else { Text { paragraphs: [] } }
+            // A cell says itself how its words stand in it.
+            text.frame = if t.child(cell, k.a, "tcPr") is .Some(e) {
+                Frame { left: read_length(t, e, "marL"), top: read_length(t, e, "marT"), right: read_length(t, e, "marR"), bottom: read_length(t, e, "marB"), anchor: anchor_of(plain(t, e, "anchor")) }
+            } else { Frame {} }
+            line.push(text)
+        }
+        out.push(line)
+    }
+    out
+}
+
+/// The words of the notes, which stand in the place for text on their page.
+priv fn read_notes(d: Deck, b: Budget, part: opc.PartName) -> Option<Text> fails { FileRefusal } {
+    let t = xml_of(d, b, part)?
+    let relations = relations_of(d, part)?
+    let .Some(body) = notes_body(t, d.known) else { return .None }
+    let .Some(body) = t.child(body, d.known.p, "txBody") else { return .None }
+    .Some(read_text(Source { deck: d, relations }, t, body))
+}
+
+priv fn notes_body(t: PartXml, k: Known) -> Option<opc.Element> {
+    let tree = t.follow(t.root(), k.p, ["cSld", "spTree"])?
+    for e in shapes_in(t, k, tree) { if place_mark(t, k, e) is .Some(mark) && plain(t, mark, "type") == .Some("body") { return .Some(e) } }
+    .None
+}
+
+// ---- Transition and animation
+
+/// The transition of a slide, in the form that PowerPoint shows: `<p:transition>` and what stands in it.
+priv fn find_transition(t: PartXml, k: Known) -> Option<opc.Element> {
+    let children = t.children(t.root())
+    while children.next() is .Some(e) {
+        let .Some(at) = chosen(t, k, e) else { continue }
+        if t.is(at, k.p, "transition") { return .Some(at) }
+        if at != e && t.child(at, k.p, "transition") is .Some(inside) { return .Some(inside) }
+    }
+    .None
+}
+
+/// `.None` also for a transition that only says when the next slide comes.
+priv fn read_transition(t: PartXml, k: Known) -> Option<Transition> {
+    let effect = effect_of(t, k, find_transition(t, k)?)?
+    .Some(match as_text(t.name(effect)) { "fade" => .Fade, "push" => .Push, "wipe" => .Wipe, "cut" => .Cut, "morph" => .Morph, _ => .Other })
+}
+
+priv fn effect_of(t: PartXml, k: Known, transition: opc.Element) -> Option<opc.Element> {
+    let children = t.children(transition)
+    while children.next() is .Some(e) { if !t.is(e, k.p, "sndAc") && !t.is(e, k.p, "extLst") { return .Some(e) } }
+    .None
+}
+
+/// PowerPoint leaves the first step of an animation behind when somebody takes the last effect away, so one step alone is none.
+priv fn has_animation(t: PartXml, k: Known) -> bool {
+    let .Some(timing) = t.child(t.root(), k.p, "timing") else { return false }
+    let steps: u64 = 0
+    let all = t.inside(timing)
+    while all.next() is .Some(e) { if t.is(e, k.p, "cTn") { steps += 1; if steps > 1 { return true } } }
+    false
+}
+
+// ---- Layouts
+
+/// The type and the number of a place, which is how a slide names one.
+@derive(Copy, Eq)
+priv struct Mark { kind: PlaceKind, number: u64 }
+
+priv fn kind_of_place(t: PartXml, mark: opc.Element) -> PlaceKind {
+    match plain(t, mark, "type") ?? "obj" {
+        "title" | "ctrTitle" => .Title, "subTitle" => .Subtitle, "body" => .Body, "obj" => .Any, "pic" => .Picture, "tbl" => .Table, "chart" => .Chart, "media" => .Media,
+        "dt" => .Date, "ftr" => .Footer, "sldNum" => .SlideNumber, _ => .Other,
+    }
+}
+
+priv fn mark_of(t: PartXml, mark: opc.Element) -> Mark { Mark { kind: kind_of_place(t, mark), number: number(plain(t, mark, "idx")) ?? 0 } }
+
+/// The place that a shape fills: the one of its kind with its number, then the one with its number alone, because a picture can fill a
+/// place for anything. A title and the lines at the foot of a slide are found by their kind, because a layout has one of each.
+priv fn matching(b: Budget, known: KnownLayout, mark: Mark) -> Option<PlaceId> {
+    let count = known.marks.len()
+    if !b.walk(1 + 3 * count) { return .None }
+    for i in 0..count { if known.marks[i] == mark { return .Some(known.layout.places[i].id) } }
+    for i in 0..count { if mark.number > 0 && known.marks[i].number == mark.number { return .Some(known.layout.places[i].id) } }
+    if !(mark.kind is .Title | .Subtitle | .Date | .Footer | .SlideNumber) { return .None }
+    for i in 0..count { if known.marks[i].kind == mark.kind { return .Some(known.layout.places[i].id) } }
+    .None
+}
+
+/// The layouts of the deck with the places that they keep free, in the order in which PowerPoint shows them.
+///
+/// ```blood
+/// fn named(deck: pptx_blood.Deck, name: str) -> Option<pptx_blood.LayoutId> {
+///     for layout in deck.layouts() { if layout.name == name { return .Some(layout.id) } }
+///     .None
+/// }
+/// ```
+pub fn Deck.layouts(d: Deck) -> Vec<Layout> { [l.layout.clone() for l in d.layouts] }
+
+priv fn read_layout(d: Deck, b: Budget, id: LayoutId) -> KnownLayout fails { FileRefusal } {
+    let k = d.known
+    let t = xml_of(d, b, name_of(d, id.part))?
+    let out = KnownLayout { layout: Layout { id, name: "", places: [] }, marks: [] }
+    let .Some(slide) = t.child(t.root(), k.p, "cSld") else { return out }
+    out.layout.name = plain(t, slide, "name") ?? ""
+    let .Some(tree) = t.child(slide, k.p, "spTree") else { return out }
+    for e in shapes_in(t, k, tree) {
+        let .Some(mark) = place_mark(t, k, e) else { continue }
+        let name = if about(t, k, e) is .Some(properties) { plain(t, properties, "name") ?? "" } else { "" }
+        out.layout.places.push(Place { id: PlaceId { layout: id, at: out.marks.len().to_u32() }, name, kind: kind_of_place(t, mark), area: read_area(t, k, e) })
+        out.marks.push(mark_of(t, mark))
+    }
+    out
+}
+
+/// The bytes of a picture, as PNG, JPEG or whatever the file has.
+///
+/// ```blood
+/// fn first_picture(deck: pptx_blood.Deck, slide: pptx_blood.SlideId) -> Vec<u8> fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     for shape in deck.read(slide)?.shapes { if shape.holds is .Picture(picture) { return deck.picture_bytes(picture)? } }
+///     []
+/// }
+/// ```
+pub fn Deck.picture_bytes(d: Deck, picture: MediaId) -> Vec<u8> fails { FileRefusal, ChangeRefusal } {
+    if picture.part.to_u64() >= d.parts.len() || d.parts[picture.part.to_u64()].key != picture.key { fail refuse_change(.OtherDeck, .None, "", "This picture belongs to another deck.") }
+    checked(try d.change.bytes(name_of(d, picture.part)))?
+}

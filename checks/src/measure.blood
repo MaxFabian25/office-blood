@@ -1,0 +1,111 @@
+/// Times the parts of the work on the largest part of a file.
+namespace checks.measure
+
+fn largest(package: opc.Package) -> opc.PartName fails { opc.Refused } {
+    let best = package.main_part()?
+    for name in package.parts() { if package.size(name)? > package.size(best)? { best = name.clone() } }
+    best
+}
+
+/// Goes through a sheet the way that a reader of cells does: every attribute of every cell, and every text in it.
+fn cells(package: opc.Package, part: opc.PartName) -> (u64, u64) fails { opc.Refused } {
+    let spaces = opc.Spaces.new()
+    let main = spaces.add("http://schemas.openxmlformats.org/spreadsheetml/2006/main")
+    let c = package.cursor(part, spaces)?
+    let text = std.bytes.Bytes.new()
+    let (cells, bytes): (u64, u64) = (0, 0)
+    let inside = false
+    loop {
+        match c.next()? {
+            .Open { space, .. } => {
+                if space != main { continue }
+                if c.name_is("c") {
+                    cells += 1
+                    let attributes = c.attributes()
+                    while attributes.next() is .Some(a) { bytes += a.raw().len + a.name().len }
+                } else { inside = c.name_is("v") }
+            },
+            .Text { .. } => if inside { text.clear(); c.text(mut text); bytes += text.len() },
+            .Close { .. } => inside = false,
+            .End => return (cells, bytes),
+        }
+    }
+}
+
+/// What a program counts that looks at every value.
+struct Tally { cells: u64, numbers: u64, sum: f64, texts: u64, bytes: u64 }
+
+/// Every value of every sheet, one after the other.
+fn by_cell(book: xlsx_blood.Book) -> Tally fails { xlsx_blood.FileRefusal } {
+    let t = Tally { cells: 0, numbers: 0, sum: 0.0, texts: 0, bytes: 0 }
+    for sheet in book.sheets() {
+        let cells = book.cells(sheet)?
+        while cells.next()? is .Some(cell) {
+            t.cells += 1
+            match cell.value { .Some(.Number(n)) => { t.numbers += 1; t.sum += n.value() }, .Some(.Text(text)) => { t.texts += 1; t.bytes += text.len() }, _ => {} }
+        }
+    }
+    t
+}
+
+/// The same in columns, where a shared text is only a number.
+fn by_batch(book: xlsx_blood.Book) -> Tally fails { xlsx_blood.FileRefusal } {
+    let t = Tally { cells: 0, numbers: 0, sum: 0.0, texts: 0, bytes: 0 }
+    let batch = xlsx_blood.Batch.new()
+    for sheet in book.sheets() {
+        let cells = book.cells(sheet)?
+        while cells.next_batch(8192, mut batch)? {
+            t.cells += batch.kinds.len()
+            for i in 0..batch.kinds.len() {
+                match batch.kinds[i] & 127 { 1 => { t.numbers += 1; t.sum += batch.values[i] }, 2 => t.texts += 1, 3 => { t.texts += 1; t.bytes += batch.lengths[i].to_u64() }, _ => {} }
+            }
+        }
+    }
+    t
+}
+
+fn read(what: str, move file: Vec<u8>) -> str fails { xlsx_blood.FileRefusal } {
+    let book = xlsx_blood.Book.open(move file, xlsx_blood.Limits {})?
+    let t = if what == "book" { by_cell(book)? } else { by_batch(book)? }
+    "${t.cells} cells, ${t.numbers} numbers with the sum ${t.sum}, ${t.texts} texts of ${t.bytes} bytes"
+}
+
+/// Reads every cell of a workbook, or puts one number into its first sheet and writes it.
+pub fn workbook(what: str, move file: Vec<u8>) -> str {
+    let start = std.perf.now_ns()
+    let result = if what != "edit" { match try read(what, move file) { .Ok(line) => line, .Err(r) => r.message.clone() } } else {
+        let step = checks.edit.Step { kind: "number", sheet: "", place: "B2", text: "4.5" }
+        let (after, done) = checks.edit.edited(move file, checks.edit.Job { file: "", leave: false, protected: false, steps: [step] })
+        if done.refused.len() > 0 { done.refused } else { "${after.len()} bytes" }
+    }
+    "$what: ${(std.perf.now_ns() - start) / 1000000} ms, $result"
+}
+
+pub fn run(what: str, move file: Vec<u8>) -> str fails { opc.Refused } {
+    let start = std.perf.now_ns()
+    let package = opc.Package.open(move file, opc.Limits {})?
+    let part = largest(package)?
+    let opened = std.perf.now_ns()
+    let result = match what {
+        "cells" => { let (n, bytes) = cells(package, part)?; "$n cells, $bytes bytes in them" },
+        "unpack" => "${package.bytes(part)?.len()} bytes",
+        "pack" => {
+            let plain = package.bytes(part)?
+            opened = std.perf.now_ns()
+            "${plain.len()} bytes packed to ${opc.pack(plain, .Deflated).len()}, in the file ${package.packed(part)?.len()}"
+        },
+        "std" => {
+            let plain = package.bytes(part)?
+            opened = std.perf.now_ns()
+            "${plain.len()} bytes packed by std at level 3 to ${std.compress.deflate.deflate_level(plain, 3).len()}"
+        },
+        _ => {
+            let c = opc.Change.of(move package)
+            let bytes = c.before().bytes(part)?
+            c.replace(part, bytes)?
+            "${c.finish()?.len()} bytes"
+        },
+    }
+    let end = std.perf.now_ns()
+    "$what ${part.text()}: opened in ${(opened - start) / 1000} µs, ${(end - opened) / 1000000} ms, $result"
+}

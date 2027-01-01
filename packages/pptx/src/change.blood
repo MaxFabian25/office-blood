@@ -1,0 +1,450 @@
+/// What every change needs: the XML of a part as it is now, new parts and their relations, and the checks before anything changes.
+namespace pptx_blood
+
+/// A slide or another part in the middle of a change. Nothing reaches the deck before `keep`, so a refusal leaves it as it was.
+priv struct Work {
+    slide: SlideId
+    /// As PowerPoint shows it.
+    number: u32
+    /// The name of the shape that the change is about, for a refusal.
+    shape: str
+    t: PartXml
+    cuts: Changes
+    /// The IDs of relations that the change may have left without a use.
+    loose: Vec<str>
+    /// By the place where an element starts: whether PowerPoint shows it, as far as the forms around it say. Many paragraphs can stand in
+    /// one form, so each element around them is looked at once.
+    shown: Map<u64, bool>
+    /// The things with several forms whose other forms went.
+    dropped: Set<u64>
+    /// How many bytes `stands_alone` has looked through.
+    looked: u64
+}
+
+/// Begins a change to one slide.
+priv fn start_work(mut d: Deck, b: Budget, slide: SlideId) -> Work from { b } fails { FileRefusal, ChangeRefusal } {
+    let w = start_work_at(d, b, slide, position_to_change(d, slide)?)?
+    read_ways(mut d)?
+    w
+}
+
+/// The same for a slide whose position is known, in a call that looks through several. It has to call `read_ways` itself.
+priv fn start_work_at(d: Deck, b: Budget, slide: SlideId, at: u64) -> Work from { b } fails { FileRefusal, ChangeRefusal } {
+    check_unsigned(d)?
+    let w = work_on(d, b, slide, at.to_u32() + 1)?
+    check_slide(d, name_of(d, slide.part), w.t)?
+    w
+}
+
+/// The same for notes and other parts that belong to a slide.
+priv fn work_on(d: Deck, b: Budget, slide: SlideId, number: u32) -> Work from { b } fails { FileRefusal } { Work { slide, number, shape: "", t: xml_of(d, b, name_of(d, slide.part))?, cuts: no_changes(), loose: [], shown: Map.new<u64, bool>(), dropped: Set.new<u64>(), looked: 0 } }
+
+/// A change to the presentation itself, which lists the slides.
+priv fn work_on_main(d: Deck, b: Budget, number: u32) -> Work from { b } fails { FileRefusal } { work_on(d, b, SlideId { key: 0, part: find_part(d, d.main) ?? 0 }, number)? }
+
+/// A part after its change, and the IDs of the relations that it doesn't use any more.
+priv struct Changed { part: u32, form: Form, unused: Vec<str> }
+
+priv enum Form { Plain(Vec<u8>), Packed(opc.Packed) }
+
+/// Makes the change, and reads what came out.
+priv fn finish_work(d: Deck, b: Budget, move w: Work) -> Changed fails { FileRefusal } {
+    let part = w.slide.part
+    let (now, loose) = read_back(d, b, w)?
+    changed_part(d, b, part, now, loose)?
+}
+
+/// The first half of that, for a change that looks whether what it wrote is there.
+priv fn read_back(d: Deck, b: Budget, move w: Work) -> (PartXml, Vec<str>) from { b } fails { FileRefusal } {
+    let Work { slide, t, cuts, loose, .. } = move w
+    (xml_after(d, b, name_of(d, slide.part), move t, move cuts)?, loose)
+}
+
+priv fn changed_part(d: Deck, b: Budget, part: u32, move now: PartXml, loose: Vec<str>) -> Changed fails { FileRefusal } {
+    let unused: Vec<str> = []
+    if loose.len() > 0 {
+        let relations = relations_of(d, name_of(d, part))?
+        let is_used = Vec.filled<bool>(relations.all().len, false)
+        for id in now.values_in(now.root(), d.known.r) { if relations.place(id) is .Some(at) { is_used[at] = true } }
+        for id in loose { if relations.place(id) is .Some(at) && !is_used[at] { is_used[at] = true; unused.push(id.clone()) } }
+    }
+    settle(d, b)?
+    Changed { part, form: .Plain(now.take()), unused }
+}
+
+/// A change that nobody would find again isn't kept. No file is known that leads here.
+priv fn not_found(d: Deck, part: u32) -> FileRefusal { let name = name_of(d, part); bad_part(name.text(), 0, "a change to it couldn't be read back, so it wasn't made") }
+
+/// Keeps a change to the presentation, whose list of slides has to be this one afterwards.
+priv fn keep_main(mut d: Deck, b: Budget, move w: Work, slides: Vec<Entry>) fails { FileRefusal } {
+    let part = w.slide.part
+    let (now, loose) = read_back(d, b, w)?
+    let listed = slides_in(now, d.known)
+    settle(d, b)?
+    let is_right = listed.len() == slides.len()
+    for i in 0..std.num.min(listed.len(), slides.len()) { if listed[i].1 != slides[i].number.to_u64() || listed[i].2 != slides[i].relation { is_right = false } }
+    if !is_right { fail not_found(d, part) }
+    let done = changed_part(d, b, part, now, loose)?
+    keep(mut d, done)?
+    d.slides = slides.clone()
+}
+
+/// The XML of a part that was changed just now.
+priv fn plain_form(move c: Changed) -> Vec<u8> { match move c.form { .Plain(xml) => move xml, .Packed(_) => [] } }
+
+/// Gives a changed part to the deck.
+priv fn keep(mut d: Deck, move c: Changed) fails { FileRefusal } { let all: Vec<Changed> = []; all.push(move c); keep_all(mut d, Waiting { all, plain: 0 })? }
+
+// ---- Taking back what a refused call did
+
+/// What the deck had before a call that adds parts or relations. Such a call changes what was there last, all of it together, so a refusal
+/// only has to take away what is new.
+priv struct Before { parts: u64, made: u64 }
+
+priv fn begin(mut d: Deck) -> Before { d.fresh.clear(); Before { parts: d.parts.len(), made: d.made } }
+
+/// Takes the parts and relations away that a call added before it was refused. A new relation then gets the next ID.
+priv fn take_back(mut d: Deck, before: Before) {
+    let old: Vec<(opc.PartName, Vec<str>)> = []
+    let place = std.BTreeMap.new<u32, u64>()
+    for (part, id) in d.fresh {
+        d.ways[part.to_u64()] = .None
+        // The relations of a new part go with it.
+        if part.to_u64() >= before.parts { continue }
+        if place.get_cloned(part) is .Some(k) { old[k].1.push(id.clone()) } else { place.insert(part, old.len()); old.push((name_of(d, part), [id.clone()])) }
+    }
+    let _ = try d.change.unrelate_each(old)
+    d.fresh.clear()
+    let _ = try d.change.remove_all([d.parts[i].name.clone() for i in before.parts..d.parts.len()])
+    for i in before.parts..d.parts.len() {
+        if d.open.remove(i.to_u32()) is .Some(xml) { d.open_bytes -= xml.len() }
+        let _ = d.shows_as.remove(i.to_u32())
+        let _ = d.sizes.remove(i.to_u32())
+    }
+    d.by_name.retain { part => part.to_u64() < before.parts }
+    d.media.retain { x => x.1.to_u64() < before.parts }
+    d.parts.truncate(before.parts)
+    d.ways.truncate(before.parts)
+    d.made = before.made
+}
+
+/// Changes to many parts, which get into the deck together. Of `plain` bytes there are at most as many as a deck holds, and the parts
+/// behind them wait packed.
+priv struct Waiting { all: Vec<Changed>, plain: u64 }
+
+priv fn wait(mut d: Deck, mut w: Waiting, move c: Changed) fails { FileRefusal } {
+    if c.form is .Plain(xml) && w.plain + xml.len() > d.limits.repeated { let one: Vec<Changed> = []; one.push(move c); check_readable(mut d, one)?; c = one.pop() ?? Changed { part: 0, form: .Plain([]), unused: [] } }
+    let Changed { part, form, unused } = move c
+    let form = match move form {
+        .Plain(xml) => if w.plain + xml.len() > d.limits.repeated { Form.Packed(checked(try d.change.pack_for(name_of(d, part), xml))?) } else { w.plain += xml.len(); Form.Plain(move xml) },
+        .Packed(packed) => Form.Packed(move packed),
+    }
+    w.all.push(Changed { part, form, unused })
+}
+
+/// What the unused relations led to goes at the end, unless something else leads there.
+priv fn keep_all(mut d: Deck, move w: Waiting) fails { FileRefusal } {
+    let Waiting { all, .. } = move w
+    check_readable(mut d, all)?
+    let has_room: Result<(), opc.Refused> = try d.change.reserve(room_for(d, all))
+    if has_room.is_err() {
+        // They can still fit, because nobody knows how short XML gets before it is packed.
+        let packed: Vec<Changed> = []
+        for c in move all {
+            let Changed { part, form, unused } = move c
+            let form = match move form { .Plain(xml) => Form.Packed(checked(try d.change.pack_for(name_of(d, part), xml))?), .Packed(p) => Form.Packed(move p) }
+            packed.push(Changed { part, form, unused })
+        }
+        all = move packed
+        checked(try d.change.reserve(room_for(d, all)))?
+    }
+    // With the room reserved, only this can still be refused, and then nothing has changed.
+    checked(try d.change.unrelate_each([(name_of(d, c.part), c.unused.clone()) for c in all if c.unused.len() > 0]))?
+    for c in move all {
+        let Changed { part, form, unused } = move c
+        if unused.len() > 0 {
+            d.ways[part.to_u64()] = .None
+            d.has_loose = true
+        }
+        match move form {
+            .Plain(xml) => hold(mut d, part, move xml)?,
+            .Packed(packed) => {
+                if d.open.remove(part) is .Some(old) { d.open_bytes -= old.len() }
+                checked(try d.change.replace_packed(name_of(d, part), move packed))?
+            },
+        }
+    }
+}
+
+// ---- Whether the finished deck can be read
+
+/// Refuses a change after which nobody could read a slide or open the deck, because that takes more than one call may. Small parts are
+/// fine without a look, and a slide that took too much before the change may stay so, or nobody could make it smaller.
+priv fn check_readable(mut d: Deck, all: Vec<Changed>) fails { FileRefusal } {
+    let slides: Set<u32> = Set.new<u32>()
+    // `wait` has tried what is packed already, so that counts only for what is read again.
+    let (sizes, every) = (Map.new<u32, u64>(), Map.new<u32, u64>())
+    for c in all { match c.form { .Plain(xml) => { sizes.insert(c.part, xml.len()); every.insert(c.part, xml.len()) }, .Packed(p) => every.insert(c.part, p.size()) } }
+    let (has_main, is_repeated) = (false, false)
+    for part in every.keys_view() {
+        if d.parts[part.to_u64()].role is .Shared { is_repeated = true }
+        if d.parts[part.to_u64()].role is .Slide { let times: u64 = 0; for s in d.slides { if s.part == part { times += 1 } }; if times > 1 { is_repeated = true } }
+    }
+    for part in sizes.keys_view() {
+        match d.parts[part.to_u64()].role {
+            .Slide => if is_much(d.limits, size_of_slide(d, part, sizes)?) { let _ = slides.insert(part) },
+            .Used | .Shared => for s in slide_parts(d) { if leads_to(d, s.to_u64(), part) && is_much(d.limits, size_of_slide(d, s, sizes)?) { let _ = slides.insert(s) } },
+            _ => if d.parts[part.to_u64()].name == d.main { has_main = is_much(d.limits, sizes.get_cloned(part) ?? 0) || d.opening.steps > d.limits.elements || d.opening.bytes > d.limits.repeated / 2 },
+        }
+    }
+    if is_repeated {
+        // The deck was opened within this limit, so it was fine before.
+        if read_again(d, every)? > d.limits.repeated { fail refuse_file(.TooLarge, "", 0, "With this change, nobody could open the deck any more. Its slides stand in its list or share notes and charts so often that reading each slide would unpack more than ${opc.grouped(d.limits.repeated)} bytes again. `Limits.repeated` allows more.") }
+    }
+    if !has_main && slides.len() == 0 { return }
+    for c in all { if c.form is .Plain(xml) { d.trial.insert(c.part, xml.clone()) } }
+    let tried: Result<(), FileRefusal> = try try_reading(d, has_main, slides)
+    d.trial.clear()
+    if tried is .Err(refused) {
+        let before: Result<(), FileRefusal> = try try_reading(d, has_main, slides)
+        if before is .Ok(_) { fail refused }
+    }
+}
+
+priv fn try_reading(d: Deck, has_main: bool, slides: Set<u32>) fails { FileRefusal } {
+    if has_main { try_opening(d)? }
+    for part in slides.items_view() { try_slide(d, part)? }
+}
+
+/// Reads a slide as whoever has the finished deck would.
+priv fn try_slide(d: Deck, part: u32) fails { FileRefusal } {
+    let at: Option<u64> = .None
+    for i in 0..d.slides.len() { if d.slides[i].part == part { at = .Some(i); break } }
+    let done = try read_slide(d, new_budget(d.limits), SlideId { key: 0, part })
+    if done is .Err(refused) && refused.code == .TooLarge { fail refuse_file(.TooLarge, name_of(d, part).text(), 0, "With this change, nobody could read slide ${(at ?? d.slides.len()) + 1} any more. ${refused.message}") }
+}
+
+/// Looks through the presentation as `Deck.open` does.
+priv fn try_opening(d: Deck) fails { FileRefusal } {
+    let b = new_budget(d.limits)
+    let done: Result<(), FileRefusal> = try {
+        let t = xml_of(d, b, d.main)?
+        let _ = slides_in(t, d.known)
+        let _ = masters_in(t, d.known)
+        let _ = b.spend(d.opening)
+        settle(d, b)?
+    }
+    if done is .Err(refused) && refused.code == .TooLarge { fail refuse_file(.TooLarge, d.main.text(), 0, "With this change, nobody could open the deck any more. ${refused.message}") }
+}
+
+/// What `Deck.open` counts for slides that stand in the list more than once, and for notes and charts that several of them show.
+priv fn read_again(d: Deck, sizes: Map<u32, u64>) -> u64 fails { FileRefusal } {
+    let out: u64 = 0
+    let is_seen = Vec.filled<bool>(d.parts.len(), false)
+    for s in d.slides {
+        if is_seen[s.part.to_u64()] { out += size_of_slide(d, s.part, sizes)? + 1; continue }
+        is_seen[s.part.to_u64()] = true
+        let targets = if d.ways[s.part.to_u64()] is .Some(targets) { targets.clone() } else { targets_of(d, relations_of(d, name_of(d, s.part))?) }
+        targets.sort()
+        targets.dedup()
+        for to in targets {
+            if !(d.parts[to.to_u64()].role is .Used | .Shared) { continue }
+            if is_seen[to.to_u64()] { out += size_now(d, to, sizes)? }
+            is_seen[to.to_u64()] = true
+        }
+    }
+    out
+}
+
+/// How many bytes of XML reading a slide takes, with other sizes for some parts.
+priv fn size_of_slide(d: Deck, slide: u32, sizes: Map<u32, u64>) -> u64 fails { FileRefusal } {
+    let out = size_now(d, slide, sizes)?
+    let targets = if d.ways[slide.to_u64()] is .Some(targets) { targets.clone() } else { targets_of(d, relations_of(d, name_of(d, slide))?) }
+    for to in targets { if d.parts[to.to_u64()].role is .Used | .Shared { out += size_now(d, to, sizes)? } }
+    out
+}
+
+priv fn size_now(d: Deck, part: u32, sizes: Map<u32, u64>) -> u64 fails { FileRefusal } {
+    if sizes.get_cloned(part) is .Some(size) { return size }
+    if d.open.lookup(part) is .Some(xml) { xml.len() } else { checked(try d.change.size(name_of(d, part)))? }
+}
+
+priv fn room_for(d: Deck, all: Vec<Changed>) -> Vec<(opc.PartName, u64, u64)> {
+    let room: Vec<(opc.PartName, u64, u64)> = []
+    for c in all {
+        let (size, packed) = match c.form { .Plain(xml) => (xml.len(), opc.most_packed(xml.len())), .Packed(p) => (p.size(), p.len()) }
+        room.push((name_of(d, c.part), size, packed))
+    }
+    room
+}
+
+/// Nobody but its author can sign a deck again, and PowerPoint calls the signature of a changed one invalid.
+priv fn check_unsigned(d: Deck) fails { ChangeRefusal } {
+    if d.is_signed { fail refuse_change(.Signed, .None, "", "This deck is signed, and any change would break the signature. Remove it in PowerPoint first.") }
+}
+
+priv const SIGNATURE: str = "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin"
+
+/// The shape with this place, which counts as `read_shapes` does, and also those that went.
+priv fn find_shape(d: Deck, b: Budget, mut w: Work, shape: ShapeId) -> opc.Element fails { FileRefusal, ChangeRefusal } {
+    let k = d.known
+    let left = shape.at
+    let tree = w.t.follow(w.t.root(), k.p, ["cSld", "spTree"]) ?? w.t.root()
+    let went = false
+    if d.gone.lookup(shape.slide.part) is .Some(gone) { for at in gone.items() { if at < shape.at { left -= 1 }; if at == shape.at { went = true } } }
+    let found: Option<opc.Element> = if went { .None } else { shape_at(w.t, k, tree, mut left) }
+    settle(d, b)?
+    let e = found ?? fail refuse_change(.Gone, .Some(w.number), "", "Slide ${w.number} doesn't have this shape any more.")
+    if about(w.t, k, e) is .Some(properties) { w.shape = plain(w.t, properties, "name") ?? "" }
+    e
+}
+
+priv fn shape_at(t: PartXml, k: Known, group: opc.Element, mut left: u32) -> Option<opc.Element> {
+    for e in shapes_in(t, k, group) {
+        if left == 0 { return .Some(e) }
+        left -= 1
+        if t.is(e, k.p, "grpSp") && shape_at(t, k, e, mut left) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+/// Why a change can't be made to the slide. What the slide doesn't have can also be what the call didn't get to, and then that is the reason.
+priv fn refuse(d: Deck, b: Budget, w: Work, code: ChangeCode, what: str) -> ChangeRefusal fails { FileRefusal } {
+    settle(d, b)?
+    refuse_change(code, .Some(w.number), w.shape, if w.shape.len() > 0 { "\"${opc.short(w.shape)}\" on slide ${w.number} $what" } else { "Slide ${w.number} $what" })
+}
+
+/// Where the file has other forms of something for older programs, they would go on showing what was there before. So they go. The new
+/// form then stands alone when nothing in it needs a newer program, as after a new text in place of a formula, and every program shows it.
+/// The change puts `new` in place of `from..to`. It gives whether PowerPoint shows `e` at all.
+priv fn drop_old_form(k: Known, mut w: Work, e: opc.Element, from: u64, to: u64, new: Option<view Draft>) -> bool {
+    // Each element on the way up that nobody has looked at, and whether the one around it shows it.
+    let way: Vec<(u64, bool)> = []
+    let is_shown = true
+    let at = e
+    loop {
+        let (start, _) = w.t.place(at)
+        if w.shown.lookup(start) is .Some(known) { is_shown = known; break }
+        let .Some(up) = w.t.parent(at) else { break }
+        let is_chosen = true
+        if w.t.is(up, k.mc, "AlternateContent") {
+            is_chosen = chosen(w.t, k, up) == .Some(at)
+            if is_chosen && w.t.is(at, k.mc, "Choice") { drop_others(k, mut w, up, at, from, to, new) }
+        }
+        way.push((start, is_chosen))
+        at = up
+    }
+    for i in 0..way.len() {
+        let (start, is_chosen) = way[way.len() - 1 - i]
+        is_shown = is_shown && is_chosen
+        // The element itself is one of many, and nobody asks for it again.
+        if start != w.t.place(e).0 { w.shown.insert(start, is_shown) }
+    }
+    is_shown
+}
+
+/// Takes the other forms of something away, once, and the tags around the one that stays when it can stand without them.
+priv fn drop_others(k: Known, mut w: Work, both: opc.Element, form: opc.Element, from: u64, to: u64, new: Option<view Draft>) {
+    let (start, end) = w.t.place(both)
+    if !w.dropped.insert(start) { return }
+    for old in w.t.children(both).listed() {
+        if old == form { continue }
+        for id in w.t.values_in(old, k.r) { w.loose.push(id.clone()) }
+        w.cuts.remove(w.t, old)
+    }
+    let (open, close) = w.t.place_inside(form)
+    // Forms can stand inside each other, and each time this looks through all that is in them.
+    w.looked += close - open
+    if w.looked <= std.num.min(4 * w.t.length(), 33554432) && stands_alone(w.t, both, form, from, to, new) {
+        w.cuts.cut(w.t, start, open)
+        w.cuts.cut(w.t, close, end)
+    }
+}
+
+/// Text that XML can't hold is refused, because writing something else in its place would lose it.
+priv fn check_text(text: str, number: Option<u32>, shape: str) fails { ChangeRefusal } {
+    let all: [u8] = text
+    for i in 0..all.len {
+        let is_bad = (all[i] < 32 && all[i] != 9 && all[i] != 10 && all[i] != 13) || (all[i] == 0xef && all[i + 1] == 0xbf && all[i + 2] >= 0xbe)
+        if is_bad { fail refuse_change(.BadText, number, shape, "The text \"${opc.short(text)}\" has a character that no PowerPoint file can hold, ${opc.grouped(i)} bytes from its start.") }
+    }
+}
+
+/// The strict form of the standard writes a part of something with a sign.
+priv fn percent_xml(pen: Pen, part: Percent) -> str { if pen.is_strict { "${part.to_f64()}%" } else { "${part.thousandths}" } }
+
+// ---- Parts and relations
+
+/// Adds a part beside others of its kind: `ppt/slides/slide8.xml` for `ppt/slides/slide1.xml` when seven are there.
+priv fn add_part(mut d: Deck, like: str, content_type: str, xml: [u8]) -> u32 fails { FileRefusal } { let name = new_name(mut d, like)?; add_named(mut d, name, content_type, xml, d.packing)? }
+
+priv fn add_named(mut d: Deck, name: opc.PartName, content_type: str, bytes: [u8], packing: opc.Packing) -> u32 fails { FileRefusal } {
+    check_part_name(name)?
+    checked(try d.change.add(name, content_type, bytes, packing))?
+    d.made = std.hash.xxh64(bytes, std.hash.xxh64(name.text(), d.made))
+    note_part(mut d, name)
+}
+
+/// Gives a new part its place in the lists of the deck.
+priv fn note_part(mut d: Deck, name: opc.PartName) -> u32 {
+    let part = d.parts.len().to_u32()
+    let at = place_of_name(d, name)
+    // `Vec.insert` moves what stands behind the place one by one, and this moves it at once. A slide can have thousands of parts to copy.
+    let _ = try d.by_name.insert_copy(at, part)
+    d.parts.push(Part { name: name.clone(), key: d.made, role: .Other })
+    d.ways.push(.None)
+    part
+}
+
+/// The names count up from 1, and the last one of each kind is remembered, so that many new parts don't look for it again.
+priv fn new_name(mut d: Deck, like: str) -> opc.PartName fails { FileRefusal } {
+    let dot = like.len()
+    while dot > 0 && like.byte(dot - 1) != '.' && like.byte(dot - 1) != '/' { dot -= 1 }
+    let end = if dot > 0 && like.byte(dot - 1) == '.' { dot - 1 } else { like.len() }
+    let start = end
+    while start > 0 && like.byte(start - 1) >= '0' && like.byte(start - 1) <= '9' { start -= 1 }
+    let first = "${like[0..start]}1${like[end..like.len()]}"
+    let from = d.last_names.get_cloned(first) ?? part_name(first)?
+    let name = checked(try d.change.free_name(from))?
+    check_part_name(name)?
+    d.last_names.insert(first, name.clone())
+    name
+}
+
+priv fn part_name(name: str) -> opc.PartName fails { FileRefusal } { opc.PartName.parse(name) ?? fail refuse_file(.BadTarget, name, 0, "${opc.short(name)} can't be the name of a part.") }
+
+/// The ID of a relation from one part to another. One is enough, however often the part shows the other.
+priv fn relate(mut d: Deck, from: u32, kind: str, to: u32) -> str fails { FileRefusal } {
+    let (source, target) = (name_of(d, from), name_of(d, to))
+    if checked(try d.change.related(source, kind, target))? is .Some(id) { return id }
+    d.ways[from.to_u64()] = .None
+    let id = checked(try d.change.relate(source, kind, target))?
+    d.fresh.push((from, id.clone()))
+    id
+}
+
+/// The same for the address of a link. The caller knows which ones it has asked for.
+priv fn relate_outside(mut d: Deck, from: u32, address: str) -> str fails { FileRefusal } {
+    let id = checked(try d.change.relate_outside(name_of(d, from), "hyperlink", address))?
+    d.fresh.push((from, id.clone()))
+    id
+}
+
+// ---- Which part leads to which
+
+/// The parts that one leads to, now. They are read once, and again after the relations of the part have changed. Each change that can leave
+/// a part without a use calls this before it changes anything, because `finish` has to know what leads where. A list of relations that
+/// nobody can read would otherwise lose the whole deck there.
+priv fn read_ways(mut d: Deck) fails { FileRefusal } {
+    for i in 0..d.parts.len() {
+        if d.ways[i].is_some() || !d.change.contains(d.parts[i].name) { continue }
+        d.ways[i] = .Some(targets_of(d, relations_of(d, d.parts[i].name)?))
+    }
+}
+
+/// A relation can lead to a list of relations, which no program writes. That list goes and stays with its part, so it doesn't count.
+priv fn targets_of(d: Deck, relations: opc.Relations) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for r in relations.all() { if r.target is .Part(name) && !is_list(name) && find_part(d, name) is .Some(part) { out.push(part) } }
+    out
+}

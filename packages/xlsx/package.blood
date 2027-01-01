@@ -1,0 +1,7 @@
+/// Reads Excel workbooks, edits them without losing anything, and writes new ones: values, formulas, dates, styles and tables.
+Package {
+    name: "xlsx_blood"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "opc", caps: [] }]
+}

@@ -1,0 +1,246 @@
+/// The calls for workbooks, and what they make of their JSON.
+namespace office_kernel
+
+fn file_fault(r: xlsx_blood.FileRefusal) -> FileFault { FileFault { code: r.code.name(), part: r.part.clone(), at: r.at, message: r.message.clone() } }
+
+// ---- Reading
+
+fn read_book(move file: Vec<u8>, limits: Limits) -> str fails { xlsx_blood.FileRefusal, TooLong } {
+    let book = xlsx_blood.Book.open(move file, book_limits(limits))?
+    let page = Page { most: most_answer(limits), what: "The sheets, names and tables take" }
+    page.put("{\"type\":\"workbook\",\"workbook\":{\"dateSystem\":")?
+    page.put(std.json.encode<DateSystem>(match book.date_system() { .From1900 => .From1900, .From1904 => .From1904 }))?
+    let sheets: Vec<Sheet> = []
+    for id in book.sheets() {
+        sheets.push(Sheet { name: book.sheet_name(id)?.to_owned(), visible: match book.visible(id)? { .Shown => .Shown, .Hidden => .Hidden, .VeryHidden => .VeryHidden } })
+    }
+    page.put(",\"sheets\":")?
+    page.put_list<Sheet>(sheets)?
+    page.put(",\"otherSheets\":")?
+    page.put_list<str>(book.other_sheets())?
+    let names: Vec<Name> = []
+    for n in book.names() { names.push(Name { name: n.name.clone(), sheet: if n.sheet is .Some(id) { .Some(book.sheet_name(id)?.to_owned()) } else { .None }, formula: n.formula.clone(), is_hidden: n.hidden }) }
+    page.put(",\"names\":")?
+    page.put_list<Name>(names)?
+    page.put(",\"tables\":")?
+    match try all_tables(book) {
+        .Ok(tables) => page.put_list<Table>(tables)?,
+        // The answer says why, because the cells can be read all the same.
+        .Err(refused) => { page.put("[],\"tablesRefused\":")?; page.put(std.json.encode<FileFault>(file_fault(refused)))? },
+    }
+    page.put("}}")?
+    Page.text(move page)
+}
+
+fn all_tables(book: xlsx_blood.Book) -> Vec<Table> fails { xlsx_blood.FileRefusal } {
+    let out: Vec<Table> = []
+    for t in book.tables()? {
+        out.push(Table {
+            name: t.name.clone(), sheet: book.sheet_name(t.sheet)?.to_owned(), area: t.area.text(), data: if t.data() is .Some(area) { .Some(area.text()) } else { .None },
+            has_header: t.has_header, has_totals: t.has_totals, columns: t.columns.clone(),
+        })
+    }
+    out
+}
+
+fn value_out(v: xlsx_blood.Value) -> Plain<Shown> {
+    match v { .Number(n) => .Number(n.value()), .Text(text) => .Text(text.clone()), .Bool(b) => .Bool(b), .Error(e) => .Full(.Error { error: e.text() }), .NewError(e) => .Full(.Error { error: e.text() }) }
+}
+
+fn fills_out(f: xlsx_blood.Fills) -> Option<Fills> {
+    match f { .Itself => .None, .Spill(area) => .Some(.Spill { area: area.text() }), .Fixed(area) => .Some(.Fixed { area: area.text() }), .WhatIf(area) => .Some(.WhatIf { area: area.text() }) }
+}
+
+fn dated_out(d: Option<xlsx_blood.Dated>) -> Option<Dated> {
+    let .Some(d) = d else { return .None }
+    .Some(match d { .Moment(m) => .Date { date: m.text() }, .TimeOfDay { milliseconds } => .TimeOfDay { milliseconds }, .Elapsed { milliseconds } => .Elapsed { milliseconds }, .LeapDay1900 => .LeapDay1900 })
+}
+
+/// The cells of a sheet, or those of them in an area. It goes through the whole sheet all the same, because only its end shows whether the file
+/// is whole.
+fn read_cells(move file: Vec<u8>, sheet: str, area: Option<str>, limits: Limits) -> str fails { xlsx_blood.FileRefusal, Wrong, TooLong } {
+    let within: Option<xlsx_blood.Area> = if area is .Some(text) { .Some(area_of(text)?) } else { .None }
+    let book = xlsx_blood.Book.open(move file, book_limits(limits))?
+    let page = Page { most: most_answer(limits), what: "The cells of \"${opc.short(sheet)}\" take", way: ", or ask for an \"area\" of them at a time" }
+    page.put("{\"type\":\"cells\",\"cells\":[")?
+    let cells = book.cells(book.sheet(sheet)?)?
+    let is_first = true
+    while cells.next()? is .Some(cell) {
+        if within is .Some(area) && !area.contains(cell.place) { continue }
+        let formula: Option<xlsx_blood.Formula> = if cell.has_formula { cells.formula()? } else { .None }
+        let format = book.format(cell.style)?.to_owned()
+        let one = ReadCell {
+            cell: cell.place.text(), value: if cell.value is .Some(value) { .Some(value_out(value)) } else { .None }, dated: dated_out(book.dated(cell)?),
+            formula: if formula is .Some(f) { .Some(f.text.clone()) } else { .None }, fills: if formula is .Some(f) { fills_out(f.fills) } else { .None }, format: if format == "General" { .None } else { .Some(format) },
+        }
+        if !is_first { page.put(",")? }
+        is_first = false
+        page.put(std.json.encode<ReadCell>(one))?
+    }
+    page.put("]}")?
+    Page.text(move page)
+}
+
+// ---- What a program says
+
+fn place_of(text: str) -> xlsx_blood.Place fails { Wrong } { xlsx_blood.Place.parse(text) ?? fail wrong("\"${opc.short(text)}\" is no cell. Name one as Excel does, such as B7.") }
+
+fn area_of(text: str) -> xlsx_blood.Area fails { Wrong } { xlsx_blood.Area.parse(text) ?? fail wrong("\"${opc.short(text)}\" is no area. Name one as Excel does, such as A1:C9.") }
+
+fn error_of(text: str) -> xlsx_blood.ErrorCode fails { Wrong } { xlsx_blood.ErrorCode.parse(text) ?? fail wrong("No program can write the error \"${opc.short(text)}\" into a cell. It can write #N/A, #VALUE!, #REF!, #DIV/0!, #NUM!, #NAME? and #NULL!.") }
+
+fn book_color(text: Option<str>) -> Option<xlsx_blood.Color> fails { Wrong } {
+    let .Some(text) = text else { return .None }
+    let (red, green, blue) = read_hex(text) ?? fail wrong("\"${opc.short(text)}\" is no colour. Write one as #0f716d.")
+    .Some(xlsx_blood.Color { red, green, blue })
+}
+
+fn line_of(l: Option<Line>) -> Option<xlsx_blood.Line> {
+    let .Some(l) = l else { return .None }
+    .Some(match l { .None => .None, .Thin => .Thin, .Medium => .Medium, .Thick => .Thick, .Double => .Double })
+}
+
+fn style_of(s: Style) -> xlsx_blood.Style fails { Wrong } {
+    let half: Option<u32> = if s.size is .Some(size) {
+        let n = size * 2.0
+        // `Writer.style` and `Edit.restyle` say which sizes Excel has.
+        if n != n.to_u32().to_f64() { fail wrong("Letters in a cell have whole and half sizes, and $size isn't one.") }
+        .Some(n.to_u32())
+    } else { .None }
+    let horizontal: Option<xlsx_blood.Horizontal> = if s.horizontal is .Some(h) { .Some(match h { .Left => .Left, .Center => .Center, .Right => .Right }) } else { .None }
+    let vertical: Option<xlsx_blood.Vertical> = if s.vertical is .Some(v) { .Some(match v { .Top => .Top, .Center => .Center, .Bottom => .Bottom }) } else { .None }
+    xlsx_blood.Style {
+        format: s.format.clone(), bold: s.bold, italic: s.italic, half_points: half, font: s.font.clone(), color: book_color(s.color)?, fill: book_color(s.fill)?,
+        top: line_of(s.top), right: line_of(s.right), bottom: line_of(s.bottom), left: line_of(s.left), horizontal, vertical, wrap: s.wrap,
+    }
+}
+
+/// `2026-12-24`, with `T18:30`, `:05` and `.125` behind it as far as somebody wants.
+fn moment_of(text: str) -> xlsx_blood.Moment fails { Wrong } {
+    let s: [u8] = text
+    let parts = xlsx_blood.Parts { year: 0, month: 0, day: 0 }
+    let fits = s.len == 10 || s.len == 16 || s.len == 19 || s.len == 23
+    let shape = "dddd-dd-ddTdd:dd:dd.ddd"
+    if fits { for i in 0..s.len { let want = shape.byte(i); if want == 'd' { if s[i] < '0' || s[i] > '9' { fits = false } } else if s[i] != want { fits = false } } }
+    if fits {
+        parts.year = digits(s, 0, 4); parts.month = digits(s, 5, 7); parts.day = digits(s, 8, 10)
+        if s.len >= 16 { parts.hour = digits(s, 11, 13); parts.minute = digits(s, 14, 16) }
+        if s.len >= 19 { parts.second = digits(s, 17, 19) }
+        if s.len == 23 { parts.millisecond = digits(s, 20, 23) }
+        if xlsx_blood.Moment.of(parts) is .Some(m) { return m }
+    }
+    fail wrong("\"${opc.short(text)}\" is no date, such as 2026-12-24 or 2026-12-24T18:30:00. Excel knows no time zones, so it has none.")
+}
+
+fn digits(s: [u8], from: u64, to: u64) -> u32 {
+    let n: u32 = 0
+    for i in from..to { n = n * 10 + (s[i] - '0').to_u32() }
+    n
+}
+
+fn result_of(v: Plain<Shown>) -> xlsx_blood.Value fails { Wrong } {
+    match v { .Number(n) => .Number(finite_in(n)?), .Text(text) => .Text(text.clone()), .Bool(b) => .Bool(b), .Full(.Error { error }) => .Error(error_of(error)?) }
+}
+
+fn content_of(v: Plain<Special>) -> xlsx_blood.Content fails { Wrong } {
+    match v {
+        .Number(n) => .Number(finite_in(n)?), .Text(text) => .Text(text.clone()), .Bool(b) => .Bool(b),
+        .Full(.Error { error }) => .Error(error_of(error)?),
+        .Full(.Date { date }) => .Moment(moment_of(date)?),
+        .Full(.Formula { formula, result, fills }) => .Formula(xlsx_blood.NewFormula { text: formula.clone(), result: if result is .Some(result) { .Some(result_of(result)?) } else { .None }, fills }),
+    }
+}
+
+fn row_of(row: Vec<Option<Plain<Special>>>) -> Vec<Option<xlsx_blood.Content>> fails { Wrong } {
+    let out: Vec<Option<xlsx_blood.Content>> = []
+    for v in row { out.push(if v is .Some(v) { .Some(content_of(v)?) } else { .None }) }
+    out
+}
+
+// ---- Changing
+
+/// Makes all changes of a call, or none. `at` is the place of the change in hand, and `.None` before the first and behind the last one.
+fn change_book(move file: Vec<u8>, changes: Vec<BookChange>, options: xlsx_blood.EditOptions, limits: Limits, mut at: Option<u64>) -> xlsx_blood.Edited fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal, Wrong } {
+    let edit = xlsx_blood.Edit.of(xlsx_blood.Book.open(move file, book_limits(limits))?)?
+    for i in 0..changes.len() {
+        at = .Some(i)
+        match changes[i] {
+            .Put { sheet, cell, value } => { let id = edit.book().sheet(sheet)?; edit.put(id, place_of(cell)?, content_of(value)?)? },
+            .Clear { sheet, cell } => { let id = edit.book().sheet(sheet)?; edit.clear(id, place_of(cell)?)? },
+            .Restyle { sheet, cell, style } => { let id = edit.book().sheet(sheet)?; edit.restyle(id, place_of(cell)?, style_of(style)?)? },
+            .Append { table, rows } => for row in rows { edit.append(table, row_of(row)?)? },
+            .AddSheet { name } => { let _ = edit.add_sheet(name)? },
+        }
+    }
+    at = .None
+    edit.finish(options)?
+}
+
+fn rename_columns(move file: Vec<u8>, names: Vec<Rename>, options: xlsx_blood.EditOptions, limits: Limits) -> xlsx_blood.Edited fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    let book = xlsx_blood.Book.open(move file, book_limits(limits))?
+    book.rename_columns([xlsx_blood.Rename { table: n.table.clone(), column: n.column.clone(), name: n.name.clone() } for n in names], options)?
+}
+
+// ---- Writing
+
+struct Pen { writer: xlsx_blood.Writer, sheets: std.BTreeMap<str, xlsx_blood.SheetId>, styles: std.BTreeMap<str, xlsx_blood.StyleId> }
+
+fn sheet_of(p: Pen, name: str) -> xlsx_blood.SheetId fails { Wrong } { p.sheets.get_cloned(name) ?? fail wrong("No step before this one adds a sheet \"${opc.short(name)}\".") }
+
+fn some_style(p: Pen, name: Option<str>) -> Option<xlsx_blood.StyleId> fails { Wrong } {
+    let .Some(name) = name else { return .None }
+    .Some(p.styles.get_cloned(name) ?? fail wrong("The call has no style \"${opc.short(name)}\"."))
+}
+
+fn look_of(p: Pen, style: Option<str>, styles: Option<Vec<Option<str>>>) -> xlsx_blood.Look fails { Wrong } {
+    if style.is_some() && styles.is_some() { fail wrong("Rows have a \"style\" or \"styles\", and not both.") }
+    if styles is .Some(names) {
+        let each: Vec<Option<xlsx_blood.StyleId>> = []
+        for name in names { each.push(some_style(p, name)?) }
+        return .Each(each)
+    }
+    if some_style(p, style)? is .Some(id) { .All(id) } else { .Plain }
+}
+
+fn write_book(styles: Vec<NamedStyle>, steps: Vec<Step>, packing: Packing, mut at: Option<u64>) -> Vec<u8> fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal, Wrong } {
+    let p = Pen { writer: xlsx_blood.Writer.new(xlsx_blood.WriterOptions { packing: packing_in(packing) }), sheets: std.BTreeMap.new<str, xlsx_blood.SheetId>(), styles: std.BTreeMap.new<str, xlsx_blood.StyleId>() }
+    for s in styles {
+        if p.styles.contains(s.name) { fail wrong("Two styles have the name \"${opc.short(s.name)}\".") }
+        let id = p.writer.style(style_of(s.style)?)?
+        p.styles.insert(s.name.clone(), id)
+    }
+    for i in 0..steps.len() {
+        at = .Some(i)
+        write_step(mut p, steps[i])?
+    }
+    at = .None
+    let Pen { writer, .. } = move p
+    writer.finish()?
+}
+
+fn write_step(mut p: Pen, step: Step) fails { xlsx_blood.ChangeRefusal, Wrong } {
+    match step {
+        .AddSheet { name, columns, freeze } => {
+            let all: Vec<xlsx_blood.Column> = []
+            for c in columns { all.push(xlsx_blood.Column { width: c.width, style: some_style(p, c.style)? }) }
+            let id = p.writer.add_sheet(name, xlsx_blood.Layout { columns: all, freeze: if freeze is .Some(cell) { .Some(place_of(cell)?) } else { .None } })?
+            p.sheets.insert(name.clone(), id)
+        },
+        .AddRows { sheet, rows, style, styles } => {
+            let (id, look) = (sheet_of(p, sheet)?, look_of(p, style, styles)?)
+            for row in rows { p.writer.add_row(id, row_of(row)?, look)? }
+        },
+        .Put { sheet, cell, value, style } => {
+            let (id, look) = (sheet_of(p, sheet)?, some_style(p, style)?)
+            p.writer.put(id, place_of(cell)?, if value is .Some(value) { .Some(content_of(value)?) } else { .None }, look)?
+        },
+        .AddTable { sheet, cell, name, columns } => { let id = sheet_of(p, sheet)?; p.writer.add_table(id, place_of(cell)?, name, columns)? },
+        .Append { table, rows, style, styles } => { let look = look_of(p, style, styles)?; for row in rows { p.writer.append(table, row_of(row)?, look)? } },
+        .Merge { sheet, area } => { let id = sheet_of(p, sheet)?; p.writer.merge(id, area_of(area)?)? },
+        .Link { sheet, cell, to, tip } => {
+            let id = sheet_of(p, sheet)?
+            let leads: xlsx_blood.Destination = match to { .Address { address } => .Address(address.clone()), .Cell { sheet, cell } => .Cell(sheet_of(p, sheet)?, place_of(cell)?) }
+            p.writer.link(id, place_of(cell)?, leads, tip)?
+        },
+    }
+}

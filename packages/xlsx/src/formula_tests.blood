@@ -1,0 +1,124 @@
+namespace xlsx_blood
+
+/// What Excel shows in A1 for a formula of a file.
+fn shown(stored: str) -> str { moved(stored, NO_MOVE) }
+
+fn moved(stored: str, by: Move) -> str {
+    let out = std.bytes.Bytes.new()
+    let tables: Vec<Table> = [Table { name: "Orders", sheet: nth(0), area: Area.between(at("C1"), at("E9")), has_header: true, has_totals: false, columns: ["Qty"] }]
+    let links: Vec<str> = ["Prices.xlsx", "Bob's old prices.xlsx", "", "2026.xlsx", "R1C1.xlsx", "A1.xlsx"]
+    assert push_shown(mut out, stored, pieces(stored), by, at("A1"), nth(0), tables_of(tables), links, 1000)
+    out.into_str_lossy()
+}
+
+/// The same in D5, which is inside the table `Orders`.
+fn shown_inside(stored: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let tables: Vec<Table> = [Table { name: "Orders", sheet: nth(0), area: Area.between(at("C1"), at("E9")), has_header: true, has_totals: false, columns: ["Qty"] }]
+    let links: Vec<str> = []
+    assert push_shown(mut out, stored, pieces(stored), NO_MOVE, at("D5"), nth(0), tables_of(tables), links, 1000)
+    out.into_str_lossy()
+}
+
+test "each byte of a formula is in one piece" {
+    let s = "SUM('My ''own'' sheet'!$$A$$1:B2, \"a\"\"b\", 1.5E-3)&#N/A&T[[#Data],[a']b]]%{1;2} #SPILL!#x"
+    let out = ""
+    let end: u64 = 0
+    for p in pieces(s) {
+        assert p.from == end && p.to > p.from
+        end = p.to
+        out = "$out|${s[p.from..p.to]}"
+    }
+    assert end == s.len()
+    assert out == "|SUM|(|'My ''own'' sheet'|!|$$A$$1|:|B2|,| |\"a\"\"b\"|,| |1.5E-3|)|&|#N/A|&|T|[[#Data],[a']b]]|%|{|1|;|2|}| |#SPILL!|#|x"
+}
+
+test "an end that is missing ends with the formula" {
+    for s in ["\"abc", "'ab", "'[1]", "'[1]ab", "T[[#This Row],[]", "T[ab", "T[a'", "1e", "#N", "", "'", "\"", "[", "a\"\"\""] {
+        let end: u64 = 0
+        for p in pieces(s) { end = p.to }
+        assert end == s.len() && shown(s) == s
+    }
+}
+
+test "a formula stops where it gets too long" {
+    let (out, text) = (std.bytes.Bytes.new(), "[1]!x+".repeat(100))
+    let links: Vec<str> = ["a".repeat(100)]
+    assert !push_shown(mut out, text, pieces(text), NO_MOVE, at("A1"), nth(0), no_tables([0; 32]), links, 500) && out.len() < 700
+}
+
+test "references move, and what only looks like one stays" {
+    let by = Move { down: 1, right: 2 }
+    for x in [
+        ("A1+$$A1+A$$1+$$A$$1", "C2+$$A2+C$$1+$$A$$1"), ("a1", "C2"), ("SUM(A:A,$$B:C)", "SUM(C:C,$$B:E)"), ("SUM(1:1,$$3:4)", "SUM(2:2,$$3:5)"),
+        ("Data!A1+'My A1'!A1", "Data!C2+'My A1'!C2"), ("SUM(Jan:Mar!A1)", "SUM(Jan:Mar!C2)"), ("SUM(Data!A:B)", "SUM(Data!C:D)"),
+        ("LOG10(A1)", "LOG10(C2)"), ("SUM(A1:LOG10(A1))", "SUM(C2:LOG10(C2))"), ("\"A1\"&A1", "\"A1\"&C2"), ("1E1+E1", "1E1+G2"), ("Q1!B2", "Q1!D3"), ("E1E1+TRUE+AB", "E1E1+TRUE+AB"),
+        ("#REF!+A1", "#REF!+C2"), ("A1:B2 B1:C3", "C2:D3 D2:E4"), ("SUM({1,2})+3", "SUM({1,2})+3"), ("XFE1+A1048577", "XFE1+A1048577"), ("IF(A1=1,2,3)", "IF(C2=1,2,3)"),
+    ] { assert moved(x.0, by) == x.1 }
+}
+
+/// Excel moved each of these for a cell to the right and one row down.
+test "only the two sides of one colon are columns or rows" {
+    let by = Move { down: 1, right: 1 }
+    for x in [
+        ("SUM(A:B:D)", "SUM(B:C:D)"), ("SUM(A:B:N:T)", "SUM(B:C:O:U)"), ("SUM(A1:B:D)", "SUM(B2:C:E)"), ("SUM(N:N1:N)", "SUM(N:O2:N)"), ("SUM(N : N)", "SUM(N : N)"), ("SUM(1:2:3:4)", "SUM(2:3:4:5)"), ("SUM(N:N(1))", "SUM(O:O(1))"),
+        ("SUM(Data!B:Data!D)", "SUM(Data!B:Data!D)"), ("SUM(N:M1)", "SUM(N:N2)"), ("SUM(M1:B)", "SUM(N2:B)"), ("SUM(A:XFE)", "SUM(A:XFE)"), ("SUM(_xlfn._TRO_ALL(N:N))", "SUM(O.:.O)"), ("SUM(_xlfn._TRO_LEADING(2:9))", "SUM(3.:10)"),
+        ("_xlfn.LET(_xlpm.n,A1:A3,SUM(_xlpm.n:N))", "LET(n,B2:B4,SUM(n:N))"), ("_xlfn.LET(_xlpm.n,A1:A3,SUM(A:N))", "LET(n,B2:B4,SUM(B:O))"), ("SUM($$N:N)", "SUM($$N:O)"), ("SUM(SUM:SUM)", "SUM(SUN:SUN)"), ("SUM(LOG10:LOG10)", "SUM(LOH11:LOH11)"),
+        ("LOG10(A1)", "LOG10(B2)"), ("SUM(R:R:C:C)", "SUM(S:S:D:D)"), ("SUM(A:R1)", "SUM(A:S2)"), ("SUM(Q)", "SUM(Q)"), ("DAY(A1)+DAY", "DAY(B2)+DAY"),
+    ] {
+        assert moved(x.0, by) == x.1
+        // The formula of a shared cell is written out in the same way when its leader changes.
+        let out = std.bytes.Bytes.new()
+        push_moved(mut out, x.0, by)
+        let stored = out.into_str_lossy()
+        assert shown(stored) == x.1
+    }
+}
+
+test "a reference that leaves the sheet comes back in on the other side" {
+    assert moved("A1048576", Move { down: 1, right: 0 }) == "A1" && moved("XFD5", Move { down: 0, right: 1 }) == "A5"
+    // An area keeps its order then, although Excel turns one around that a file has backwards.
+    assert moved("B2+$$B$$2", move_between(at("A1"), at("C5"))) == "D6+$$B$$2" && moved("D6", move_between(at("C5"), at("A1"))) == "B2"
+    let up = Move { down: 1, right: 0 }
+    assert moved("SUM(A1048575:A1048576)", up) == "SUM(A1048576:A1)" && moved("SUM(A2:B$$1)", up) == "SUM(A$$1:B3)" && moved("SUM($$1048576:1048576)", up) == "SUM($$1048576:1)"
+    assert shown("SUM(O2:$$N1,$$C:A,9:$$3)") == "SUM($$N1:O2,A:$$C,$$3:9)" && moved("SUM(XFC:XFD)", Move { down: 0, right: 1 }) == "SUM(XFD:A)"
+    assert move_between(at("B2"), at("A1")) == Move { down: 1048575, right: 16383 }
+    assert moved("B2+A1", move_between(at("B2"), at("A1"))) == "A1+XFD1048576"
+}
+
+test "the prefixes of newer functions go" {
+    for x in [
+        ("_xlfn.XLOOKUP(1,A1:A3,B1:B3)", "XLOOKUP(1,A1:A3,B1:B3)"), ("_xlfn._xlws.SORT(_xlfn.UNIQUE(A2:A9))", "SORT(UNIQUE(A2:A9))"), ("_xlfn.stdev.s(A1)", "stdev.s(A1)"),
+        ("_xlfn.MADEUP(1)", "_xlfn.MADEUP(1)"), ("_xlfn.SUM(1)", "SUM(1)"), ("_xludf.MINE(1)", "_xludf.MINE(1)"), ("\"_xlfn.IFS(\"", "\"_xlfn.IFS(\""),
+        ("_xlfn.LET(_xlpm.x,1,_xlpm.x+1)", "LET(x,1,x+1)"), ("_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.a,_xlpm.a+1),_xlpm.f(2))", "LET(f,LAMBDA(a,a+1),f(2))"),
+        ("_xlfn.BYROW(A1:B2,_xleta.SUM)", "BYROW(A1:B2,SUM)"), ("_xlfn.LAMBDA(_xlpm.a,_xlop.b,_xlpm.a)(1)", "LAMBDA(a,[b],a)(1)"),
+    ] { assert shown(x.0) == x.1 }
+}
+
+test "what a file writes as a function is a sign in Excel" {
+    for x in [
+        ("SUM(_xlfn.ANCHORARRAY(D1))", "SUM(D1#)"), ("_xlfn.ANCHORARRAY('My sheet'!$$D$$1)*2", "'My sheet'!$$D$$1#*2"), ("_xlfn.SINGLE(B1:B9)", "@B1:B9"),
+        ("_xlfn.SINGLE(INDEX(B1:B9,2))+1", "@INDEX(B1:B9,2)+1"), ("SUM(_xlfn._TRO_TRAILING(B1:B9))", "SUM(B1:.B9)"), ("SUM(_xlfn._TRO_LEADING(B1:B9))", "SUM(B1.:B9)"),
+        ("SUM(_xlfn._TRO_ALL(B:B),A1:A2)", "SUM(B.:.B,A1:A2)"), ("_FV(B1,\"Price\")", "B1.Price"), ("_FV(B1,\"Price\",TRUE)&1", "B1.[Price]&1"), ("_FV(B1, \"a b\" , TRUE )", "B1.[a b]"), ("_FV(B1,\"Price\",FALSE)", "B1.Price"), ("_FV(_FV(B1,\"a b\",TRUE),\"c\")*2", "B1.[a b].c*2"), ("_FV(_xlfn._TRO_TRAILING(A1:B9),\"Price\")", "A1:.B9.Price"), ("_FV(B1, \"52 week high\")&\"x\"", "B1.[52 week high]&\"x\""), ("_FV(B1,\"a_b\")", "B1.a_b"), ("_FV(B1,\"a.b\")", "B1.[a.b]"), ("_FV(TaxRate,\"a\")", "TaxRate.[a]"), ("_FV(Orders[],\"a\")", "Orders.[a]"), ("_FV(B1,\"a]b'\")", "B1.[a']b'']"),
+    ] { assert shown(x.0) == x.1 }
+}
+
+test "a table is named in full only outside of it" {
+    for x in [
+        ("SUM(Orders[Qty])", "SUM(Orders[Qty])", "SUM([Qty])"), ("Orders[[#This Row],[a|é9]]", "Orders[@a|é9]", "[@a|é9]"), ("SUM(Orders[[ Qty]])", "SUM(Orders[[ Qty]])", "SUM([[ Qty]])"), ("Orders[[#This Row],[Qty]]*2", "Orders[@Qty]*2", "[@Qty]*2"),
+        ("ORDERS[[#This Row],[Qty]]", "ORDERS[@Qty]", "[@Qty]"), ("Orders[[#This Row],[Two words]]", "Orders[@[Two words]]", "[@[Two words]]"), ("Orders[[#This Row],[a_b]]", "Orders[@[a_b]]", "[@[a_b]]"),
+        ("Orders[[#This Row],[Qty]:[Two words]]", "Orders[@[Qty]:[Two words]]", "Orders[@[Qty]:[Two words]]"), ("COUNTA(Orders[#This Row])", "COUNTA(Orders[@])", "COUNTA(Orders[@])"),
+        ("SUM(Orders[])", "SUM(Orders)", "SUM(Orders)"), ("COUNTA(orders[[#Headers],[Qty]])", "COUNTA(orders[[#Headers],[Qty]])", "COUNTA(orders[[#Headers],[Qty]])"),
+        ("SUM(Prices[Qty])", "SUM(Prices[Qty])", "SUM(Prices[Qty])"), ("Orders[[#All],[It''s '[x']]]", "Orders[[#All],[It''s '[x']]]", "Orders[[#All],[It''s '[x']]]"), ("Orders[#Totals]", "Orders[#Totals]", "Orders[#Totals]"),
+    ] { assert shown(x.0) == x.1 && shown_inside(x.0) == x.2 }
+}
+
+test "another workbook has its name in place of its number" {
+    for x in [
+        ("[1]Data!A1", "[Prices.xlsx]Data!A1"), ("SUM('[1]My sheet'!A1:B2)", "SUM('[Prices.xlsx]My sheet'!A1:B2)"), ("[2]Data!A1", "'[Bob''s old prices.xlsx]Data'!A1"),
+        ("[1]!TaxRate*2", "Prices.xlsx!TaxRate*2"), ("[2]!TaxRate", "'Bob''s old prices.xlsx'!TaxRate"), ("[7]Data!A1", "[7]Data!A1"),
+        ("[4]!Rate", "'2026.xlsx'!Rate"), ("[4]Data!A1", "[2026.xlsx]Data!A1"), ("[5]!Rate", "'R1C1.xlsx'!Rate"), ("[6]!Rate", "A1.xlsx!Rate"), ("'[3]2026'!A1", "'2026'!A1"), ("[3]Data!A1", "Data!A1"), ("[0]!TaxRate", "[0]!TaxRate"),
+        ("'[2]It''s'!A1", "'[Bob''s old prices.xlsx]It''s'!A1"),
+    ] { assert shown(x.0) == x.1 }
+    assert moved("[1]Data!A1+'[1]My sheet'!A1", Move { down: 1, right: 1 }) == "[Prices.xlsx]Data!B2+'[Prices.xlsx]My sheet'!B2"
+}

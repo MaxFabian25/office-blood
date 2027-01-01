@@ -1,0 +1,85 @@
+/// Relations that lead to a part of another kind. Whatever a file calls its parts, an edit changes only what it says.
+namespace xlsx_blood
+
+/// The parts that stand beside the first sheet in `everything`, and what the workbook calls them.
+const THEME: str = "application/vnd.openxmlformats-officedocument.theme+xml"
+
+/// A workbook with every kind of part that the package reads, replaces or removes, and a theme.
+fn everything() -> Made {
+    let m = orders("<row r=\"9\"><c r=\"A9\"><f>1+1</f><v>2</v></c><c r=\"B9\" t=\"s\"><v>0</v></c></row>", "", "")
+    m.sheets.push(("Other", "<row r=\"1\"><c r=\"A1\"><v>77</v></c></row>"))
+    m.after = "<externalReferences><externalReference r:id=\"rId3\"/></externalReferences>"
+    m.parts.insert(0, Extra { from: BOOK, kind: "externalLink", name: "xl/externalLinks/externalLink1.xml", content: "${SHEET_TYPE}externalLink+xml", xml: "<externalLink xmlns=\"$MAIN\"/>" }) ?? ()
+    m.outside.push(("xl/externalLinks/externalLink1.xml", "externalLinkPath", "file:///C:/x/P.xlsx"))
+    m = with(with_metadata(with(with(move m, shared_texts("<si><t>a</t></si>")), chain())), Extra { from: BOOK, kind: "theme", name: "xl/theme/theme1.xml", content: "$THEME", xml: "<theme xmlns=\"http://schemas.openxmlformats.org/drawingml/2006/main\"/>" })
+    with(move m, Extra { from: SHEET, kind: "pivotTable", name: "xl/pivotTables/pivotTable1.xml", content: "${SHEET_TYPE}pivotTable+xml", xml: "<pivotTableDefinition xmlns=\"$MAIN\"><location ref=\"H5:I9\"/></pivotTableDefinition>" })
+}
+
+fn first_name(xml: str) -> str { let s: [u8] = xml; as_text(name_of(s[next_tag(s, 0)..s.len])) }
+
+/// Changes a workbook in each way that reaches a part of its own. True when it was written, and then every part has to be there
+/// still, with what it was: only those that the changes are for differ, and only a real chain of formulas is gone.
+fn stays_whole(m: Made) -> bool {
+    let done = try { edited_or_refused(file_of(m))? } catch { FileRefusal { .. } => return false, ChangeRefusal { .. } => return false }
+    let names: Vec<str> = [x.name.clone() for x in m.parts if x.content.len() > 0]
+    names.push("xl/worksheets/sheet2.xml")
+    for name in names {
+        let (before, after) = (part_in(file_of(m), name), part_in(done.file, name))
+        if first_name(before) == "calcChain" { continue }
+        if name == "xl/styles.xml" || name == "xl/metadata.xml" || name == TABLE { assert first_name(after) == first_name(before) } else { assert after == before }
+    }
+    true
+}
+
+fn edited_or_refused(move file: Vec<u8>) -> Edited fails { FileRefusal, ChangeRefusal } {
+    let e = Edit.of(Book.open(move file, Limits {})?)?
+    let sheet = e.book().sheets()[0]
+    for step in ["number A9 5", "bold B9", "append Orders c|3", "spill E9 SORT(A1:A3)"] { change(mut e, step, mut sheet)? }
+    e.finish(EditOptions {})?
+}
+
+test "a relation that leads to a part of another kind takes nothing from it" {
+    let whole = everything()
+    assert stays_whole(whole)
+    let kinds: Vec<(str, str)> = [(x.from.clone(), x.kind.clone()) for x in whole.parts]
+    kinds.push((BOOK, "worksheet"))
+    let targets: Vec<str> = [x.name.clone() for x in whole.parts]
+    targets.push("xl/worksheets/sheet2.xml")
+    let (written, refused): (u64, u64) = (0, 0)
+    for (from, kind) in kinds { for target in targets {
+        let more = Extra { from: from.clone(), kind: kind.clone(), name: target.clone(), content: "", xml: "" }
+        // Beside the right one, and in its place.
+        if stays_whole(with(whole.clone(), more.clone())) { written += 1 } else { refused += 1 }
+        let other = whole.clone()
+        for i in 0..other.parts.len() { if other.parts[i].kind == kind { other.parts[i].kind = "" } }
+        if stays_whole(with(move other, move more)) { written += 1 } else { refused += 1 }
+    } }
+    assert "$written written, $refused refused" == "141 written, 101 refused"
+}
+
+test "a link and a list of values of another kind say nothing" {
+    let m = pointing("P.xlsx", "<c/>")
+    assert open_made(m).links == ["P.xlsx"]
+    let last = m.parts.len() - 1
+    m.parts[last].xml = "<worksheet xmlns=\"$MAIN\"/>"
+    assert open_made(m).links == [""]
+    let rich = with_metadata(row_of("<c/>"))
+    let known = [e for e in open_made(rich).metadata.errors if e.is_some()].len()
+    assert known == 2
+    for name in ["rvStructures", "rvData"] {
+        let other = rich.clone()
+        for i in 0..other.parts.len() { other.parts[i].xml = other.parts[i].xml.replace("<$name", "<other").replace("</$name", "</other") }
+        assert [e for e in open_made(other).metadata.errors if e.is_some()].len() == 0
+    }
+}
+
+test "Excel wants the right type for styles, texts and tables, in large or small letters" {
+    for (kind, name) in [("styles", "xl/styles.xml"), ("sharedStrings", "xl/sharedStrings.xml"), ("table", TABLE)] {
+        for (content, answer) in [("application/xml", "DAMAGED_XML: $name is damaged at byte 0: the file calls its type \"application/xml\", and Excel repairs a file that does."), ("${SHEET_TYPE}${std.text.ascii_upper_str(kind)}+XML", "")] {
+            let m = with(orders("", "", ""), shared_texts("<si><t>a</t></si>"))
+            for i in 0..m.parts.len() { if m.parts[i].name == name { m.parts[i].content = content.clone() } }
+            let why = try { let _ = edited_or_refused(file_of(m))?; "" } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+            assert "$kind $why" == "$kind $answer"
+        }
+    }
+}

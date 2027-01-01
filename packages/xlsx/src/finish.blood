@@ -1,0 +1,376 @@
+/// Writes the changes of an edit into the parts of the workbook.
+namespace xlsx_blood
+
+/// Makes the changes and gives the new file. The first change that isn't possible ends it, and then nothing was changed.
+///
+/// Excel calculates again when it opens the file, unless the options say otherwise. A program that doesn't calculate shows the
+/// old results of formulas until Excel has saved the file.
+///
+/// ```blood
+/// fn save(move edit: xlsx_blood.Edit) -> Vec<u8> fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+///     edit.finish(xlsx_blood.EditOptions { recalculate: .Leave, ..xlsx_blood.EditOptions {} })?.file
+/// }
+/// ```
+pub fn Edit.finish(move e: Edit, options: EditOptions) -> Edited fails { FileRefusal, ChangeRefusal } {
+    try { finish_edit(move e, options)? } catch { FileRefusal { code, part, at, message } => fail FileRefusal { code, part, at, message }, ChangeRefusal { code, sheet, place, message } => fail ChangeRefusal { code, sheet, place, message }, refused => fail from_base(refused) }
+}
+
+/// Where the workbook's own part has what an edit can change.
+priv struct Outline {
+    xml: Vec<u8>
+    prefix: str
+    /// The tag of `<sheets>`, its end tag, and the numbers of the sheets.
+    sheets: (u64, u64)
+    sheets_close: u64
+    numbers: std.SecureMap<u32, bool>
+    highest: u32
+    calculation: Option<(u64, u64)>
+    /// Where the settings of the calculation belong when there are none.
+    gap: u64
+    keeps_structure: bool
+}
+
+priv fn read_outline(b: Book, known: Known) -> Outline fails { opc.Refused, FileRefusal } {
+    let c = open_list(b.package, b.limits, b.main, known, "workbook")?
+    let xml = b.package.xml(b.main)?
+    let prefix = prefix_of(xml.view_range(next_tag(xml, 0), xml.len()))
+    let out = Outline { xml, prefix, sheets: (0, 0), sheets_close: 0, numbers: std.SecureMap.with_key<u32, bool>(map_key(b.digest)), highest: 0, calculation: .None, gap: 0, keeps_structure: false }
+    loop {
+        match c.next()? {
+            .Open { space, from, to, .. } => {
+                let word = if space == known.main { as_text(c.name()) } else { "" }
+                match word {
+                    "sheets" => {
+                        out.sheets = (from, to)
+                        loop {
+                            match c.next()? {
+                                .Open { .. } => { if c.name_is("sheet") { let number = small(c.attribute("sheetId") ?? "") ?? 0; out.highest = std.num.max(out.highest, number); out.numbers.insert(number, true) }; c.skip()? },
+                                .Close { from, to, .. } => { out.sheets_close = from; out.gap = to; break },
+                                .Text { .. } => {},
+                                .End => break,
+                            }
+                        }
+                        continue
+                    },
+                    "functionGroups" | "externalReferences" | "definedNames" => { out.gap = skip_to(mut c)?; continue },
+                    "calcPr" => out.calculation = .Some((from, to)),
+                    "workbookProtection" => out.keeps_structure = says_yes(c.attribute("lockStructure")),
+                    _ => {},
+                }
+                c.skip()?
+            },
+            .Text { .. } | .Close { .. } => {},
+            .End => return out,
+        }
+    }
+}
+
+/// The highest number of a sheet that Excel takes. It repairs a file with a higher one.
+priv const MAX_NUMBER: u32 = 65534
+
+/// A number that no sheet has yet: the one after the highest, or the lowest that is free.
+priv fn free_number(mut o: Outline) -> u32 {
+    let number = if o.highest < MAX_NUMBER { o.highest + 1 } else { 1 }
+    while o.numbers.contains(number) { number += 1 }
+    o.highest = std.num.max(o.highest, number)
+    o.numbers.insert(number, true)
+    number
+}
+
+/// Whether a part is the list in which Excel keeps the order of the formulas. A file can say so of any part, such as a sheet, and that
+/// one has to stay.
+priv fn is_chain(b: Book, part: opc.PartName, known: Known) -> bool { let c: Option<opc.Cursor> = try open_part(b.package, part, known, "calcChain"); c.is_some() }
+
+/// Refuses to change a sheet whose cells another one shows too.
+priv fn check_alone(book: Book, i: u64) fails { ChangeRefusal } {
+    let lead = book.sheets[i].lead
+    if book.leads[lead.to_u64()].sheets > 1 {
+        let (names, count): (Vec<str>, u64) = ([], 0)
+        for s in book.sheets { if s.lead == lead { count += 1; if count <= FEW { names.push(s.name.clone()) } } }
+        fail refuse_change(.SharedSheet, book.sheets[i].name, .None, "\"${opc.short(book.sheets[i].name)}\" can't be changed alone, because ${some_names(names, count)} are the same cells of the file. Make a copy of the sheet in Excel first.")
+    }
+}
+
+/// What makes Excel calculate every formula again when it opens the workbook.
+priv fn recalculated(o: Outline) -> (u64, u64, str) {
+    if o.calculation is .Some((from, to)) { (from, to, as_text(with_attribute(o.xml.view_range(from, to), "fullCalcOnLoad", .Some("1")))) } else { (o.gap, o.gap, "<${o.prefix}calcPr fullCalcOnLoad=\"1\"/>") }
+}
+
+priv fn finish_edit(move e: Edit, options: EditOptions) -> Edited fails { opc.Refused, FileRefusal, ChangeRefusal } {
+    let known = known_spaces()
+    let Edit { book, old_sheets, words, wants, grown, left, .. } = move e
+    let outline = read_outline(book, known)?
+    let styles = read_stylesheet(book, known, left)?
+    if outline.keeps_structure && book.sheets.len() > old_sheets && !options.even_if_protected {
+        fail refuse_change(.Protected, "", .None, "The structure of this workbook is protected, so \"${opc.short(book.sheets[old_sheets].name)}\" can't be added. Its owner did that on purpose. To change it all the same, allow it in the options.")
+    }
+    let (spreads, has_content) = (false, false)
+    for all in wants { for w in all { if !(w.wish is .Keep) { has_content = true }; if w.wish is .Write(.Formula { fills, .. }) && fills { spreads = true } } }
+    let marks = if spreads { read_marks(book, known)? } else { Marks { part: .None, xml: .None, number: 0 } }
+    // The sheets come first, because only they can refuse something.
+    let sheets: Vec<(opc.PartName, opc.Packed)> = []
+    let new_sheets: Vec<(str, opc.Packed)> = []
+    let lost_formula = false
+    let main = main_namespace(book)?
+    while wants.len() < book.sheets.len() { wants.push([]) }
+    // The tables of each sheet that get rows, by the IDs with which the sheet should name them. One without rows had every one of them refused.
+    let growing: Vec<Vec<(str, str)>> = [[] for _ in wants]
+    for g in grown { if g.rows > 0 { growing[book.tables.list[g.table].sheet.id.to_u64()].push((book.tables.parts[g.table].1.clone(), book.tables.list[g.table].name.clone())) } }
+    for i in 0..wants.len() {
+        let id = id_of(book, i)
+        let mine: Vec<Want> = std.mem.take(mut wants[i])
+        mine.sort_by_key { w => index_of(w.place) }
+        if i >= old_sheets && i < book.sheets.len() { new_sheets.push((book.sheets[i].name.clone(), new_sheet(book, id, main, move mine, marks.number, mut styles)?)); continue }
+        if mine.len() == 0 { continue }
+        let part = sheet_part(book, id)?
+        check_alone(book, i)?
+        let NewSheet { packed, lost_formula: lost } = rewrite_sheet(book, id, move mine, std.mem.take(mut growing[i]), marks.number, mut styles, options.even_if_protected)?
+        if lost { lost_formula = true }
+        if packed is .Some(packed) { sheets.push((part, packed)) }
+    }
+    let tables: Vec<(opc.PartName, Vec<u8>)> = []
+    for g in grown {
+        if g.rows == 0 { continue }
+        let part = book.tables.parts[g.table].0.clone()
+        let xml = grown_table(book, g, words.areas[g.table], known)?
+        check_list_size(book.limits, part, xml.len())?
+        tables.push((part, xml))
+    }
+    let relations = book.package.relations(book.main)?
+    let (chains, looked): (Vec<opc.PartName>, std.SecureMap<str, bool>) = ([], std.SecureMap.with_key<str, bool>(map_key(book.digest)))
+    if lost_formula { for r in relations.all() {
+        if !r.is("calcChain") { continue }
+        let part = relations.part(r)?
+        if looked.contains_str(part.text()) { continue }
+        looked.insert(part.text(), true)
+        spend(mut styles.left, 16384, "the order of its formulas")?
+        if is_chain(book, part, known) { chains.push(part) }
+    } }
+    // What all worksheets take together when reopened, with each sheet counting at least 16 KB as `Book.open` does.
+    let new_sizes = sizes_of(sheets)
+    let unpacked: u64 = 0
+    for s in book.sheets {
+        if s.kind != .Worksheet || s.lead == NEW { continue }
+        if book.leads[s.lead.to_u64()].part is .Ok(part) { unpacked = unpacked.saturating_add(least_size(new_sizes.get_cloned(part) ?? book.package.size(part)?)) }
+    }
+    for (_, packed) in new_sheets { unpacked = unpacked.saturating_add(least_size(packed.size())) }
+    if unpacked > book.limits.package.all_bytes {
+        fail refuse_file(.TooLarge, "", 0, "The sheets of this workbook take ${opc.grouped(unpacked)} bytes to read. The limit for all parts is ${opc.grouped(book.limits.package.all_bytes)}.")
+    }
+    let trial = trial_of(book, new_sizes)
+    let folder = folder_of(book.main)
+    let limits = book.limits.clone()
+    let Book { package, main: workbook, .. } = move book
+
+    let change = opc.Change.of(package)
+    let changed: Vec<str> = []
+    let is_related = new_sheets.len() > 0 || chains.len() > 0
+    for (part, packed) in move sheets { changed.push(part.text()); change.replace_packed(part, packed)? }
+    for (part, xml) in tables { changed.push(part.text()); change.replace(part, xml)? }
+    if stylesheet_xml(styles) is .Some(xml) {
+        if styles.part is .Some(part) { check_list_size(limits, part, xml.len())?; changed.push(part.text()); change.replace(part, xml)? }
+        else { check_list_size(limits, part_like(workbook, "${folder}styles.xml"), xml.len())?; changed.push(add_part(mut change, workbook, "${folder}styles", "styles", xml)?); is_related = true }
+    }
+    if marks.xml is .Some(xml) {
+        if marks.part is .Some(part) { check_list_size(limits, part, xml.len())?; changed.push(part.text()); change.replace(part, xml)? }
+        else { check_list_size(limits, part_like(workbook, "${folder}metadata.xml"), xml.len())?; changed.push(add_part(mut change, workbook, "${folder}metadata", "sheetMetadata", xml)?); is_related = true }
+    }
+    for part in chains { changed.push(part.text()); change.remove(part)? }
+    let entries = ""
+    for (name, packed) in move new_sheets {
+        let number = free_number(mut outline)
+        let part = change.free_name(part_like(workbook, "${folder}worksheets/sheet$number.xml"))?
+        change.add_packed(part, "${SPREADSHEET}worksheet+xml", packed)?
+        changed.push(part.text())
+        let id = change.relate(workbook, "worksheet", part)?
+        // Its own declaration, because each program calls this namespace something else.
+        entries.push("<${outline.prefix}sheet name=\"${opc.escape_attribute(with_escapes(name))}\" sheetId=\"$number\" xmlns:r=\"${relation_namespace(main)}\" r:id=\"$id\"/>")
+    }
+    if entries.len() > 0 || (has_content && options.recalculate == .OnOpen) {
+        let xml = outline.xml.view_of()
+        let pieces: Vec<(u64, u64, str)> = []
+        if entries.len() > 0 {
+            let tag = xml[outline.sheets.0..outline.sheets.1]
+            if is_empty_tag(tag) { pieces.push((outline.sheets.0, outline.sheets.1, "${as_text(opened(tag))}$entries</${as_text(name_of(tag))}>")) }
+            else { pieces.push((outline.sheets_close, outline.sheets_close, entries)) }
+        }
+        if has_content && options.recalculate == .OnOpen {
+            pieces.push(recalculated(outline))
+        }
+        let next = spliced(xml, pieces)
+        check_list_size(limits, workbook, next.len())?
+        changed.push(workbook.text())
+        change.replace(workbook, next)?
+    }
+    if is_related { changed.push("[Content_Types].xml"); changed.push(relations_part(workbook)) }
+    changed.sort()
+    Edited { file: check_readable(change.finish()?, limits, trial)?, changed_parts: changed }
+}
+
+/// The sheets of the finished file that have to be read before anybody gets it, because something in them could be past a limit for one
+/// sheet, and whether each of them and the tables could be read before.
+priv struct Trial { sheets: Vec<u64>, was_readable: Vec<bool>, had_tables: bool }
+
+/// The longest text or tag that this package writes: a text of 32,767 letters, each written as `_x000D_` at most.
+priv const LONGEST: u64 = 262144
+
+/// A cell takes four bytes at least, and nothing that is written here is longer than `LONGEST`. So with the usual limits only a very long
+/// sheet has to be read again.
+priv fn is_near(l: Limits, bytes: u64) -> bool { l.package.token_bytes < LONGEST || l.memory / 32 < LONGEST || bytes / 4 > l.cells }
+
+/// How large each changed part is now, by its name.
+priv fn sizes_of(changed: Vec<(opc.PartName, opc.Packed)>) -> std.BTreeMap<opc.PartName, u64> {
+    let out = std.BTreeMap.new<opc.PartName, u64>()
+    for (part, packed) in changed { out.insert(part.clone(), packed.size()) }
+    out
+}
+
+priv fn trial_of(b: Book, new_sizes: std.BTreeMap<opc.PartName, u64>) -> Trial {
+    let out = Trial { sheets: [], was_readable: [], had_tables: b.table_refusal.is_none() }
+    for i in 0..b.sheets.len() {
+        let sheet = b.sheets[i]
+        let is_new = sheet.lead == NEW
+        let size: Option<u64> = if is_new { .Some(0) } else if b.leads[sheet.lead.to_u64()].part is .Ok(part) { new_sizes.get_cloned(part) } else { .None }
+        let .Some(size) = size else { continue }
+        if !is_near(b.limits, size) { continue }
+        out.sheets.push(i)
+        out.was_readable.push(is_new || can_read(b, i).is_ok())
+    }
+    out
+}
+
+/// Reads all cells of a sheet.
+priv fn can_read(b: Book, i: u64) -> Result<(), FileRefusal> {
+    try { let cells = b.cells(id_of(b, i))?; while cells.next()? is .Some(_) { let _ = cells.formula()? } }
+}
+
+/// Refuses changes after which nobody could read a sheet within the limits of this workbook. What was too much before may stay so.
+/// It takes the file and gives it back, because a second one beside it could be more than a small host has.
+priv fn check_readable(move file: Vec<u8>, limits: Limits, trial: Trial) -> Vec<u8> fails { opc.Refused, FileRefusal } {
+    if trial.sheets.is_empty() { return file }
+    let after: Result<Book, FileRefusal> = try Book.open(move file, limits)
+    let book = match after { .Ok(book) => book, .Err(refused) => fail not_readable(refused) }
+    if trial.had_tables && book.table_refusal is .Some(refused) && refused.code == .TooLarge { fail not_readable(refused) }
+    for k in 0..trial.sheets.len() {
+        let read = can_read(book, trial.sheets[k])
+        if trial.was_readable[k] && read is .Err(refused) && refused.code == .TooLarge { fail not_readable(refused) }
+    }
+    let Book { package, .. } = move book
+    opc.Change.of(package).finish()?
+}
+
+priv fn not_readable(refused: FileRefusal) -> FileRefusal { refuse_file(refused.code, refused.part, refused.at, "With these changes, nobody could read the workbook any more. ${refused.message}") }
+
+priv fn check_list_size(limits: Limits, part: opc.PartName, size: u64) fails { FileRefusal } {
+    if size > limits.package.list_bytes {
+        fail refuse_file(.TooLarge, part.text(), 0, "${opc.short(part.text())} unpacks to ${opc.grouped(size)} bytes. The limit for it is ${opc.grouped(limits.package.list_bytes)}.")
+    }
+}
+
+priv fn relation_namespace(main: str) -> str { if main.starts_with("http://purl.oclc.org/") { "http://purl.oclc.org/ooxml/officeDocument/relationships" } else { "http://schemas.openxmlformats.org/officeDocument/2006/relationships" } }
+
+/// The folder of a part with the slash behind it, such as `xl/` for `xl/workbook.xml`.
+priv fn folder_of(part: opc.PartName) -> str {
+    let text = part.text()
+    let to: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '/' { to = i + 1 } }
+    text[0..to].clone()
+}
+
+/// The name of the part with the relations of another one: `xl/_rels/workbook.xml.rels` for `xl/workbook.xml`.
+priv fn relations_part(part: opc.PartName) -> str {
+    let (text, folder) = (part.text(), folder_of(part))
+    "${folder}_rels/${text[folder.len()..text.len()]}.rels"
+}
+
+/// The name of a new part. The workbook's own is as good as any other to start from when its folder is too long for this one.
+priv fn part_like(workbook: opc.PartName, name: str) -> opc.PartName { opc.PartName.parse(name) ?? workbook.clone() }
+
+/// Adds a part that the workbook points at, and gives its name.
+priv fn add_part(mut change: opc.Change, workbook: opc.PartName, start: str, kind: str, xml: [u8]) -> str fails { opc.Refused } {
+    let part = change.free_name(part_like(workbook, "$start.xml"))?
+    change.add(part, "${SPREADSHEET}$kind+xml", xml, .Deflated)?
+    let _ = change.relate(workbook, kind, part)?
+    part.text()
+}
+
+/// The part of a table that covers more rows now.
+priv fn grown_table(b: Book, g: Growth, now: Area, known: Known) -> Vec<u8> fails { opc.Refused, FileRefusal } {
+    let c = open_list(b.package, b.limits, b.tables.parts[g.table].0, known, "table")?
+    let xml = b.package.xml(b.tables.parts[g.table].0)?
+    let from = next_tag(xml, 0)
+    let to = tag_end(xml, from)
+    let tag = with_attribute(xml.view_range(from, to), "ref", .Some(now.text()))
+    // It is no longer the row that Excel offers for the first entry.
+    for name in ["insertRow", "insertRowShift"] { tag = with_attribute(tag, name, .None) }
+    let pieces: Vec<(u64, u64, str)> = [(from, to, as_text(tag))]
+    loop {
+        match c.next()? {
+            .Open { space, from, to, .. } => {
+                if space == known.main && c.name_is("autoFilter") && Area.parse(c.attribute("ref") ?? "") is .Some(area) && area.last.row == g.old.last.row {
+                    let grown = Area { first: area.first, last: Place { row: now.last.row, ..area.last } }
+                    pieces.push((from, to, as_text(with_attribute(xml.view_range(from, to), "ref", .Some(grown.text())))))
+                }
+                c.skip()?
+            },
+            .Text { .. } | .Close { .. } => {},
+            .End => return spliced(xml, pieces),
+        }
+    }
+}
+
+// ---- The mark of a formula that fills several cells
+
+/// The part that says what `cm` means, if it has to change, and the number that a formula gives to spill.
+priv struct Marks { part: Option<opc.PartName>, xml: Option<Vec<u8>>, number: u32 }
+
+priv const SPILLS: str = "XLDAPR"
+
+priv fn read_marks(b: Book, known: Known) -> Marks fails { opc.Refused, FileRefusal } {
+    for i in 0..b.metadata.spills.len() { if b.metadata.spills[i] { return Marks { part: .None, xml: .None, number: i.to_u32() + 1 } } }
+    let .Some(part) = only_part(b.package.relations(b.main)?, "sheetMetadata")? else {
+        let new = "<metadata xmlns=\"${main_namespace(b)?}\"><metadataTypes count=\"1\">$SPILL_KIND</metadataTypes>$SPILL_DETAILS<cellMetadata count=\"1\"><bk><rc t=\"1\" v=\"0\"/></bk></cellMetadata></metadata>"
+        return Marks { part: .None, xml: .Some(bytes_of("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n$new")), number: 1 }
+    }
+    let c = open_list(b.package, b.limits, part, known, "metadata")?
+    let xml = b.package.xml(part)?
+    let prefix = prefix_of(xml.view_range(next_tag(xml, 0), xml.len()))
+    let (kinds, cells, details, gap): (Listed, Listed, Listed, u64) = (no_list(0), no_list(0), no_list(0), 0)
+    loop {
+        match c.next()? {
+            .Open { space, from, to, .. } => {
+                if space != known.main { c.skip()?; continue }
+                if c.name_is("metadataTypes") { kinds = read_entries(mut c, known, "metadataType", from, to)?; gap = kinds.to }
+                else if c.name_is("cellMetadata") { cells = read_entries(mut c, known, "bk", from, to)? }
+                else if c.name_is("futureMetadata") && c.attribute("name") is .Some(name) && name == SPILLS { details = read_entries(mut c, known, "bk", from, to)?; gap = details.to }
+                else if c.name_is("metadataStrings") || c.name_is("mdxMetadata") || c.name_is("futureMetadata") { gap = skip_to(mut c)? }
+                else { c.skip()? }
+            },
+            .Text { .. } | .Close { .. } => {},
+            .End => break,
+        }
+    }
+    if !kinds.is_there { fail bad_part(part.text(), 0, "it has no <metadataTypes>") }
+    // The part can know the kind already, from a formula that is gone. Excel repairs a file that has it twice.
+    let kind = kinds.entries.len() + 1
+    for i in 0..kinds.entries.len() { let (from, to) = kinds.entries[i]; if find_attribute(xml.view_range(from, to), "name") is .Some(f) && std.bytes.eq(xml.view_range(from + f.from, from + f.to), SPILLS) { kind = i + 1 } }
+    let mark = prefixed("<bk><rc t=\"$kind\" v=\"0\"/></bk>", prefix)
+    let pieces: Vec<(u64, u64, str)> = if kind > kinds.entries.len() { grown_list(xml, kinds, prefixed(SPILL_KIND, prefix)) } else { [] }
+    let new = if details.is_there { "" } else { prefixed_details(prefix) }
+    if cells.is_there { pieces.push((gap, gap, new)); pieces.append_move(grown_list(xml, cells, mark)) }
+    else { pieces.push((gap, gap, "$new<${prefix}cellMetadata count=\"1\">$mark</${prefix}cellMetadata>")) }
+    Marks { part: .Some(part), xml: .Some(spliced(xml, pieces)), number: cells.entries.len().to_u32() + 1 }
+}
+
+/// The pieces that add one entry to a list.
+priv fn grown_list(xml: [u8], l: Listed, entry: str) -> Vec<(u64, u64, str)> {
+    let tag = xml[l.from..l.tag_to]
+    let end = if is_empty_tag(tag) { "$entry</${as_text(name_of(tag))}>" } else { entry.clone() }
+    [(l.from, l.tag_to, as_text(opened(with_attribute(tag, "count", .Some("${l.entries.len() + 1}"))))), (l.close, l.close, end)]
+}
+
+priv const SPILL_KIND: str = "<metadataType name=\"XLDAPR\" minSupportedVersion=\"120000\" copy=\"1\" pasteAll=\"1\" pasteValues=\"1\" merge=\"1\" splitFirst=\"1\" rowColShift=\"1\" clearFormats=\"1\" clearComments=\"1\" assign=\"1\" coerce=\"1\" cellMeta=\"1\"/>"
+priv const SPILL_DETAILS: str = "<futureMetadata name=\"XLDAPR\" count=\"1\"><bk><extLst><ext uri=\"{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}\"><xda:dynamicArrayProperties xmlns:xda=\"http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray\" fDynamic=\"1\" fCollapsed=\"0\"/></ext></extLst></bk></futureMetadata>"
+
+/// The same with the part's prefix on its own elements, and not on the one of Microsoft.
+priv fn prefixed_details(prefix: str) -> str { if prefix.len() == 0 { SPILL_DETAILS.clone() } else { prefixed(SPILL_DETAILS, prefix).replace("<${prefix}xda:", "<xda:") } }

@@ -1,0 +1,73 @@
+/// What a workbook may cost at most, so that a small hostile one can't use up the memory or the time of its reader.
+namespace xlsx_blood
+
+/// The limits for one workbook. An honest file passes the defaults, and a caller can change each of them. A later version can
+/// have more of them, so end one that you write out with `..xlsx_blood.Limits {}`.
+///
+/// ```blood
+/// let few = xlsx_blood.Limits { cells: 1000, ..xlsx_blood.Limits {} }
+/// assert few.package.file_bytes == 536870912
+/// ```
+@derive(Eq, Show)
+pub struct Limits {
+    /// The limits for the file and its parts.
+    pub package: opc.Limits = opc.Limits {}
+    /// The cells of one sheet: 20 million.
+    pub cells: u64 = 20000000
+    /// What is kept in memory beside the file, in bytes: 256 MB. Most of it goes to the texts that cells share. The names, tables,
+    /// formats and shared formulas of the workbook count too, and so does what an edit adds.
+    pub memory: u64 = 268435456
+    /// How much is done again and again, such as writing out one shared formula for each of its cells: 1 billion steps. Each takes
+    /// a few billionths of a second. What stands in the file itself isn't counted.
+    /// Each sheet has its share by its length, so a new sheet leaves less for the formulas of the others.
+    pub work: u64 = 1000000000
+}
+
+/// Limits for a host with 128 MB for everything, such as a Cloudflare Worker: a file of 20 MB, 2 million cells, 16 MB for what is
+/// kept beside the file, and 1 billion steps. The memory of a WebAssembly module then stays below 96 MB, so one more copy of the
+/// file fits beside it in JavaScript.
+///
+/// ```blood
+/// assert xlsx_blood.Limits.worker().cells == 2000000
+/// ```
+pub fn Limits.worker() -> Limits { Limits { package: opc.Limits.worker(), cells: 2000000, memory: 16777216, work: 1000000000 } }
+
+/// What is left of the memory and the work, and how much of each there was. Every function that keeps, copies or repeats what a
+/// file holds takes from it, so that no product of two large numbers in a small file gets through.
+@derive(Copy)
+priv struct Budget { memory: u64, work: u64, all_memory: u64, all_work: u64 }
+
+priv fn budget_of(memory: u64, work: u64) -> Budget { Budget { memory, work, all_memory: memory, all_work: work } }
+
+/// What an entry of a list takes besides its texts, with its place in a map.
+priv const ENTRY: u64 = 128
+
+/// Takes the memory for something that stays. False when there isn't as much left.
+@inline
+priv fn keeps(mut b: Budget, bytes: u64) -> bool { if bytes > b.memory { return false }; b.memory -= bytes; true }
+
+/// Takes the steps for something that is done again. False when there aren't as many left.
+@inline
+priv fn spends(mut b: Budget, steps: u64) -> bool { if steps > b.work { return false }; b.work -= steps; true }
+
+/// The same as `keeps`, with a refusal. `what` is what took the last of it, such as `its names`.
+priv fn keep(mut b: Budget, bytes: u64, what: str) fails { FileRefusal } { if !keeps(mut b, bytes) { fail too_much_memory(b, what) } }
+
+priv fn spend(mut b: Budget, steps: u64, what: str) fails { FileRefusal } { if !spends(mut b, steps) { fail too_much_work(b, what) } }
+
+@cold
+priv fn too_much_memory(b: Budget, what: str) -> FileRefusal { refuse_file(.TooLarge, "", 0, "With $what, this workbook takes more than ${opc.grouped(b.all_memory)} bytes of memory, the limit for that.") }
+
+@cold
+priv fn too_much_work(b: Budget, what: str) -> FileRefusal { refuse_file(.TooLarge, "", 0, "With $what, this workbook takes more than ${opc.grouped(b.all_work)} steps of work, the limit for that.") }
+
+/// Every how many bytes of a copy count as one step.
+priv const COPIED: u64 = 16
+
+/// The steps for each piece of a formula, such as a reference or a sign. Writing one out takes about as long as copying a line.
+priv const PIECE: u64 = 16
+
+/// The steps for each piece and each byte of a formula that is checked. Every word is looked up among the names, the tables and the
+/// functions, and the text is gone through several times.
+priv const CHECKED_PIECE: u64 = 128
+priv const CHECKED_BYTE: u64 = 16

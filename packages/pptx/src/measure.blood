@@ -1,0 +1,160 @@
+/// Lengths and sizes. Only their makers give one, so a value that PowerPoint has to repair can't be built.
+namespace pptx_blood
+
+/// A length or a place on a slide. PowerPoint counts in EMU: 12,700 to a point and 914,400 to an inch.
+@derive(Copy, Eq, Show)
+pub struct Length { priv emu: i64 }
+
+/// Farther than this from the corner of a slide, PowerPoint knows no place.
+priv const FARTHEST: i64 = 27273042316900
+
+/// The length in EMU, unless it is farther than PowerPoint counts, about 758 kilometres.
+///
+/// ```blood
+/// assert pptx_blood.Length.emu(914400) == pptx_blood.Length.points(72.0)
+/// ```
+pub fn Length.emu(n: i64) -> Option<Length> { if n < -FARTHEST || n > FARTHEST { .None } else { .Some(Length { emu: n }) } }
+
+/// ```blood
+/// if pptx_blood.Length.points(1.5) is .Some(l) { assert l.to_emu() == 19050 } else { assert false }
+/// ```
+pub fn Length.points(n: f64) -> Option<Length> { scaled(n, 12700.0) }
+
+/// ```blood
+/// if pptx_blood.Length.centimetres(2.54) is .Some(l) { assert l.to_emu() == 914400 } else { assert false }
+/// assert pptx_blood.Length.centimetres(std.f64.INFINITY).is_none()
+/// ```
+pub fn Length.centimetres(n: f64) -> Option<Length> { scaled(n, 360000.0) }
+
+priv fn scaled(n: f64, unit: f64) -> Option<Length> {
+    let emu = n * unit
+    if !std.f64.is_finite(emu) || std.f64.abs(emu) > FARTHEST.to_f64() { return .None }
+    Length.emu((if emu < 0.0 { emu - 0.5 } else { emu + 0.5 }).to_i64())
+}
+
+/// ```blood
+/// fn is_narrow(area: pptx_blood.Area) -> bool { area.width().to_emu() < 914400 }
+/// ```
+pub fn Length.to_emu(l: Length) -> i64 { l.emu }
+
+/// ```blood
+/// if pptx_blood.Length.emu(6350) is .Some(l) { assert l.to_points() == 0.5 } else { assert false }
+/// ```
+pub fn Length.to_points(l: Length) -> f64 { l.emu.to_f64() / 12700.0 }
+
+/// ```blood
+/// if pptx_blood.Length.emu(180000) is .Some(l) { assert l.to_centimetres() == 0.5 } else { assert false }
+/// ```
+pub fn Length.to_centimetres(l: Length) -> f64 { l.emu.to_f64() / 360000.0 }
+
+/// A length as a file writes it: a number of EMU, or a number with a unit such as `2.5cm`.
+priv fn parse_length(text: str) -> Option<Length> {
+    let s = text.trim()
+    let whole: Option<i64> = try std.num.parse_i64(s)
+    if whole is .Some(n) { return Length.emu(n) }
+    if s.len() < 3 || !s.is_char_boundary(s.len() - 2) { return .None }
+    let unit = match s[s.len() - 2..s.len()].clone() { "mm" => 36000.0, "cm" => 360000.0, "in" => 914400.0, "pt" => 12700.0, "pc" | "pi" => 152400.0, _ => return .None }
+    let n: Option<f64> = try std.num.parse_f64(s[0..s.len() - 2])
+    scaled(n?, unit)
+}
+
+/// A rectangle on a slide. Its sides are never negative.
+@derive(Copy, Eq, Show)
+pub struct Area { priv x: Length, priv y: Length, priv width: Length, priv height: Length }
+
+/// The rectangle whose upper left corner is at `x` and `y`, unless a side is negative.
+///
+/// ```blood
+/// fn upper_half(width: pptx_blood.Length, height: pptx_blood.Length) -> Option<pptx_blood.Area> {
+///     let zero = pptx_blood.Length.emu(0)?
+///     pptx_blood.Area.of(zero, zero, width, pptx_blood.Length.emu(height.to_emu() / 2)?)
+/// }
+/// ```
+pub fn Area.of(x: Length, y: Length, width: Length, height: Length) -> Option<Area> {
+    if width.emu < 0 || height.emu < 0 { .None } else { .Some(Area { x, y, width, height }) }
+}
+
+/// How far the left side is from that of the slide.
+///
+/// ```blood
+/// fn is_left_of(a: pptx_blood.Area, b: pptx_blood.Area) -> bool { a.x().to_emu() + a.width().to_emu() <= b.x().to_emu() }
+/// ```
+pub fn Area.x(a: Area) -> Length { a.x }
+
+/// How far the upper side is from that of the slide.
+///
+/// ```blood
+/// fn is_above(a: pptx_blood.Area, b: pptx_blood.Area) -> bool { a.y().to_emu() + a.height().to_emu() <= b.y().to_emu() }
+/// ```
+pub fn Area.y(a: Area) -> Length { a.y }
+
+/// ```blood
+/// fn is_wide(a: pptx_blood.Area) -> bool { a.width().to_emu() > a.height().to_emu() }
+/// ```
+pub fn Area.width(a: Area) -> Length { a.width }
+
+/// ```blood
+/// fn is_tall(a: pptx_blood.Area) -> bool { a.height().to_emu() > a.width().to_emu() }
+/// ```
+pub fn Area.height(a: Area) -> Length { a.height }
+
+/// How far something is turned clockwise, from 0 up to 360 degrees.
+@derive(Copy, Eq, Show)
+pub struct Angle { priv units: u32 }
+
+/// The angle, unless it isn't in the circle. PowerPoint counts in 60,000ths of a degree.
+///
+/// ```blood
+/// assert pptx_blood.Angle.degrees(90.0).is_some()
+/// assert pptx_blood.Angle.degrees(360.0).is_none()
+/// ```
+pub fn Angle.degrees(n: f64) -> Option<Angle> { if n >= 0.0 && n * 60000.0 + 0.5 < 21600000.0 { .Some(Angle { units: (n * 60000.0 + 0.5).to_u32() }) } else { .None } }
+
+/// ```blood
+/// if pptx_blood.Angle.degrees(22.5) is .Some(a) { assert a.to_degrees() == 22.5 } else { assert false }
+/// ```
+pub fn Angle.to_degrees(a: Angle) -> f64 { a.units.to_f64() / 60000.0 }
+
+/// A part of something, from 0 to 1,000 percent.
+@derive(Copy, Eq, Show)
+pub struct Percent { priv thousandths: u32 }
+
+/// The part, unless it is negative or larger than anything needs. It is kept in thousandths of a percent.
+///
+/// ```blood
+/// assert pptx_blood.Percent.of(62.5).is_some()
+/// assert pptx_blood.Percent.of(-1.0).is_none()
+/// ```
+pub fn Percent.of(n: f64) -> Option<Percent> { if n >= 0.0 && n <= 1000.0 { .Some(Percent { thousandths: (n * 1000.0 + 0.5).to_u32() }) } else { .None } }
+
+/// ```blood
+/// if pptx_blood.Percent.of(62.5) is .Some(p) { assert p.to_f64() == 62.5 } else { assert false }
+/// ```
+pub fn Percent.to_f64(p: Percent) -> f64 { p.thousandths.to_f64() / 1000.0 }
+
+/// A part as a file writes it: `62500`, or `62.5%` in the strict form of the standard.
+priv fn parse_percent(text: str) -> Option<Percent> {
+    let s = text.trim()
+    if s.ends_with("%") { let n: Option<f64> = try std.num.parse_f64(s[0..s.len() - 1]); return Percent.of(n?) }
+    let n: Option<u64> = try std.num.parse_u64(s)
+    if n? <= 1000000 { .Some(Percent { thousandths: n?.to_u32() }) } else { .None }
+}
+
+/// The size of letters, from 1 to 4,000 points.
+@derive(Copy, Eq, Show)
+pub struct FontSize { priv hundredths: u32 }
+
+/// The size, unless PowerPoint has no letters so small or so large. It is kept in hundredths of a point.
+///
+/// ```blood
+/// assert pptx_blood.FontSize.points(10.5).is_some()
+/// assert pptx_blood.FontSize.points(0.0).is_none()
+/// ```
+pub fn FontSize.points(n: f64) -> Option<FontSize> { if n >= 1.0 && n <= 4000.0 { .Some(FontSize { hundredths: (n * 100.0 + 0.5).to_u32() }) } else { .None } }
+
+/// ```blood
+/// if pptx_blood.FontSize.points(10.5) is .Some(size) { assert size.to_points() == 10.5 } else { assert false }
+/// ```
+pub fn FontSize.to_points(s: FontSize) -> f64 { s.hundredths.to_f64() / 100.0 }
+
+priv fn hex_value(b: u8) -> Option<u8> { if b >= '0' && b <= '9' { .Some(b - '0') } else if b | 32 >= 'a' && b | 32 <= 'f' { .Some((b | 32) - 'a' + 10) } else { .None } }

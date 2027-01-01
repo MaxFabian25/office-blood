@@ -1,0 +1,47 @@
+namespace opc.tests
+
+test "names are equal when Office finds the same part" {
+    assert named("/xl/Workbook.xml") == named("XL\\workbook.XML")
+    assert named("a b/ø.xml") == named("a%20b/%C3%B8.xml")
+    assert named("%41.xml") == named("a.xml")
+    assert named("a.xml") != named("a.xm")
+    // Long names are compared eight bytes at a time first, and a percent sign can be the last one of them.
+    assert named("abcdefg%41.xml") == named("abcdefg%61.xml")
+    assert named("abcdefg%41.xml") != named("abcdefg%42.xml")
+    assert named("a.xm") != named("a.xml")
+    assert named("Ø.xml") != named("ø.xml")
+    // These would add a step, a control character, or a second meaning for a percent sign.
+    assert named("a%2Fb") != named("a/b")
+    assert named("a%5cb") != named("a/b")
+    assert named("a%00b") != named("ab")
+    assert named("a%2541") != named("a%41")
+    // A percent sign that stands for itself is written as `%25` in an address, and as it is in some files.
+    assert named("100%.xml") == named("100%25.xml")
+    assert named("a%4") != named("aD")
+}
+
+test "every spelling of a name is one key, and has one place in an order" {
+    let all: Set<opc.PartName> = Set.new<opc.PartName>()
+    for text in ["xl/a b.xml", "XL/A%20B.xml", "xl\\a b.xml", "xl/a c.xml", "100%.xml", "100%25.xml"] { let _ = all.insert(named(text)) }
+    assert all.len() == 3 && all.contains(named("/xl/A C.XML")) && !all.contains(named("xl/a.xml"))
+    let names = [named("xl/B.xml"), named("xl/%41.xml"), named("docProps/app.xml"), named("xl/a.xml/b")]
+    names.sort()
+    assert [n.text() for n in names] == ["docProps/app.xml", "xl/%41.xml", "xl/a.xml/b", "xl/B.xml"]
+}
+
+test "a name keeps its writing, and an extension is what follows the last dot" {
+    assert named("/XL/a%20b.TAR.Gz").text() == "XL/a%20b.TAR.Gz"
+    assert named("/XL/a%20b.TAR.Gz").extension() == "Gz"
+    assert named("\\ppt\\slides\\a.xml").text() == "ppt/slides/a.xml"
+    assert named("xl.d/noextension").extension() == ""
+    assert named("_rels/.rels").extension() == "rels"
+}
+
+test "a text that can't be a name gives none" {
+    for text in ["", "/", "//a", "a/", "a//b", ".", "..", "a/../b", "a/...", "a\nb", "\u{7f}"] { assert opc.PartName.parse(text).is_none() }
+    let long = ""
+    for _ in 0..65535 { long.push("a") }
+    assert opc.PartName.parse(long).is_some()
+    long.push("a")
+    assert opc.PartName.parse(long).is_none()
+}

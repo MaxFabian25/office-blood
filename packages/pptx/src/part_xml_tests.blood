@@ -1,0 +1,242 @@
+/// What a call may spend, and the prefixes of new XML.
+namespace pptx_blood
+
+// ---- The budget
+
+/// How many steps were taken since the last time.
+fn steps_since(mut before: u64, b: Budget) -> u64 { let now = b.steps.get(); let out = before - now; before = now; out }
+
+fn bytes_since(mut before: u64, b: Budget) -> u64 { let now = b.bytes.get(); let out = before - now; before = now; out }
+
+test "each way through a part takes what it costs" {
+    let d = open_made(one(""))
+    let b = new_budget(d.limits)
+    let left = b.steps.get()
+    assert left == 16 * d.limits.elements
+    let t = read_xml(d, b, part_of("a.xml"), std.bytes.of_str("<a x=\"1\" y=\"2\"><b/><b/><c z=\"${"1".repeat(320)}\">${"w".repeat(640)}</c></a>"))?
+    assert steps_since(mut left, b) == 16 * 7
+    let (none, a) = (opc.Space.other(), t.root())
+    let c = t.child(a, none, "c") ?? a
+    assert steps_since(mut left, b) == 4 && t.is(c, none, "c")
+    assert t.child(a, none, "b").is_some() && steps_since(mut left, b) == 2
+    assert t.child(a, none, "d").is_none() && steps_since(mut left, b) == 4
+    assert t.follow(a, none, ["c"]) == .Some(c) && steps_since(mut left, b) == 4
+    assert t.children(a).listed().len() == 3 && steps_since(mut left, b) == 4
+    assert t.inside(a).listed().len() == 3 && steps_since(mut left, b) == 4
+    assert t.parent(c) == .Some(a) && steps_since(mut left, b) == 1
+    assert t.attribute(c, none, "z") == .Some("1".repeat(320)) && steps_since(mut left, b) == 2 + 20
+    assert t.attribute(a, none, "z").is_none() && steps_since(mut left, b) == 3
+    assert t.attribute_place(a, none, "y").is_some() && steps_since(mut left, b) == 3
+    assert t.text(c).len() == 640 && steps_since(mut left, b) == 1 + 40
+    assert t.values_in(a, none).len() == 3 && steps_since(mut left, b) == 1 + 3 + t.length() / 16
+    let changes = no_changes()
+    changes.set_attribute(t, a, "x", "3")
+    changes.remove_attribute(t, a, none, "y")
+    changes.remove(t, c)
+    changes.cut(t, 0, 0)
+    assert steps_since(mut left, b) == 3 + 3 + 1 + 1 && !changes.is_empty()
+    // The new XML has 3 elements and 1 attribute.
+    let length = "<a x='3'><b/><b/></a>".len()
+    let new = xml_after(d, b, part_of("a.xml"), t, changes)?
+    assert new.length() == length && steps_since(mut left, b) == length / 16 + 16 * 4
+    settle(d, b)?
+}
+
+test "looking for a word in a part costs its length" {
+    let d = open_made(one(sp("A", p("w".repeat(3200)))))
+    let b = new_budget(d.limits)
+    let left = b.steps.get()
+    for (word, is_there) in [(b"wwww", true), (b"zzzz", false)] {
+        assert part_says(d, b, d.slides()[0].part, word)? == is_there
+        assert steps_since(mut left, b) == 1 + part_text(deck_file(one(sp("A", p("w".repeat(3200))))), SLIDE).len() / 16
+    }
+}
+
+test "a new part can't be longer than a part may be, and the refusal doesn't blame the file" {
+    let d = open_made(one(""))
+    d.limits.package.whole_bytes = 10
+    for (length, expected) in [(10u64, ""), (11, "TOO_LARGE With this change, ppt/a.xml would have 11 bytes. `Limits.package.whole_bytes` allows 10 for one part.")] {
+        let b = new_budget(d.limits)
+        let x = new_draft()
+        x.put(b, "<a>${"w".repeat(length - 7)}</a>")
+        assert try { let _ = new_xml(d, b, part_of("ppt/a.xml"), x)?; "" } catch { r => "${r.code.name()} ${r.message}" } == expected
+    }
+}
+
+test "each place in a part has the prefixes of its own surroundings, and attributes go along escaped" {
+    let d = open_made(one(""))
+    let b = new_budget(d.limits)
+    let t = read_xml(d, b, part_of("a.xml"), std.bytes.of_str("<a><b xmlns:x=\"$A\"><c/></b><b xmlns:y=\"$A\" z=\"1 &lt; &quot;2&quot;\"><c/></b><c/></a>"))?
+    let none = opc.Space.other()
+    let places = [e for e in t.inside(t.root()).listed() if t.is(e, none, "c")]
+    assert [t.pen(e).a.clone() for e in places] == ["x:", "y:", "a:"] && [t.pen(e).names.contains("xmlns:a=") for e in places] == [false, false, true]
+    assert t.attributes_again(t.parent(places[1]) ?? t.root(), ["y", "z"]) == " z=\"1 &lt; &quot;2&quot;\""
+}
+
+test "a long prefix costs more than a short one, each time that something asks for it" {
+    let d = open_made(one(""))
+    let b = new_budget(d.limits)
+    let long = "x".repeat(1600)
+    let t = read_xml(d, b, part_of("a.xml"), std.bytes.of_str("<a><b xmlns:$long=\"u\"><c><$long:d/></c></b><e/></a>"))?
+    let (none, a) = (opc.Space.other(), t.root())
+    let (c, e) = (t.follow(a, none, ["b", "c"]) ?? a, t.child(a, none, "e") ?? a)
+    let left = b.steps.get()
+    // From `c` to `e`, the copy has to declare the prefix.
+    let copy = t.excerpt(c, "", .Some(e), [])
+    assert copy.names == " xmlns:$long=\"u\"" && steps_since(mut left, b) > 2 * 100
+    // Whether it means something in `c` is a comparison with all of its letters.
+    assert meaning(t, declaring(t, .Some(c)), long).is_some() && steps_since(mut left, b) > 100
+    assert meaning(t, declaring(t, .Some(c)), "y").is_none() && steps_since(mut left, b) < 10
+}
+
+test "a call may use up its last step and its last byte, and is refused for one more" {
+    for is_bytes in [false, true] {
+        let d = open_made(one(""))
+        d.limits.elements = 2
+        d.limits.repeated = 32
+        let b = new_budget(d.limits)
+        assert if is_bytes { b.write(31) && b.write(1) } else { b.walk(31) && b.walk(1) }
+        settle(d, b)?
+        assert if is_bytes { !b.write(1) } else { !b.walk(1) }
+        assert try { settle(d, b)?; false } catch { r => r.code == .TooLarge }
+    }
+}
+
+test "each byte that is written is taken from the budget" {
+    let d = open_made(one(""))
+    let b = new_budget(d.limits)
+    let left = b.bytes.get()
+    assert left == d.limits.repeated
+    let t = read_xml(d, b, part_of("a.xml"), std.bytes.of_str("<x:a  xmlns:x=\"u\"><b i=\"1\" >w</b><c/></x:a>"))?
+    let (none, a) = (opc.Space.other(), t.root())
+    let (e, c) = (t.child(a, none, "b") ?? a, t.child(a, none, "c") ?? a)
+    assert bytes_since(mut left, b) == 0
+    let x = new_draft()
+    let length: u64 = 0
+    for i in 0..9u64 {
+        match i {
+            0 => x.put(b, "<n>"), 1 => x.words(b, "a & b"), 2 => x.open_as(t, a), 3 => x.close_as(t, a), 4 => x.open_as(t, c), 5 => x.close_as(t, c),
+            6 => x.paste(t, t.excerpt(e, "", .Some(a), [])), 7 => x.paste(t, t.excerpt(e, "d", .Some(a), [])), _ => x.paste_rest(t, e, a),
+        }
+        assert bytes_since(mut left, b) == x.out.len() - length
+        length = x.out.len()
+    }
+    assert b.repeated("12345") == "12345" && bytes_since(mut left, b) == 5
+    let changes = no_changes()
+    changes.set_attribute(t, e, "i", "12")
+    assert bytes_since(mut left, b) == 2
+    assert x.into_text() == "<n>a &amp; b<x:a  xmlns:x=\"u\"></x:a><c></c><b i=\"1\" >w</b><d i=\"1\" >w</d><b i=\"1\" >w</b><c/>"
+}
+
+test "the rest of a list goes along with what stands between its elements" {
+    let d = open_made(one(""))
+    let b = new_budget(d.limits)
+    let t = read_xml(d, b, part_of("a.xml"), std.bytes.of_str("<a> <b/> <c x=\"1\"/><!--1-->\n<d/><!--2--> </a>"))?
+    let x = new_draft()
+    x.paste_rest(t, t.child(t.root(), opc.Space.other(), "c") ?? t.root(), t.root())
+    assert x.into_text() == "<c x=\"1\"/><!--1-->\n<d/><!--2--> "
+}
+
+test "a call that has used up a limit finds and writes nothing more, and is refused" {
+    let d = open_made(one(""))
+    for is_bytes in [false, true] {
+        let b = new_budget(d.limits)
+        let t = xml_of(d, b, part_of(SLIDE))?
+        let root = t.root()
+        let first = t.children(root).listed()[0]
+        assert if is_bytes { !b.write(d.limits.repeated + 1) } else { !b.look(d.limits.elements) }
+        let x = new_draft()
+        x.put(b, "a")
+        x.words(b, "a")
+        x.open_as(t, root)
+        x.paste(t, t.excerpt(first, "", .Some(root), []))
+        x.paste_rest(t, first, root)
+        assert x.into_text() == "" && b.repeated("a") == "" && !b.walk(1) && !b.write(1)
+        let k = d.known
+        assert t.children(root).listed().is_empty() && t.inside(root).listed().is_empty() && t.child(root, k.p, "cSld").is_none() && t.parent(first).is_none()
+        assert t.attribute(root, k.p, "x").is_none() && t.attribute_place(root, k.p, "x").is_none() && t.values_in(root, k.p).is_empty() && t.text(root) == ""
+        let changes = no_changes()
+        changes.remove(t, first)
+        changes.append(t, first, new_draft())
+        changes.cut(t, 0, 1)
+        changes.set_attribute(t, root, "a", "b")
+        assert changes.is_empty()
+        for refused in [try { settle(d, b)?; "" } catch { r => r.message }, try { let _ = xml_of(d, b, part_of(SLIDE))?; "" } catch { r => r.message }, try { let _ = xml_after(d, b, part_of(SLIDE), xml_of(d, new_budget(d.limits), part_of(SLIDE))?, no_changes())?; "" } catch { r => r.message }] {
+            assert refused == if is_bytes { "This call would write or repeat more than 67,108,864 bytes, and it got as far as ppt/slides/slide1.xml. `Limits.repeated` allows more." } else { "This call has to look through more than 4,000,000 elements and attributes, and it got as far as ppt/slides/slide1.xml. `Limits.elements` allows more." }
+        }
+    }
+}
+
+/// A deck with everything on which a change can depend: two forms of a shape, a sound, sections and a theme.
+fn rich_made() -> Made {
+    let m = full_made()
+    let formula = "<mc:AlternateContent><mc:Choice xmlns:a14=\"u\" Requires=\"a14\">${sp("F", "<a:p><a14:m/><a:r><a:t>a</a:t></a:r></a:p>")}</mc:Choice><mc:Fallback>${pic("F", "<a:blip r:embed=\"rId3\"/>")}</mc:Fallback></mc:AlternateContent>"
+    m.pages[0].shapes.push(formula)
+    m.pages[0].links.push(("image", "ppt/media/image1.png"))
+    m.pages[0].after = "<mc:AlternateContent><mc:Choice xmlns:p14=\"$P14\" Requires=\"p14\"><p:transition advTm=\"3\" p14:dur=\"9\"><p:push/><p:sndAc><p:endSnd/></p:sndAc></p:transition></mc:Choice><mc:Fallback><p:transition/></mc:Fallback></mc:AlternateContent>"
+    m.parts.push(Extra { name: "ppt/theme/theme1.xml", content: "application/vnd.openxmlformats-officedocument.theme+xml", xml: "<a:theme $NAMES/>", from: "ppt/slideMasters/slideMaster1.xml", kind: "theme" })
+    m.after = "<p:extLst><p:ext uri=\"x\"><p14:sectionLst xmlns:p14=\"$P14\"><p14:section name=\"S\" id=\"{1}\"><p14:sldIdLst><p14:sldId id=\"256\"/><p14:sldId id=\"257\"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst>"
+    m
+}
+
+/// Makes one change with every limit that is too low for it, or with a few of them when there are many, and then with the first that is
+/// enough. Each time it is refused for that limit, or does the same as without one. So nobody takes what a call hadn't found for something
+/// that isn't there. Gives how many limits were too low, or what was wrong.
+fn check_limits(file: Vec<u8>, kind: u64, is_bytes: bool) -> str fails { FileRefusal, ChangeRefusal } {
+    let before = shown_in(open_file(file))
+    // The first slide has no notes yet, is at the start already, and has all places of its layout filled.
+    let at: u64 = if kind is 2 | 5 | 11 { 1 } else { 0 }
+    let right = open_file(file)
+    let picture = right.add_picture(PIXEL)?
+    let out = try_change(mut right, kind, right.slides()[at], picture)
+    if out != "" { return "$kind is refused: $out" }
+    let expected = shown_in(right)
+    let done = right.finish(.AsItWas)?
+    let (limit, stride, tried): (u64, u64, u64) = (0, 1, 0)
+    loop {
+        let d = open_file(file)
+        let _ = d.add_picture(PIXEL)?
+        let old = (d.limits.elements, d.limits.repeated)
+        if is_bytes { d.limits.repeated = limit } else { d.limits.elements = limit }
+        let out = try_change(mut d, kind, d.slides()[at], picture)
+        d.limits.elements = old.0
+        d.limits.repeated = old.1
+        if out == "" { return if shown_in(d) == expected && d.finish(.AsItWas)?.file == done.file { "$tried" } else { "$kind does something else with $limit" } }
+        // It says so too when the change itself is small enough, but nobody could read the slide or the deck after it.
+        let limited = if out.starts_with("With this change, nobody could ") { out[(out.find(" any more. ") ?? 0) + " any more. ".len()..out.len()].clone() } else { out.clone() }
+        let is_right = limited.starts_with(if is_bytes { "This call would write or repeat more than" } else { "This call has to look through more than" }) && out.contains(" ${opc.grouped(limit)} ")
+        if !is_right { return "$kind with $limit says: $out" }
+        // One change alone leaves the deck as it was, and a larger one leaves one that can be read.
+        let now = shown_in(d)
+        if (kind is 1 | 2 | 3 | 4 | 5 | 6 | 10) && now != before { return "$kind with $limit is refused and leaves $now" }
+        if shown_in(Deck.open(d.finish(.AsItWas)?.file.clone(), Limits {})?) != now { return "$kind with $limit is refused and leaves another file" }
+        tried += 1
+        limit += stride
+        if tried % 10 == 0 { stride += 1 + stride / 3 }
+    }
+}
+
+/// The same for some kinds of change, with those that went wrong.
+fn check_kinds(kinds: Vec<u64>, is_bytes: bool) -> str fails { FileRefusal, ChangeRefusal } {
+    let file = deck_file(rich_made())
+    let out = ""
+    for kind in kinds {
+        let said = check_limits(file, kind, is_bytes)?
+        if (number(.Some(said.clone())) ?? 0) < 4 { out.push("$said\n") }
+    }
+    out
+}
+
+test "a new text, or a word filled in, with too low a limit for elements is refused for that" { assert check_kinds([0, 1], false)? == "" }
+
+test "new notes, or a new transition, with too low a limit for elements are refused for that" { assert check_kinds([2, 3], false)? == "" }
+
+test "a slide that is copied, moved or deleted with too low a limit for elements stays, for that reason" { assert check_kinds([4, 5, 6], false)? == "" }
+
+test "a new slide, or new shapes, with too low a limit for elements are refused for that" { assert check_kinds([7, 8], false)? == "" }
+
+test "a shape that goes, a section or a filled place with too low a limit for elements is refused for that" { assert check_kinds([9, 10, 11], false)? == "" }
+
+test "a call with too low a limit for bytes is refused for that" { assert check_kinds([0, 1, 2, 3, 4], true)? == "" }
+
+test "a larger call with too low a limit for bytes is refused for that too" { assert check_kinds([5, 7, 8, 10, 11], true)? == "" }

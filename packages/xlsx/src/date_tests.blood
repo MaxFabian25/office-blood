@@ -1,0 +1,102 @@
+namespace xlsx_blood
+
+fn day(year: u32, month: u32, day: u32) -> Parts { Parts { year, month, day } }
+
+fn moment(parts: Parts) -> Moment {
+    if Moment.of(parts) is .Some(m) { return m }
+    assert false
+    moment(day(2000, 1, 1))
+}
+
+/// What a number means with a format that shows a date.
+fn means(system: DateSystem, value: f64, shows: Shows) -> str {
+    match system.dated(number(value), shows) {
+        .Some(.Moment(m)) => m.text(), .Some(.TimeOfDay { milliseconds }) => "time $milliseconds",
+        .Some(.Elapsed { milliseconds }) => "elapsed $milliseconds", .Some(.LeapDay1900) => "leap day", .None => "none",
+    }
+}
+
+test "a moment is one that was" {
+    for p in [day(2026, 2, 29), day(1900, 2, 29), day(2026, 4, 31), day(2026, 13, 1), day(2026, 0, 1), day(2026, 1, 0), day(0, 1, 1), day(10000, 1, 1)] { assert Moment.of(p).is_none() }
+    let noon = Parts { hour: 12, ..day(2026, 1, 1) }
+    for p in [
+        Parts { hour: 24, ..noon }, Parts { minute: 60, ..noon }, Parts { second: 60, ..noon },
+        Parts { millisecond: 1000, ..noon },
+    ] { assert Moment.of(p).is_none() }
+    for p in [day(2000, 2, 29), day(2024, 2, 29), day(1, 1, 1), day(9999, 12, 31), day(2026, 12, 31), day(2026, 3, 1)] { assert moment(p).parts() == p }
+}
+
+test "every day of 400 years has its own number, one after the other" {
+    let n: f64 = 61.0
+    for year in 1900u32..2301 {
+        for month in 1u32..13 {
+            for d in 1u32..32 {
+                if year == 1900 && month < 3 { continue }
+                let .Some(m) = Moment.of(day(year, month, d)) else { continue }
+                assert DateSystem.From1900.number(m) == .Some(number(n)) && m.parts() == day(year, month, d)
+                n += 1.0
+            }
+        }
+    }
+    // 400 years have 146,097 days, whichever year they start with.
+    assert n == 61.0 + 146097.0 + 306.0
+}
+
+test "a number means the day that Excel shows" {
+    // From a file that Excel opened, in both systems.
+    for x in [
+        (0.0f64, "time 0", "1904-01-01T00:00:00"), (1.0, "1900-01-01T00:00:00", "1904-01-02T00:00:00"), (59.0, "1900-02-28T00:00:00", "1904-02-29T00:00:00"),
+        (60.0, "leap day", "1904-03-01T00:00:00"), (61.0, "1900-03-01T00:00:00", "1904-03-02T00:00:00"), (1462.0, "1904-01-01T00:00:00", "1908-01-02T00:00:00"),
+        (2957003.0, "9995-12-30T00:00:00", "9999-12-31T00:00:00"), (2958465.0, "9999-12-31T00:00:00", "none"), (2958466.0, "none", "none"), (-1.0, "none", "none"),
+    ] {
+        assert means(.From1900, x.0, .Date) == x.1
+        assert means(.From1904, x.0, .Date) == x.2
+    }
+}
+
+test "a moment and its number are the same thing in both systems" {
+    for system in [DateSystem.From1900, .From1904] {
+        for p in [day(1904, 1, 1), day(1999, 12, 31), Parts { hour: 23, minute: 59, second: 59, millisecond: 999, ..day(2026, 12, 24) }] {
+            if system.number(moment(p)) is .Some(n) { assert system.dated(n, .DateAndTime) == .Some(.Moment(moment(p))) } else { assert false }
+        }
+    }
+    assert DateSystem.From1900.number(moment(day(1900, 1, 1))) == .Some(number(1.0))
+    assert DateSystem.From1900.number(moment(day(1899, 12, 31))).is_none()
+    assert DateSystem.From1904.number(moment(day(1903, 12, 31))).is_none()
+}
+
+test "a time is rounded to the millisecond, also over midnight" {
+    assert means(.From1900, 46380.75, .DateAndTime) == "2026-12-24T18:00:00"
+    assert means(.From1900, 46380.0 + 0.1234 / 86400.0, .DateAndTime) == "2026-12-24T00:00:00.123"
+    assert means(.From1900, 46380.99999999999, .DateAndTime) == "2026-12-25T00:00:00"
+    assert means(.From1900, 2958465.9999999995, .DateAndTime) == "9999-12-31T23:59:59.999"
+}
+
+test "a time of day and a length of time have no day" {
+    assert means(.From1900, 0.4375, .Time) == "time 37800000"
+    assert means(.From1900, 0.4375, .DateAndTime) == "time 37800000"
+    assert means(.From1904, 0.4375, .Time) == "time 37800000"
+    assert means(.From1904, 0.4375, .DateAndTime) == "1904-01-01T10:30:00"
+    assert means(.From1900, 1.5, .Elapsed) == "elapsed 129600000"
+    assert means(.From1900, -0.5, .Elapsed) == "elapsed -43200000"
+    assert means(.From1900, 1e300, .Elapsed) == "none"
+    assert means(.From1900, 1.5, .Number) == "none"
+}
+
+test "a date in a cell of type d is read as Excel reads it" {
+    let old = DateSystem.From1900
+    let mac = DateSystem.From1904
+    for x in [
+        ("2026-12-24", 46380.0f64), ("2026-12-24T06:00:00Z", 46380.25), ("2026-12-24T18:00", 46380.75), ("10:30:00", 0.4375), ("1900-01-01", 1.0),
+        ("1900-02-28T12:00:00", 59.5), ("1900-02-29", 60.0), ("1900-03-01", 61.0), ("2026-12-24T12:00:00.000", 46380.5),
+    ] { assert read_date(x.0, old) == .Number(x.1) }
+    assert read_date("2026-12-24", mac) == .Number(44918.0) && read_date("1904-01-01", mac) == .Number(0.0)
+    if read_date("2026-12-24T10:00:00.1234567", old) is .Number(n) { assert means(old, n, .DateAndTime) == "2026-12-24T10:00:00.123" } else { assert false }
+    // Excel shows #VALUE! for these.
+    assert read_date("1899-12-31", old) == .TooEarly && read_date("1903-12-31", mac) == .TooEarly && read_date("1900-02-29", mac) == .Bad
+    // And it repairs a file with one of these.
+    for text in [
+        "", "2026-12", "2026-12-24 10:00:00", "2026-12-24T10:00:00+02:00", "T10:30:00", "10000-01-01", "2026-02-30", "2026-12-24T", "2026-12-24T24:00:00",
+        "2026-12-24T10:60", "2026-12-24T10:00:60", "2026-12-24T10:00:00.", "2026-12-24T10:00:00.x", "2026/12/24", "2026-1-024", "2026-0:-01", "x026-12-24", "10:3", "2026-12-24T10:00:0",
+    ] { assert read_date(text, old) == .Bad }
+}

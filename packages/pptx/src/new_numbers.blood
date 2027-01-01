@@ -1,0 +1,434 @@
+/// New numbers for a chart that is there: in the chart, which remembers what it shows, and in the workbook behind it.
+namespace pptx_blood
+
+/// Gives a chart new numbers, also for more or fewer categories and series. Its look stays, and so does everything else in its workbook.
+///
+/// The first series of the data takes the place of the first one of the chart, and so on. A series without a `fill` keeps its colour, and
+/// one that is new gets the next colour of the deck. Its cells come beside those of the last one.
+///
+/// ```blood
+/// /// The numbers of this quarter, in a chart of a template.
+/// fn new_quarter(mut deck: pptx_blood.Deck, chart: pptx_blood.ShapeId, north: xlsx_blood.Finite, south: xlsx_blood.Finite) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+///     let sales = pptx_blood.Series { name: "Sales", values: [.Some(north), .Some(south)] }
+///     deck.set_chart(chart, pptx_blood.ChartData.of(["North", "South"], [sales])?)?
+/// }
+/// ```
+pub fn Deck.set_chart(mut d: Deck, shape: ShapeId, data: ChartData) fails { FileRefusal, ChangeRefusal } {
+    let k = d.known
+    let b = new_budget(d.limits)
+    let w = start_work(mut d, b, shape.slide)?
+    let e = find_shape(d, b, mut w, shape)?
+    let found = part_of_chart(d, w, e)
+    let .Some(part) = found else { fail refuse(d, b, w, .NotAChart, "isn't a chart.")? }
+    check_data(d, b, w, data)?
+    if d.parts[part.to_u64()].role is .Shared { fail refuse(d, b, w, .UsedElsewhere, "shows a chart that another slide shows too, and both would change.")? }
+    let c = work_on(d, b, SlideId { key: shape.slide.key, part }, w.number)?
+    let all = drawn_in(c.t, k)
+    let old = read_chart(c.t, k, d.limits, name_of(d, part).text())?
+    settle(d, b)?
+    let .Some(all) = all else { fail refuse(d, b, w, .NotAChart, "is a chart of a kind whose numbers this version doesn't read, such as one of points.")? }
+    let .Some(old) = old else { fail refuse(d, b, w, .NotAChart, "is a chart of a kind whose numbers this version doesn't read, such as one of points.")? }
+    if all.is_empty() { fail refuse(d, b, w, .ChartWorkbook, "has no series yet, so nobody knows how a new one looks or where its numbers belong.")? }
+    let expected = as_it_becomes(old, data)
+    if expected == old { return }
+    let sources: Vec<Cited> = [Cited { name: cells_of(c.t, k, c.t.child(s.e, k.c, "tx")), categories: cells_of(c.t, k, s.categories), values: cells_of(c.t, k, s.values) } for s in all]
+    settle(d, b)?
+    let plan = plan_of(d, b, w, old, data, all, sources)?
+    let book = workbook_of(d, c.t, part)
+    settle(d, b)?
+    let new_book: Option<Vec<u8>> = .None
+    if book is .Elsewhere { fail refuse(d, b, w, .ChartWorkbook, "takes its numbers from a workbook outside this deck, or from one in an old format. New numbers here would differ from those there.")? }
+    if book is .Part(at) {
+        for s in all {
+            if other_workbook_of(c.t, k, s) is .Some(other) { fail refuse(d, b, w, .ChartWorkbook, "can't get these numbers. Some of its cells are in another workbook, \"${opc.short(other)}\", and not in the one that the deck has for it.")? }
+        }
+        for i in 0..d.ways.len() {
+            if i != part.to_u64() && leads_to(d, i, at) { fail refuse(d, b, w, .UsedElsewhere, "has a workbook that another part of the deck uses too.")? }
+        }
+        match new_workbook(d, b, checked(try d.change.bytes(name_of(d, at)))?, plan.cells) {
+            .Same => {},
+            .New(file) => { new_book = .Some(file) },
+            .Refused(why) => fail refuse(d, b, w, .ChartWorkbook, "can't get these numbers. $why")?,
+        }
+    }
+    let both = std.num.min(all.len(), data.series.len())
+    for i in 0..both { change_series(b, mut c, all[i], sources[i], plan.sources[i], old, data, i) }
+    for i in both..all.len() { c.cuts.remove(c.t, all[i].e) }
+    if data.series.len() > both {
+        let x = new_draft()
+        let (next, order) = next_numbers(c.t, k, all)
+        let last = all[all.len() - 1]
+        for i in both..data.series.len() { push_series(b, mut c, mut x, last, plan.sources[i], data, i, next + i - both, order + i - both) }
+        c.cuts.put_behind(c.t, last.e, x)
+    }
+    let _ = drop_old_form(k, mut w, e, 0, 0, .None)
+    let slide: Option<Changed> = if w.cuts.is_empty() { .None } else { .Some(finish_work(d, b, w)?) }
+    let (now, loose) = read_back(d, b, c)?
+    let shown = read_chart(now, k, d.limits, name_of(d, part).text())?
+    settle(d, b)?
+    if shown != .Some(expected) { fail not_found(d, part) }
+    let done = changed_part(d, b, part, now, loose)?
+    let all: Vec<Changed> = []
+    all.push(done)
+    if slide is .Some(slide) { all.push(slide) }
+    if new_book is .Some(file) && book is .Part(at) { all.push(Changed { part: at, form: .Packed(checked(try d.change.pack_for(name_of(d, at), file))?), unused: [] }) }
+    keep_all(mut d, Waiting { all, plain: 0 })?
+}
+
+/// The part of the chart that a frame shows.
+priv fn part_of_chart(d: Deck, w: Work, e: opc.Element) -> Option<u32> {
+    let k = d.known
+    let data = w.t.follow(e, k.a, ["graphic", "graphicData"])?
+    let id = w.t.attribute(w.t.child(data, k.c, "chart")?, k.r, "id")?
+    let relations: Option<opc.Relations> = try relations_of(d, name_of(d, w.slide.part))
+    let r = relations?.by_id(id)?
+    if r.target is .Part(name) { find_part(d, name) } else { .None }
+}
+
+/// Refuses what nobody could show or write, and what is too much.
+priv fn check_data(d: Deck, b: Budget, w: Work, data: ChartData) fails { FileRefusal, ChangeRefusal } {
+    if data.categories.is_empty() || data.series.is_empty() { fail refuse(d, b, w, .SeriesLength, "needs at least one category and one series.")? }
+    check_numbers(d.limits, data, .Some(w.number), w.shape)?
+}
+
+/// The numbers that somebody reads after the change. A series without a colour keeps the one that it has.
+priv fn as_it_becomes(old: ChartData, new: ChartData) -> ChartData {
+    let out = new.clone()
+    for i in 0..std.num.min(old.series.len(), out.series.len()) { if out.series[i].fill.is_none() { out.series[i].fill = old.series[i].fill } }
+    out
+}
+
+// ---- Which cells the numbers have
+
+/// Cells in one column of a sheet, or in one row. `sheet` is what the formula says in front of them, up to the exclamation mark.
+@derive(Eq) priv struct Line { sheet: str, row: u32, column: u32, count: u32, is_down: bool }
+
+/// Where a name, the categories or the values of a series come from. `Own` ones stand in the chart alone, and `Unknown` ones in cells that
+/// this version can't follow, such as those of several columns.
+@derive(Eq) priv enum Cells { None, Own, At(Line), Unknown }
+
+priv struct Cited { name: Cells, categories: Cells, values: Cells }
+
+/// The new sources of each series, and what the cells get.
+priv struct Plan { sources: Vec<Cited>, cells: Vec<NewCell> }
+
+/// `line` is the first cell of the row or column that this one is in, and `is_new` says that the chart hasn't used it so far.
+priv struct NewCell { sheet: str, row: u32, column: u32, content: NewContent, line: (u32, u32), is_new: bool }
+
+@derive(Eq) priv enum NewContent { Nothing, Number(xlsx_blood.Finite), Text(str) }
+
+priv fn cells_of(t: PartXml, k: Known, e: Option<opc.Element>) -> Cells {
+    let .Some(e) = e else { return .None }
+    let children = t.children(e)
+    while children.next() is .Some(x) {
+        if t.space(x) != k.c { continue }
+        let name = as_text(t.name(x))
+        if name == "strLit" || name == "numLit" || name == "v" { return .Own }
+        if name == "multiLvlStrRef" { return .Unknown }
+        if name != "strRef" && name != "numRef" { continue }
+        let line: Option<Line> = if t.child(x, k.c, "f") is .Some(f) { line_of(t.text(f)) } else { .None }
+        return if line is .Some(line) { .At(line) } else { .Unknown }
+    }
+    .None
+}
+
+/// The cells of a formula such as `Sheet1!$$A$$2:$$A$$5` or `'My sheet'!$$B$$1`.
+priv fn line_of(formula: str) -> Option<Line> {
+    let f = formula.trim()
+    let at = f.len()
+    while at > 0 && f.byte(at - 1) != '!' { at -= 1 }
+    let before = f[0..at].clone()
+    let _ = sheet_name(before)?
+    let area = xlsx_blood.Area.parse(f[at..f.len()])?
+    let (a, z) = (area.first(), area.last())
+    if a.row() != z.row() && a.column() != z.column() { return .None }
+    .Some(Line { sheet: before, row: a.row(), column: a.column(), count: area.count().to_u32(), is_down: a.column() == z.column() })
+}
+
+/// The first other workbook that the name, the categories or the values of a series come from, also in a formula that this version can't
+/// follow. `plan_of` leaves out what stays the same, so its cells don't name all of them.
+priv fn other_workbook_of(t: PartXml, k: Known, s: Drawn) -> Option<str> {
+    for e in [t.child(s.e, k.c, "tx"), s.categories, s.values] {
+        let .Some(e) = e else { continue }
+        let children = t.children(e)
+        while children.next() is .Some(x) {
+            if t.child(x, k.c, "f") is .Some(f) && other_workbook(t.text(f)) is .Some(name) { return .Some(name) }
+        }
+    }
+    .None
+}
+
+/// The first workbook that a formula names in brackets, such as `Book1.xlsx`, when it isn't the one in the deck. Only brackets in front of an
+/// exclamation mark name a workbook. Those of `Table1[Sales]` name a column.
+priv fn other_workbook(formula: str) -> Option<str> {
+    let start: u64 = 0
+    let is_quoted = false
+    for i in 0..formula.len() {
+        let c = formula.byte(i)
+        if c == '\'' { is_quoted = !is_quoted }
+        if is_quoted { continue }
+        if c == ',' || c == '(' { start = i + 1 }
+        if c != '!' { continue }
+        let open = std.bytes.find_byte(formula, start, i, '[')
+        if open == i { continue }
+        let name = formula[open + 1..std.bytes.find_byte(formula, open, i, ']')]
+        if !is_own_workbook(name) { return .Some(name.clone()) }
+    }
+    .None
+}
+
+/// PowerPoint knows the workbook in the deck as `Chart in Microsoft PowerPoint`. With another name, "Edit Data" shows `#REF!` in place of the
+/// numbers. Excel numbers the workbooks that a file names, and `0` is the file itself, as in `[0]!Sales`.
+priv fn is_own_workbook(name: str) -> bool { name == "Chart in Microsoft PowerPoint" || name == "0" }
+
+/// The name of a sheet in front of an exclamation mark, without its quotes and without a workbook in brackets.
+priv fn sheet_name(before: str) -> Option<str> {
+    if !before.ends_with("!") { return .None }
+    let s = before[0..before.len() - 1].clone()
+    let is_quoted = s.len() > 2 && s.byte(0) == '\'' && s.byte(s.len() - 1) == '\''
+    if is_quoted { s = s[1..s.len() - 1].clone() }
+    if s.starts_with("[") { let end = std.bytes.find_byte(s, 0, s.len(), ']'); if end < s.len() { s = s[end + 1..s.len()].clone() } }
+    if s.len() == 0 { return .None }
+    if is_quoted { return if s.replace("''", "").contains("'") { .None } else { .Some(s.replace("''", "'")) } }
+    // Without quotes, these belong to a longer formula.
+    for c in ["'", "!", ":", "(", ",", ";", " "] { if s.contains(c) { return .None } }
+    .Some(s)
+}
+
+/// The formula of a line, as Office writes it.
+priv fn formula_of(l: Line) -> str {
+    let first = fixed_place(l.row, l.column)
+    if l.count == 1 { return "${l.sheet}$first" }
+    let last = if l.is_down { fixed_place(l.row + l.count - 1, l.column) } else { fixed_place(l.row, l.column + l.count - 1) }
+    "${l.sheet}$first:$last"
+}
+
+/// A cell as `$$B$$2`.
+priv fn fixed_place(row: u32, column: u32) -> str {
+    let .Some(place) = xlsx_blood.Place.at(row, column) else { return "" }
+    let text = place.text()
+    let at: u64 = 0
+    while at < text.len() && text.byte(at) >= 'A' { at += 1 }
+    "$$${text[0..at]}$$${text[at..text.len()]}"
+}
+
+/// Says which cells each series has after the change, and what goes into them.
+priv fn plan_of(d: Deck, b: Budget, w: Work, old: ChartData, data: ChartData, all: Vec<Drawn>, sources: Vec<Cited>) -> Plan fails { FileRefusal, ChangeRefusal } {
+    let (rows, last) = (data.categories.len().to_u32(), all.len() - 1)
+    if all[last].plot > 1 && data.series.len() != all.len() { fail refuse(d, b, w, .SeriesLength, "shows its series in several ways, such as columns and a line, so it has to keep all ${all.len()} of them.")? }
+    let has_new_names = old.categories != data.categories
+    // Rows or columns: one that has several cells says it, or else the name beside or above the values.
+    let is_down = true
+    for s in sources {
+        if s.values is .At(v) && s.name is .At(n) && v.count == 1 && n.row == v.row && n.column != v.column { is_down = false }
+    }
+    for s in sources { for x in [s.values.clone(), s.categories.clone()] { if x is .At(l) && l.count > 1 { is_down = l.is_down } } }
+    let out = Plan { sources: [], cells: [] }
+    let done: Vec<Line> = []
+    for i in 0..data.series.len() {
+        let from = sources[std.num.min(i, last)]
+        let step = if i > last { (i - last).to_u32() } else { 0 }
+        if from.values is .Unknown | .None { fail refuse(d, b, w, .ChartWorkbook, "has a series whose values stand in cells that this version can't follow, so nobody knows where new ones belong.")? }
+        let name = moved_cells(from.name, step, 1, is_down)
+        let is_new_name = i > last || old.series[i].name != data.series[i].name
+        if is_new_name && (from.name is .Unknown || from.name is .At(n) && n.count > 1) { fail refuse(d, b, w, .ChartWorkbook, "has a series whose name comes from several cells, so nobody knows where a new one belongs.")? }
+        if from.categories is .Unknown && has_new_names { fail refuse(d, b, w, .ChartWorkbook, "has categories in several levels, or in cells that this version can't follow. It can get new values, and no new categories.")? }
+        let categories = if from.categories is .Unknown { from.categories.clone() } else { moved_cells(from.categories, 0, rows, is_down) }
+        let values = moved_cells(from.values, step, rows, is_down)
+        if name is .At(n) { if is_new_name { out.cells.push(NewCell { sheet: n.sheet.clone(), row: n.row, column: n.column, content: .Text(data.series[i].name.clone()), line: (n.row, n.column), is_new: i > last }) } }
+        if values is .At(v) {
+            let before = if i <= last && from.values is .At(old) { old.count } else { 0 }
+            for r in 0..std.num.max(rows, before) {
+                let content = if r < rows && data.series[i].values[r.to_u64()] is .Some(n) { NewContent.Number(n) } else { NewContent.Nothing }
+                out.cells.push(cell_in(v, r, content, r >= before))
+            }
+        }
+        if from.categories is .At(old) && categories is .At(c) && has_new_names && !is_line_among(done, c) {
+            done.push(c.clone())
+            for r in 0..std.num.max(rows, old.count) { out.cells.push(cell_in(c, r, if r < rows { NewContent.Text(data.categories[r.to_u64()].clone()) } else { NewContent.Nothing }, r >= old.count)) }
+        }
+        out.sources.push(Cited { name: name.clone(), categories: categories.clone(), values: values.clone() })
+    }
+    // What only a series had that goes.
+    for i in data.series.len()..all.len() {
+        for x in [sources[i].name.clone(), sources[i].values.clone()] { if x is .At(l) { for r in 0..l.count { out.cells.push(cell_in(l, r, .Nothing, false)) } } }
+    }
+    if has_new_names && sources[0].categories is .None { fail refuse(d, b, w, .ChartWorkbook, "names no categories, so nobody knows where new ones belong. Name them `1`, `2` and so on, as they are now.")? }
+    out
+}
+
+priv fn is_line_among(all: Vec<Line>, l: Line) -> bool {
+    for x in all { if x == l { return true } }
+    false
+}
+
+/// The same source so many columns further, or rows, with another number of cells.
+priv fn moved_cells(c: Cells, step: u32, count: u32, is_down: bool) -> Cells {
+    let .At(l) = c else { return c.clone() }
+    .At(Line { row: if is_down { l.row } else { l.row + step }, column: if is_down { l.column + step } else { l.column }, count, is_down, sheet: l.sheet.clone() })
+}
+
+priv fn cell_in(l: Line, at: u32, content: NewContent, is_new: bool) -> NewCell {
+    NewCell { sheet: l.sheet.clone(), row: if l.is_down { l.row + at } else { l.row }, column: if l.is_down { l.column } else { l.column + at }, content: content.clone(), line: (l.row, l.column), is_new }
+}
+
+// ---- The XML
+
+/// Writes the new name, categories, values and colour of a series into the chart.
+priv fn change_series(b: Budget, mut c: Work, s: Drawn, from: Cited, to: Cited, old: ChartData, data: ChartData, i: u64) {
+    let k = c.t.known
+    let new = data.series[i]
+    if new.name != old.series[i].name {
+        let x = new_draft()
+        let title = c.t.child(s.e, k.c, "tx")
+        let pen = c.t.pen(title ?? s.e)
+        push_name(b, mut x, pen.c, to.name, new.name, title.is_none())
+        if title is .Some(title) { replace_inside(mut c, title, x) } else if c.t.child(s.e, k.c, "order") is .Some(order) { c.cuts.put_behind(c.t, order, x) }
+    }
+    if s.categories is .Some(e) && old.categories != data.categories {
+        let x = new_draft()
+        let pen = c.t.pen(e)
+        push_categories(b, mut x, pen.c, c.t, k, e, to.categories, data.categories)
+        replace_inside(mut c, e, x)
+    }
+    if s.values is .Some(e) && (from.values != to.values || new.values != old.series[i].values) {
+        let x = new_draft()
+        let pen = c.t.pen(e)
+        push_numbers(b, mut x, pen.c, to.values, format_in(c.t, k, e), [text_of(n) for n in new.values])
+        replace_inside(mut c, e, x)
+    }
+    if new.fill is .Some(color) && new.fill != old.series[i].fill { set_fill(b, mut c, s, color) }
+}
+
+priv fn replace_inside(mut c: Work, e: opc.Element, move new: Draft) { let (from, to) = c.t.place_inside(e); c.cuts.replace(c.t, from, to, move new) }
+
+/// The name of a series: a cell, or the words alone. `is_whole` puts the element around it.
+priv fn push_name(b: Budget, mut x: Draft, c: Name, from: Cells, name: str, is_whole: bool) {
+    let (p, names) = (c.prefix.clone(), if is_whole { "" } else { c.names.clone() })
+    if is_whole { x.put(b, "<${p}tx${c.names}>") }
+    if from is .At(line) { x.put(b, "<${p}strRef$names><${p}f>"); x.words(b, formula_of(line)); x.put(b, "</${p}f><${p}strCache>"); push_points(b, mut x, p, [.Some(name.clone())]); x.put(b, "</${p}strCache></${p}strRef>") } else { x.put(b, "<${p}v$names>"); x.words(b, name); x.put(b, "</${p}v>") }
+    if is_whole { x.put(b, "</${p}tx>") }
+}
+
+/// Dates and years stay numbers as long as all new ones are numbers too.
+priv fn push_categories(b: Budget, mut x: Draft, c: Name, t: PartXml, k: Known, e: opc.Element, from: Cells, names: Vec<str>) {
+    let points: Vec<Option<str>> = [.Some(n.clone()) for n in names]
+    if (t.child(e, k.c, "numRef").is_some() || t.child(e, k.c, "numLit").is_some()) && are_numbers(names) { push_numbers(b, mut x, c, from, format_in(t, k, e), points); return }
+    let p = c.prefix
+    if from is .At(line) { x.put(b, "<${p}strRef${c.names}><${p}f>"); x.words(b, formula_of(line)); x.put(b, "</${p}f><${p}strCache>"); push_points(b, mut x, p, points); x.put(b, "</${p}strCache></${p}strRef>") } else { x.put(b, "<${p}strLit${c.names}>"); push_points(b, mut x, p, points); x.put(b, "</${p}strLit>") }
+}
+
+priv fn push_numbers(b: Budget, mut x: Draft, c: Name, from: Cells, format: str, points: Vec<Option<str>>) {
+    let p = c.prefix
+    let is_cell = from is .At(_)
+    if from is .At(line) { x.put(b, "<${p}numRef${c.names}><${p}f>"); x.words(b, formula_of(line)); x.put(b, "</${p}f><${p}numCache>") } else { x.put(b, "<${p}numLit${c.names}>") }
+    if format.len() > 0 { x.put(b, "<${p}formatCode>"); x.words(b, format); x.put(b, "</${p}formatCode>") }
+    push_points(b, mut x, p, points)
+    x.put(b, if is_cell { "</${p}numCache></${p}numRef>" } else { "</${p}numLit>" })
+}
+
+priv fn push_points(b: Budget, mut x: Draft, p: str, points: Vec<Option<str>>) {
+    x.put(b, "<${p}ptCount val=\"${points.len()}\"/>")
+    for i in 0..points.len() { if points[i] is .Some(text) { x.put(b, "<${p}pt idx=\"$i\"><${p}v>"); x.words(b, text); x.put(b, "</${p}v></${p}pt>") } }
+}
+
+/// How the numbers of a list look, such as `0.0%`.
+priv fn format_in(t: PartXml, k: Known, e: opc.Element) -> str { if list_of(t, k, e) is .Some(list) && t.child(list, k.c, "formatCode") is .Some(format) { t.text(format) } else { "" } }
+
+/// The shortest digits that give the same number again, and `5` for a whole one.
+priv fn text_of(n: Option<xlsx_blood.Finite>) -> Option<str> {
+    let value = n?.value()
+    let out = ""
+    std.text.push_f64_shortest(mut out, if value == 0.0 { 0.0 } else { value })
+    .Some(if out.ends_with(".0") { out[0..out.len() - 2].clone() } else { out })
+}
+
+priv fn finite_in(text: str) -> Option<xlsx_blood.Finite> {
+    let n: Option<f64> = try std.num.parse_f64(text.trim())
+    xlsx_blood.Finite.of(n?)
+}
+
+priv fn are_numbers(names: Vec<str>) -> bool {
+    for n in names { if finite_in(n).is_none() { return false } }
+    true
+}
+
+/// Puts one colour in place of the one that a series has, on the line of a kind that draws lines.
+priv fn set_fill(b: Budget, mut c: Work, s: Drawn, color: Color) {
+    let k = c.t.known
+    let x = new_draft()
+    let look = c.t.child(s.e, k.c, "spPr")
+    let line: Option<opc.Element> = if look is .Some(look) { c.t.child(look, k.a, "ln") } else { .None }
+    let holder = if s.is_line { line } else { look }
+    let .Some(holder) = holder else {
+        let pen = c.t.pen(look ?? s.e)
+        if look is .Some(look) { x.put(b, "<${pen.a}ln${pen.names}>${solid(pen.a, color)}</${pen.a}ln>"); c.cuts.append(c.t, look, x); return }
+        push_look(b, mut x, pen, s.is_line, color)
+        let title = c.t.child(s.e, k.c, "tx")
+        let before = if title.is_some() { title } else { c.t.child(s.e, k.c, "order") }
+        if before is .Some(before) { c.cuts.put_behind(c.t, before, x) }
+        return
+    }
+    let pen = c.t.pen(holder)
+    let (at, _) = c.t.place_inside(holder)
+    let end = at
+    for e in c.t.children(holder).listed() {
+        let is_fill = false
+        for name in ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"] { if c.t.is(e, k.a, name) { is_fill = true } }
+        let (from, to) = c.t.place(e)
+        if is_fill { at = from; end = to; for id in c.t.values_in(e, k.r) { c.loose.push(id.clone()) }; break }
+        // In the look of a series, the area and the form come first.
+        if s.is_line || !(c.t.is(e, k.a, "xfrm") || c.t.is(e, k.a, "custGeom") || c.t.is(e, k.a, "prstGeom")) { break }
+        at = to
+        end = to
+    }
+    if c.t.place(holder).1 == at { x.put(b, solid(pen.a, color)); c.cuts.append(c.t, holder, x); return }
+    x.put(b, solid_as_child(pen, color))
+    c.cuts.replace(c.t, at, end, x)
+}
+
+/// The colour as an element that declares its own prefix where the file has none.
+priv fn solid_as_child(pen: Pen, color: Color) -> str { "<${pen.a}solidFill${pen.names}>${color_xml(pen.a, color)}</${pen.a}solidFill>" }
+
+priv fn push_look(b: Budget, mut x: Draft, pen: Pen, is_line: bool, color: Color) {
+    let (c, a) = (pen.c.prefix.clone(), pen.a.clone())
+    let fill = solid(a, color)
+    x.put(b, "<${c}spPr${pen.c.names}${pen.names}>${if is_line { "<${a}ln>$fill</${a}ln>" } else { fill }}</${c}spPr>")
+}
+
+/// The first numbers that no series of the chart has.
+priv fn next_numbers(t: PartXml, k: Known, all: Vec<Drawn>) -> (u64, u64) {
+    let (next, order): (u64, u64) = (0, 0)
+    for s in all {
+        order = std.num.max(order, std.num.min(s.order, 0x7fffffff) + 1)
+        if t.child(s.e, k.c, "idx") is .Some(x) { next = std.num.max(next, std.num.min(number(plain(t, x, "val")) ?? 0, 0x7fffffff) + 1) }
+    }
+    (next, order)
+}
+
+/// A new series that is drawn like the last one. What belongs to single points or numbers of that one stays with it, and so does its colour.
+priv fn push_series(b: Budget, mut c: Work, mut x: Draft, last: Drawn, from: Cited, data: ChartData, i: u64, id: u64, order: u64) {
+    let k = c.t.known
+    let pen = c.t.pen(last.e)
+    let p = pen.c.prefix
+    let new = data.series[i]
+    x.open_as(c.t, last.e)
+    x.put(b, "<${p}idx${pen.c.names} val=\"$id\"/><${p}order${pen.c.names} val=\"$order\"/>")
+    push_name(b, mut x, pen.c, from.name, new.name, true)
+    if new.fill is .Some(color) { push_look(b, mut x, pen, last.is_line, color) }
+    for e in c.t.children(last.e).listed() {
+        if c.t.space(e) != k.c { continue }
+        match as_text(c.t.name(e)) {
+            "idx" | "order" | "tx" | "spPr" | "dPt" | "trendline" | "errBars" | "extLst" => {},
+            "cat" => { x.open_as(c.t, e); push_categories(b, mut x, pen.c, c.t, k, e, from.categories, data.categories); x.close_as(c.t, e) },
+            "val" => { x.open_as(c.t, e); push_numbers(b, mut x, pen.c, from.values, format_in(c.t, k, e), [text_of(n) for n in new.values]); x.close_as(c.t, e) },
+            "dLbls" => {
+                x.open_as(c.t, e)
+                for one in c.t.children(e).listed() { if !c.t.is(one, k.c, "dLbl") && !c.t.is(one, k.c, "extLst") { x.paste(c.t, c.t.excerpt(one, "", .Some(e), [])) } }
+                x.close_as(c.t, e)
+            },
+            _ => x.paste(c.t, c.t.excerpt(e, "", .Some(last.e), [])),
+        }
+    }
+    x.close_as(c.t, last.e)
+}

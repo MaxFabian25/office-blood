@@ -1,0 +1,334 @@
+/// Whether the format of a number shows a date.
+namespace xlsx_blood
+
+/// What a format shows. Only this tells a date from any other number. The list is closed.
+@derive(Copy, Eq, Show)
+pub enum Shows {
+    /// Anything that isn't a date or a time.
+    Number
+    Date
+    /// A time of day, such as 18:00.
+    Time
+    DateAndTime
+    /// A length of time that can be more than a day, such as `[h]:mm`.
+    Elapsed
+}
+
+/// What a format shows, from its code. It goes by the part for positive numbers, which comes first.
+///
+/// ```blood
+/// assert xlsx_blood.shows("yyyy-mm-dd") == xlsx_blood.Shows.Date
+/// assert xlsx_blood.shows("[h]:mm") == xlsx_blood.Shows.Elapsed
+/// assert xlsx_blood.shows("0.0 \"days\"") == xlsx_blood.Shows.Number
+/// ```
+pub fn shows(code: str) -> Shows {
+    let s: [u8] = code
+    // An `m` is a month or a minute. With an hour or a second in the format, it changes nothing. That also goes for `AM/PM`.
+    let (day, time, month) = (false, false, false)
+    let i: u64 = 0
+    while i < s.len && s[i] != ';' {
+        match s[i] {
+            '"' => i = std.bytes.find_byte(s, i + 1, s.len, '"'),
+            // The next letter stands for itself, for its width, or fills the cell.
+            '\\' | '_' | '*' => i += 1,
+            '[' => {
+                let end = std.bytes.find_byte(s, i + 1, s.len, ']')
+                if is_elapsed(s[i + 1..end]) { return .Elapsed }
+                i = end
+            },
+            'y' | 'Y' | 'd' | 'D' => day = true,
+            'h' | 'H' | 's' | 'S' => time = true,
+            'm' | 'M' => month = true,
+            _ => {},
+        }
+        i += 1
+    }
+    if time { return if day { .DateAndTime } else { .Time } }
+    if day || month { .Date } else { .Number }
+}
+
+/// `h`, `mm` or `ss` in brackets counts on past a day.
+priv fn is_elapsed(inside: [u8]) -> bool {
+    if inside.len == 0 { return false }
+    let unit = inside[0] | 32
+    if unit != 'h' && unit != 'm' && unit != 's' { return false }
+    for i in 0..inside.len { if inside[i] | 32 != unit { return false } }
+    true
+}
+
+priv const GENERAL: str = "General"
+
+/// The formats that a file names only by their number, as an American Excel shows them. An Excel in another language shows
+/// some of them in the way of its country.
+priv const BUILT_IN: [(u32, str); 36] = [
+    (0, "General"), (1, "0"), (2, "0.00"), (3, "#,##0"), (4, "#,##0.00"), (5, "$#,##0_);($#,##0)"), (6, "$#,##0_);[Red]($#,##0)"),
+    (7, "$#,##0.00_);($#,##0.00)"), (8, "$#,##0.00_);[Red]($#,##0.00)"), (9, "0%"), (10, "0.00%"), (11, "0.00E+00"), (12, "# ?/?"),
+    (13, "# ??/??"), (14, "m/d/yyyy"), (15, "d-mmm-yy"), (16, "d-mmm"), (17, "mmm-yy"), (18, "h:mm AM/PM"), (19, "h:mm:ss AM/PM"),
+    (20, "h:mm"), (21, "h:mm:ss"), (22, "m/d/yyyy h:mm"), (37, "#,##0_);(#,##0)"), (38, "#,##0_);[Red](#,##0)"),
+    (39, "#,##0.00_);(#,##0.00)"), (40, "#,##0.00_);[Red](#,##0.00)"), (41, "_(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_)"),
+    (42, "_($* #,##0_);_($* (#,##0);_($* \"-\"_);_(@_)"), (43, "_(* #,##0.00_);_(* (#,##0.00);_(* \"-\"??_);_(@_)"),
+    (44, "_($* #,##0.00_);_($* (#,##0.00);_($* \"-\"??_);_(@_)"), (45, "mm:ss"), (46, "[h]:mm:ss"), (47, "mm:ss.0"), (48, "##0.0E+0"), (49, "@"),
+]
+
+/// The code of a format that a file names only by its number. The numbers from 27 to 36 and from 50 to 81 are for Chinese,
+/// Japanese, Korean and Thai, and an American Excel shows them as given here. `.None` for a number without a meaning.
+priv fn built_in(number: u32) -> Option<str> {
+    for x in BUILT_IN { if x.0 == number { return .Some(x.1.clone()) } }
+    if number >= 32 && number <= 35 { return .Some("h:mm:ss") }
+    if (number >= 27 && number <= 36) || (number >= 50 && number <= 58) { return .Some("m/d/yyyy") }
+    // The Thai ones repeat the first ones.
+    match number {
+        59 => .Some("0"), 60 => .Some("0.00"), 61 => .Some("#,##0"), 62 => .Some("#,##0.00"), 67 => .Some("0%"), 68 => .Some("0.00%"),
+        69 => .Some("# ?/?"), 70 => .Some("# ??/??"), 71 | 72 => .Some("m/d/yyyy"), 73 => .Some("d-mmm-yy"), 74 => .Some("d-mmm"),
+        75 => .Some("mmm-yy"), 76 => .Some("h:mm"), 77 => .Some("h:mm:ss"), 78 => .Some("m/d/yyyy h:mm"), 79 => .Some("mm:ss"),
+        80 => .Some("[h]:mm:ss"), 81 => .Some("mm:ss.0"), _ => .None,
+    }
+}
+
+/// What was found so far in one section of a format.
+@derive(Copy)
+priv struct Section {
+    /// `0`, `#` or `?`, and a plain digit.
+    places: bool = false
+    digits: bool = false
+    date: bool = false
+    text: bool = false
+    general: bool = false
+    percent: bool = false
+    power: bool = false
+    fraction: bool = false
+    colored: bool = false
+    /// A condition, a currency or language, and a way of writing digits, which each section has once.
+    condition: bool = false
+    language: bool = false
+    script: bool = false
+    /// `[h]`, and what can't stand before it.
+    elapsed: bool = false
+    hours: bool = false
+    seconds: bool = false
+    /// A point with no digit and no part of a date before it.
+    point: bool = false
+}
+
+priv const COLORS: [str; 8] = ["black", "blue", "cyan", "green", "magenta", "red", "white", "yellow"]
+priv const NOT_NOON: str = "a clock of twelve hours can't show hours or minutes that go on, such as [h]"
+priv const NOT_BOTH: str = "a number can't stand beside a date, a text or the word General in one section, and letters such as d, e, h, m, s and y mean a date"
+
+/// The letters outside of English that Excel takes for a letter of a date, such as É for E, from the first to the last of each
+/// run. It was asked for every letter and sign up to U+1FFFF except the Chinese and Korean ones.
+priv const LIKE_A_DATE: [(u32, u32); 129] = [
+    (0xc8, 0xcb), (0xd0, 0xd1), (0xdd, 0xdd), (0xe8, 0xeb), (0xf0, 0xf1), (0xfd, 0xfd), (0xff, 0xff), (0x10e, 0x127),
+    (0x143, 0x149), (0x15a, 0x161), (0x176, 0x178), (0x180, 0x185), (0x18a, 0x18f), (0x193, 0x194), (0x19c, 0x19e),
+    (0x1a7, 0x1aa), (0x1b3, 0x1b4), (0x1dd, 0x1dd), (0x1e4, 0x1e7), (0x1f4, 0x1f5), (0x1f8, 0x1f9), (0x204, 0x207),
+    (0x218, 0x219), (0x21e, 0x220), (0x228, 0x229), (0x232, 0x233), (0x23f, 0x23f), (0x243, 0x243), (0x246, 0x247),
+    (0x24e, 0x24f), (0x253, 0x253), (0x257, 0x25a), (0x260, 0x261), (0x263, 0x266), (0x26f, 0x273), (0x282, 0x283),
+    (0x285, 0x286), (0x28e, 0x28e), (0x2a4, 0x2a4), (0x2b0, 0x2b1), (0x2b8, 0x2b8), (0x2c9, 0x2c9), (0x2e0, 0x2e0),
+    (0x2e2, 0x2e2), (0x364, 0x364), (0x369, 0x36b), (0xe04, 0xe04), (0xe0a, 0xe0a), (0xe14, 0xe14), (0xe17, 0xe17),
+    (0xe19, 0xe19), (0xe1b, 0xe1b), (0xe27, 0xe27), (0x1d1f, 0x1d1f), (0x1d2e, 0x1d34), (0x1d39, 0x1d3b), (0x1d47, 0x1d4a),
+    (0x1d4d, 0x1d4d), (0x1d50, 0x1d50), (0x1d5a, 0x1d5a), (0x1d6c, 0x1d6d), (0x1d6f, 0x1d70), (0x1d74, 0x1d74),
+    (0x1d77, 0x1d77), (0x1d80, 0x1d81), (0x1d83, 0x1d83), (0x1d86, 0x1d87), (0x1d8a, 0x1d8b), (0x1d91, 0x1d92),
+    (0x1d95, 0x1d95), (0x1d98, 0x1d98), (0x1d9e, 0x1d9e), (0x1da2, 0x1da3), (0x1dac, 0x1daf), (0x1db3, 0x1db4),
+    (0x1dd8, 0x1dda), (0x1de0, 0x1de0), (0x1de4, 0x1de4), (0x1e02, 0x1e07), (0x1e0a, 0x1e1d), (0x1e20, 0x1e2b),
+    (0x1e3e, 0x1e4b), (0x1e60, 0x1e69), (0x1e8e, 0x1e8f), (0x1e96, 0x1e96), (0x1e99, 0x1e99), (0x1eb8, 0x1ec7),
+    (0x1ef2, 0x1ef9), (0x1efe, 0x1eff), (0x2045, 0x2045), (0x204d, 0x204d), (0x2051, 0x2051), (0x210a, 0x210f),
+    (0x2115, 0x2115), (0x212c, 0x212c), (0x212e, 0x2130), (0x2133, 0x2133), (0x2140, 0x2141), (0x2144, 0x2147),
+    (0x249d, 0x249d), (0x249f, 0x24a0), (0x24a2, 0x24a3), (0x24a8, 0x24a9), (0x24ae, 0x24ae), (0x24b4, 0x24b4),
+    (0x24b7, 0x24b7), (0x24b9, 0x24ba), (0x24bc, 0x24bd), (0x24c2, 0x24c3), (0x24c8, 0x24c8), (0x24ce, 0x24ce),
+    (0x24d1, 0x24d1), (0x24d3, 0x24d4), (0x24d6, 0x24d7), (0x24dc, 0x24dd), (0x24e2, 0x24e2), (0x24e8, 0x24e8),
+    (0x2c67, 0x2c68), (0x2c6e, 0x2c6e), (0x2c78, 0x2c78), (0x2c7e, 0x2c7e), (0x2e20, 0x2e20), (0xa673, 0xa673),
+    (0xa773, 0xa773), (0xa779, 0xa77a), (0xa77e, 0xa77f), (0xa7a0, 0xa7a1), (0xa7a4, 0xa7a5), (0xa7fd, 0xa7fd),
+]
+
+/// What Excel has against a number format, as the end of a sentence, or `.None`. It repairs a file with such a format and forgets
+/// the format. Excel was asked about 550 formats to find this out.
+priv fn format_fault(code: str) -> Option<str> {
+    let s: [u8] = code
+    if length_in_excel(code) > 255 { return .Some("Excel allows 255 characters") }
+    if is_unwritable(s) { return .Some(UNWRITABLE) }
+    let p = Section {}
+    let sections: u64 = 1
+    // Excel has room for 259 of these: 2 and 2 for each letter for a text, 1 for a run of letters without quotation marks and
+    // 3 for each letter in it, and 12 for anything else.
+    let (room, has_places): (u64, bool) = (0, false)
+    // Where the last such letter ended.
+    let run_end: u64 = 0
+    let i: u64 = 0
+    while i < s.len {
+        let b = s[i]
+        if b == ';' {
+            if end_of_section(p, sections, false) is .Some(what) { return .Some(what) }
+            sections += 1
+            if sections > 4 { return .Some("it has more than four sections") }
+            p = Section {}
+            i += 1
+            continue
+        }
+        if b == '"' {
+            let end = std.bytes.find_byte(s, i + 1, s.len, '"')
+            if end == s.len { return .Some("a text in it has no closing quotation mark") }
+            room += 2 + 2 * length_in_excel(as_text(s[i + 1..end]))
+            i = end + 1
+            continue
+        }
+        if b == '\\' || b == '_' || b == '*' {
+            if i + 1 == s.len { return .Some("nothing follows the last \"${as_text(s[i..i + 1])}\"") }
+            let size = 1 + size_of_character(s, i + 1)
+            room += room_of(size - 1, i > 0 && i == run_end)
+            i += size
+            run_end = i
+            continue
+        }
+        if b == '[' {
+            let end = std.bytes.find_byte(s, i + 1, s.len, ']')
+            if end == s.len { return .Some("a [ in it is never closed") }
+            let inside = s[i + 1..end]
+            room += 12
+            if inside.len > 0 && (inside[0] == '<' || inside[0] == '>' || inside[0] == '=') {
+                if sections > 2 { return .Some("only its first two sections can have a condition") }
+                if p.condition { return .Some("a section has two conditions") }
+                if !compares(inside) { return .Some("[${opc.short(as_text(inside))}] compares with something that is no number") }
+                p.condition = true
+            }
+            else if is_elapsed(inside) {
+                if p.elapsed || p.hours || (p.seconds && inside[0] | 32 == 's') { return .Some("[${as_text(inside)}] stands first of the hours, minutes and seconds, and only once") }
+                p.date = true
+                p.elapsed = true
+            }
+            else if is_color(inside) { if p.colored { return .Some("a section has two colours") }; p.colored = true }
+            else if inside.len > 0 && inside[0] == '$' {
+                if p.language { return .Some("a section has two currencies or languages") }
+                p.language = true
+                // `[$€-409]` has the currency, a hyphen and the language.
+                let at = std.bytes.find_byte(inside, 1, inside.len, '-') + 1
+                for i in at..std.num.max(at, inside.len) { if inside[i] >= 128 || inside[at] == '-' { return .Some("[${opc.short(as_text(inside))}] names no language that it knows") } }
+            }
+            else if is_script(inside) { if p.script { return .Some("a section has two ways of writing digits") }; p.script = true }
+            else { return .Some("[${opc.short(as_text(inside))}] means nothing to it") }
+            i = end + 1
+            continue
+        }
+        if s.len - i >= 7 && same_text(as_text(s[i..i + 7]), GENERAL) {
+            if p.general { return .Some(NOT_BOTH) }
+            p.general = true
+            room += 12
+            i += 7
+            continue
+        }
+        if s.len - i >= 5 && same_text(as_text(s[i..i + 5]), "am/pm") { if p.elapsed { return .Some(NOT_NOON) }; p.date = true; room += 12; i += 5; continue }
+        if s.len - i >= 3 && same_text(as_text(s[i..i + 3]), "a/p") { if p.elapsed { return .Some(NOT_NOON) }; p.date = true; room += 12; i += 3; continue }
+        if b == '0' || b == '#' || b == '?' {
+            p.places = true
+            has_places = true
+            room += 12
+            // Commas and points belong to the number around them.
+            while i < s.len && (s[i] == '0' || s[i] == '#' || s[i] == '?' || s[i] == ',' || s[i] == '.') { i += 1 }
+            continue
+        }
+        if b == '.' && p.date {
+            let end = i + 1
+            while end < s.len && s[end] == '0' { end += 1 }
+            if end - i > 4 { return .Some("it has more than three digits behind a second") }
+            room += 12
+            i = end
+            continue
+        }
+        if b == 'E' {
+            if !(p.places || p.digits) || i + 1 == s.len || (s[i + 1] != '+' && s[i + 1] != '-') { return .Some("a capital E stands between a number and E+0 or E-0") }
+            if p.power { return .Some("it has two powers of ten") }
+            let next = i + 2
+            while next < s.len && (s[next] == ' ' || s[next] == '.') { next += 1 }
+            if next == s.len || !(is_place(s[next]) || is_digit(s[next])) { return .Some("no 0 follows its E${as_text(s[i + 1..i + 2])}") }
+            p.power = true
+            room += 12
+            i += 2
+            continue
+        }
+        if (b == '/' || b == ':') && !p.date {
+            let next = i + 1
+            while next < s.len && s[next] == ' ' { next += 1 }
+            let leads_to_number = next < s.len && (is_place(s[next]) || is_digit(s[next]))
+            if b == ':' && leads_to_number { return .Some("a number can't follow a colon") }
+            if b == '/' && (!leads_to_number || p.fraction || !(p.places || p.digits)) { return .Some("a / stands between two numbers, and only once") }
+            if b == '/' { p.fraction = true }
+        }
+        match b | 32 {
+            'n' => return .Some("the letter n means nothing to it"),
+            'b' | 'd' | 'e' | 'g' | 'h' | 'm' | 's' | 'y' => {
+                p.date = true
+                if b | 32 == 'h' { p.hours = true }
+                if b | 32 == 's' { p.seconds = true }
+                room += 12
+                while i < s.len && s[i] == b { i += 1 }
+                continue
+            },
+            _ => {},
+        }
+        if is_digit(b) { p.digits = true }
+        if b == '.' { p.point = true }
+        let size = size_of_character(s, i)
+        if size > 1 && is_like_a_date(as_text(s[i..i + size]), LIKE_A_DATE) { return .Some("${as_text(s[i..i + size])} reads like a letter of a date to it") }
+        if b == '@' { p.text = true; room += 12 } else if b == '%' { p.percent = true; room += 12 } else { room += room_of(size, i > 0 && i == run_end); run_end = i + size }
+        i += size
+    }
+    if end_of_section(p, sections, true) is .Some(what) { return .Some(what) }
+    if room + (if has_places { 0 } else { 9 }) > 259 { return .Some("it has more texts and numbers than Excel has room for") }
+    .None
+}
+
+/// Whether a character is in one of these runs. The list is a parameter, because each look into a constant would copy all of it.
+priv fn is_like_a_date(text: str, runs: [(u32, u32)]) -> bool {
+    for c in text.chars() {
+        let (from, to): (u64, u64) = (0, runs.len)
+        while from < to {
+            let middle = (from + to) / 2
+            if c > runs[middle].1 { from = middle + 1 } else if c < runs[middle].0 { to = middle } else { return true }
+        }
+    }
+    false
+}
+
+/// Whether `<`, `>`, `=` or two of them stand before a number. Excel takes some words there too, but it means nothing by them.
+priv fn compares(inside: [u8]) -> bool {
+    let from: u64 = 0
+    while from < inside.len && from < 2 && (inside[from] == '<' || inside[from] == '>' || inside[from] == '=') { from += 1 }
+    let number = trim(inside[from..inside.len])
+    for b in number { if !(is_digit(b) || b == '.' || b == '-' || b == '+' || b | 32 == 'e') { return false } }
+    let value: Option<f64> = try std.num.parse_f64_bytes(number)
+    value.is_some()
+}
+
+priv fn end_of_section(p: Section, number: u64, is_last: bool) -> Option<str> {
+    let is_number = p.places || p.digits
+    if (is_number && (p.date || p.text || p.general)) || (p.text && (p.date || p.general || p.percent)) { return .Some(NOT_BOTH) }
+    if p.date && p.percent { return .Some("a percent sign can't stand beside a date in one section") }
+    if p.point && (p.date || p.general || p.text) { return .Some("a point without a digit stands beside a date or a text") }
+    if p.text && p.condition { return .Some("a section for texts can't have a condition") }
+    if p.text && !is_last { return .Some("@ stands for a text, and only the last section can have it") }
+    if number == 4 && (is_number || p.date || p.general) { return .Some("the fourth section is for texts and can't have a number in it") }
+    .None
+}
+
+/// The room for a character of so many bytes that stands without quotation marks. Excel counts one of four bytes as two.
+priv fn room_of(size: u64, goes_on: bool) -> u64 { (if goes_on { 0 } else { 1 }) + (if size == 4 { 6 } else { 3 }) }
+
+priv fn is_place(b: u8) -> bool { b == '0' || b == '#' || b == '?' }
+
+/// How many bytes the character at `i` has.
+priv fn size_of_character(s: [u8], i: u64) -> u64 {
+    let size: u64 = 1
+    while i + size < s.len && s[i + size] & 0xc0 == 0x80 { size += 1 }
+    size
+}
+
+/// `Red`, or `Color12` with a number from 1 to 56.
+priv fn is_color(inside: [u8]) -> bool {
+    let end = inside.len
+    while end > 0 && inside[end - 1] == ' ' { end -= 1 }
+    for c in COLORS { if std.bytes.eq_ignore_ascii_case(inside, 0, end, c) { return true } }
+    if end < 6 || !std.bytes.eq_ignore_ascii_case(inside, 0, 5, "color") { return false }
+    let number = whole(std.bytes.trim_ascii(inside[5..end])) ?? 0
+    number >= 1 && number <= 56
+}
+
+/// `DBNum1` to `DBNum4`, for the digits of Chinese, Japanese and Korean.
+priv fn is_script(inside: [u8]) -> bool { inside.len == 6 && same_text(as_text(inside[0..5]), "dbnum") && inside[5] >= '1' && inside[5] <= '4' }

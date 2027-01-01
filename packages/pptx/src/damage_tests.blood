@@ -1,0 +1,141 @@
+/// Decks that are damaged at random. Each one ends in an answer or a refusal, and never in a stop of the program.
+namespace pptx_blood
+
+/// A deck with something of everything that this package reads.
+fn full_deck() -> Vec<u8> { deck_file(full_made()) }
+
+fn full_made() -> Made {
+    let notes = "<p:notes $NAMES><p:cSld><p:spTree>$HEAD${sp("N", p("Say this")).replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"body\" idx=\"1\"/></p:nvPr>")}</p:spTree></p:cSld></p:notes>"
+    let first = "${filling("<p:ph type=\"title\"/>")}${sp("A", "<a:p><a:pPr algn=\"ctr\" lvl=\"2\"><a:buChar char=\"-\"/></a:pPr><a:r><a:rPr sz=\"1050\" b=\"1\"><a:solidFill><a:srgbClr val=\"0a10FF\"/></a:solidFill></a:rPr><a:t>1 &lt; 2</a:t></a:r><a:br/>${linked("r:id=\"rId2\"")}<a:fld type=\"slidenum\"><a:t>7</a:t></a:fld></a:p>")}${table("<a:tr h=\"1\"><a:tc><a:txBody>${p("a")}</a:txBody></a:tc><a:tc/></a:tr>")}"
+    let second = "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"5\" name=\"G\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${pic("P", "<a:blip r:embed=\"rId2\"/>")}</p:grpSp>${chart_frame("rId3")}"
+    Made {
+        pages: [
+            Page { shapes: first, links: [("slide", "ppt/slides/slide2.xml")], after: "<p:transition><p:fade/></p:transition>" },
+            Page { shapes: second, links: [("image", "ppt/media/image1.png"), ("chart", "ppt/charts/chart1.xml"), ("notesSlide", "ppt/notesSlides/notesSlide1.xml")] },
+        ],
+        parts: [
+            Extra { name: "ppt/media/image1.png", content: "image/png", xml: "bytes" }, Extra { name: "ppt/notesSlides/notesSlide1.xml", content: "notesSlide", xml: notes },
+            chart_part("ppt/charts/chart1.xml", "<c:barChart>${ser(0, "North", "Q1,Q2", "1,2.5")}</c:barChart>"),
+        ],
+    }
+}
+
+priv const VALUES: [str; 12] = ["", "0", "-1", "1", "4294967295", "4294967296", "18446744073709551615", "99999999999999999999", "x", "\u{e9}", "1e999", "rId2"]
+
+/// One piece of XML in another state: a byte, a value of an attribute, or a tag that comes twice, goes or stands elsewhere.
+fn damaged_xml(xml: str, mut dice: Dice) -> Vec<u8> {
+    let out = std.bytes.of_str(xml)
+    for _ in 0..1 + dice.roll(2) {
+        if out.len() < 20 { return out }
+        let at = dice.roll(out.len())
+        let kind = dice.roll(8)
+        let quote = std.bytes.find_byte(out, at, out.len(), '"')
+        let (from, to) = if kind < 5 && quote < out.len() { (quote + 1, std.bytes.find_byte(out, quote + 1, out.len(), '"')) } else {
+            let start = std.bytes.find_byte(out, at, out.len(), '<')
+            (start, std.num.min(std.bytes.find_byte(out, start, out.len(), '>') + 1, out.len()))
+        }
+        if from >= out.len() || to < from { continue }
+        let piece = out.view_of()[from..to].to_vec()
+        let rest = out.view_of()[to..out.len()].to_vec()
+        if kind == 7 { out[at] = dice.roll(256).to_u8(); continue }
+        out.truncate(from)
+        if kind < 5 { out.push_str(VALUES[dice.roll(12)]) }
+        if kind == 5 { out.push_bytes(piece); out.push_bytes(piece) }
+        out.push_bytes(rest)
+    }
+    out
+}
+
+const PARTS: [str; 7] = ["ppt/presentation.xml", "ppt/slides/slide1.xml", "ppt/slides/slide2.xml", "ppt/slideLayouts/slideLayout1.xml", "ppt/slideMasters/slideMaster1.xml", "ppt/notesSlides/notesSlide1.xml", "ppt/charts/chart1.xml"]
+
+/// The deck with damage in one of its parts.
+fn damaged(file: Vec<u8>, part: str, xml: str, mut dice: Dice) -> Vec<u8> fails { opc.Refused } {
+    let c = opc.Change.of(opc.Package.open(file.clone(), opc.Limits {})?)
+    c.replace(part_of(part), damaged_xml(xml, mut dice))?
+    c.finish()?
+}
+
+test "800 damaged decks end in an answer or a refusal" {
+    let file = full_deck()
+    assert whole(file, Limits {}) == "read"
+    let texts = [part_text(file, name) for name in PARTS]
+    let dice = Dice { state: 24 }
+    let read: u64 = 0
+    for i in 0..800u64 {
+        let k = i % PARTS.len
+        let answer = whole(damaged(file, PARTS[k], texts[k], mut dice)?, Limits {})
+        if answer == "read" { read += 1 } else { assert answer.contains(": ") && answer.ends_with(".") }
+    }
+    assert read > 120 && read < 700
+}
+
+/// Everything that can be read of a deck, with the refusals.
+fn shown_in(d: Deck) -> str {
+    let out = ""
+    for slide in d.slides() {
+        out.push(try { let s = d.read(slide)?; "${words_in(s.shapes)} ${if s.notes is .Some(notes) { notes.words() } else { "-" }} ${if s.transition is .Some(next) { "$next" } else { "-" }}\n" } catch {
+            FileRefusal { message, .. } => "$message\n", ChangeRefusal { message, .. } => "$message\n",
+        })
+    }
+    out
+}
+
+/// Makes a change of one kind to a slide, and gives the refusal if there is one.
+fn try_change(mut d: Deck, kind: u64, slide: SlideId, picture: MediaId) -> str {
+    try {
+        match kind {
+            0 => for shape in d.read(slide)?.shapes {
+                match shape.holds {
+                    .Text(_) => d.set_text(shape.id, "one\ntwo")?, .Picture(_) => d.set_picture(shape.id, picture)?,
+                    .Table(rows) => if rows.len() > 0 && rows[0].len() > 0 { d.set_cell(shape.id, 0, 0, "cell")? }, _ => {},
+                }
+            },
+            1 => { let _ = d.fill(.None, "a", "b\nc")? },
+            2 => d.set_notes(slide, Text.plain("say"))?,
+            3 => d.set_transition(slide, .Some(.Morph))?,
+            4 => { let _ = d.copy_slide(slide)? },
+            5 => d.move_slide(slide, 0)?,
+            6 => d.delete_slide(slide)?,
+            7 => if d.layouts().len() > 0 { let _ = d.add_slide(NewSlide { layout: d.layouts()[0].id })? },
+            8 => for s in some_shapes(picture) { let _ = d.add_shape(slide, s)? },
+            9 => for i in 0..2u64 { let shapes = d.read(slide)?.shapes; if i < shapes.len() { d.remove_shape(shapes[i].id)? } },
+            10 => d.start_section(slide, "part")?,
+            _ => for layout in d.layouts() { for place in layout.places { let _ = d.add_shape(slide, NewShape { place: .Some(place.id), ..shape("p", .Text(Text.plain("p"))) })? } },
+        }
+        ""
+    } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+}
+
+/// One of each kind, in a group and outside.
+fn some_shapes(picture: MediaId) -> Vec<NewShape> {
+    let words = NewShape { tags: [("KEY", "value")], description: .Decorative, ..shape("T", .Text(Text.plain("one\ntwo"))) }
+    [words.clone(), shape("G", .Group([shape("P", .Picture { picture }), words.clone()])), shape("Grid", table_of(2, 2, "cell"))]
+}
+
+/// Changes 200 damaged decks, and looks for what each took in its file. There are two tests with as many, because one with all of them is
+/// too slow with guards around each piece of memory.
+fn change_damaged(state: u64) fails { opc.Refused, FileRefusal, ChangeRefusal } {
+    let file = full_deck()
+    let texts = [part_text(file, name) for name in PARTS]
+    let dice = Dice { state }
+    let (taken, refused): (u64, u64) = (0, 0)
+    for i in 0..200u64 {
+        let k = i % PARTS.len
+        let d = match try Deck.open(damaged(file, PARTS[k], texts[k], mut dice)?, Limits {}) { .Ok(d) => d, .Err(_) => continue }
+        let picture = d.add_picture(PIXEL)?
+        for _ in 0..4 {
+            let slides = d.slides()
+            if slides.is_empty() { break }
+            let message = try_change(mut d, dice.roll(12), slides[dice.roll(slides.len())], picture)
+            if message.len() == 0 { taken += 1 } else { refused += 1; assert message.ends_with(".") }
+        }
+        let now = shown_in(d)
+        let again = Deck.open(d.finish(.AsItWas)?.file.clone(), Limits {})?
+        assert shown_in(again) == now
+    }
+    assert taken > 100 && refused > 20
+}
+
+test "200 damaged decks take a change or refuse it, and what they take is in the file" { change_damaged(25)? }
+
+test "200 more damaged decks do the same" { change_damaged(26)? }

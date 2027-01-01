@@ -1,0 +1,1582 @@
+/// Changes to a file. Every record that nobody touches is copied byte for byte, headers included.
+namespace opc
+
+priv const DECLARATION: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+/// The smallest ZIP archive: an end record, and nothing in it.
+priv const EMPTY: [u8; 22] = b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+
+/// Changes to a package, or a new one. The package keeps its list of types and its relations in step by itself.
+///
+/// ```blood
+/// fn replace_title(move file: Vec<u8>, move title: Vec<u8>) -> Vec<u8> fails { opc.Refused } {
+///     let package = opc.Package.open(move file, opc.Limits {})?
+///     let .Some(core) = opc.PartName.parse("docProps/core.xml") else { return [] }
+///     let change = opc.Change.of(move package)
+///     change.replace(core, title)?
+///     change.finish()?
+/// }
+/// ```
+pub struct Change {
+    priv package: Package
+    /// What happens to each record of the package, in its order.
+    priv fates: Vec<Fate>
+    /// New parts, and new bytes for old ones.
+    priv added: Vec<Added>
+    /// Where a part is in `added`, in the order of the names. In a `Map`, whoever makes a file could choose names that all fall on one
+    /// place, and a `SecureMap` would need a checksum of the whole file first.
+    priv places: std.BTreeMap<PartName, u64>
+    priv lists: Vec<ListChange>
+    priv list_places: std.BTreeMap<PartName, u64>
+    /// The strict form of the standard has other names for the same relations. `.None` until somebody asks.
+    priv strict: Option<bool>
+    /// New types for parts of the package, by their records.
+    priv retyped: Map<u64, str>
+    /// What all lists that were copied take, packed.
+    priv copied_bytes: u64
+    /// What the finished file takes of the limits at most, with the changes so far.
+    priv used: Used
+    /// How long the list of types can get, once a change touches it, and what it contributes to `used`.
+    priv types_touched: bool
+    priv types_size: u64
+    priv types_prefix: u64
+    priv types_stored: bool
+    priv types_name_len: u64
+    priv types_used: Used
+    priv has_rels_default: bool
+    /// What parts take that `Change.reserve` keeps room for.
+    priv reserved: std.BTreeMap<PartName, Used>
+    /// Whether an old part went without a look at the lists of the file that can name it. `finish` writes those again, and they can get longer.
+    priv is_behind: bool
+    /// By its record, what a list takes that nobody else has changed and that is written again for that reason.
+    priv rewritten: Map<u64, Used>
+}
+
+@derive(Copy, Eq) priv enum Fate { Kept, Removed, Replaced { by: u64 } }
+
+/// `kind` is `.None` for a new version of an old part, which keeps its type. A part that was taken back has no `packed`.
+priv struct Added { name: PartName, kind: Option<str>, packed: Option<Packed> }
+
+/// What changes in the relations of one source. `removed` has a mark for each of the old ones, which are read again when somebody asks,
+/// because hundreds of long lists would take more memory than the file is worth. `known` is what `Change.related` found, with what `Change.relate` added since.
+priv struct ListChange {
+    source: PartName, next: u64, removed: Vec<bool>, added: Vec<NewRelation>, known: Vec<KnownKind>, copied: Option<CopiedList>
+    /// Whether the file had a list for this source, and still has it, and whether that list was stored unpacked.
+    is_old: bool
+    is_stored: bool
+    /// How many bytes its name has in the archive.
+    length: u64
+    /// What the list had at first, or as a copy, and what its prefix adds to each new relation.
+    first: ListSize
+    prefix: u64
+    /// What it has at most with the changes so far, and what of that is counted in `Change.used`.
+    now: ListSize
+    used: Used
+}
+
+/// The bytes of a list of relations, how many there are, and how long the names are that they stand for.
+@derive(Copy) priv struct ListSize { bytes: u64, count: u64, names: u64 }
+
+/// A list that `Change.copy_relations` made. It stays packed as those of the file do, because each copy of a part has one, and it is read
+/// again when somebody asks. `lost` are the places, in their order, of the relations whose part was missing already when they were copied, and
+/// may go on missing. `waits` says that another part has to come before the end. `seen` is how many parts had been added when it was made, so
+/// that parts which came later can go again without a look at the list.
+priv struct CopiedList { packed: Packed, lost: Vec<u32>, waits: bool, seen: u64 }
+
+/// More entries need the Zip64 form of an archive.
+priv const MAX_ENTRIES: u64 = 65534
+
+/// `address` is what stands in the list. A `Part` has to be there at the end. A `Missing` one was missing already when the relation was
+/// copied, and may go on missing. `bytes` is what it takes in the list, and `names` how long the name is that its address stands for.
+priv struct NewRelation { id: str, kind: str, address: str, target: Target, bytes: u64, names: u64 }
+
+/// The first ID of each part that relations of one kind lead to.
+priv struct KnownKind { kind: str, ids: std.BTreeMap<PartName, str> }
+
+/// Starts a new file.
+///
+/// ```blood
+/// fn smallest_document(move body: Vec<u8>) -> Vec<u8> fails { opc.Refused } {
+///     let .Some(main) = opc.PartName.parse("word/document.xml") else { return [] }
+///     let change = opc.Change.fresh()
+///     change.add(main, "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml", body, .Deflated)?
+///     let _ = change.relate(opc.PartName.root(), "officeDocument", main)?
+///     change.finish()?
+/// }
+/// ```
+pub fn Change.fresh() -> Change { Change.fresh_within(Limits {}) }
+
+/// Starts a new file that a reader with these limits can open.
+///
+/// ```blood
+/// let change = opc.Change.fresh_within(opc.Limits { part_bytes: 3, ..opc.Limits {} })
+/// if opc.PartName.parse("a.xml") is .Some(name) { assert (try change.add(name, "application/xml", b"<a/>", .Deflated)).is_err() }
+/// ```
+pub fn Change.fresh_within(limits: Limits) -> Change {
+    Change.of(Package {
+        file: EMPTY.to_vec(), limits, types: Types { defaults: [], named: [] },
+        directory: Directory { records: [], by_name: [], look_alikes: [], from: 0, to: 0, end: 0, end64: 0 },
+        used: Used { file: EMPTY.len, ..Used {} }, rels_slack: RelsSlack {},
+    })
+}
+
+/// Starts with a file that was read. An empty change gives back the same bytes.
+///
+/// ```blood
+/// fn untouched(move file: Vec<u8>) -> Vec<u8> fails { opc.Refused } {
+///     opc.Change.of(opc.Package.open(move file, opc.Limits {})?).finish()?
+/// }
+/// ```
+pub fn Change.of(move package: Package) -> Change {
+    let fates = Vec.filled<Fate>(package.directory.records.len(), .Kept)
+    let used = package.used
+    let has_rels = default_type(package.types, "rels").is_some()
+    Change {
+        package, fates, added: [], places: std.BTreeMap.new<PartName, u64>(), lists: [], list_places: std.BTreeMap.new<PartName, u64>(), strict: .None, retyped: Map.new<u64, str>(), copied_bytes: 0,
+        used, types_touched: false, types_size: 0, types_prefix: 0, types_stored: false, types_name_len: LIST.len(), types_used: Used {}, has_rels_default: has_rels,
+        reserved: std.BTreeMap.new<PartName, Used>(), is_behind: false, rewritten: Map.new<u64, Used>(),
+    }
+}
+
+// ---- What the finished file takes
+
+/// What the list of types looks like before a change touches it. Computed without mutating `Change`, so a refused call leaves everything as it was.
+@derive(Copy) priv struct TypesState { size: u64, prefix: u64, is_stored: bool, name_len: u64, used: Used, has_rels: bool, opening_token: u64 }
+
+priv fn read_types_state(c: Change) -> TypesState fails { Refused } {
+    if c.types_touched {
+        return TypesState { size: c.types_size, prefix: c.types_prefix, is_stored: c.types_stored, name_len: c.types_name_len, used: c.types_used, has_rels: c.has_rels_default, opening_token: 0 }
+    }
+    if find_record(c.package.file, c.package.directory, LIST) is .Some(k) {
+        let r = c.package.directory.records[k]
+        let (prefix, tag) = head_of(c.package, k, LIST)?
+        let size = size_in_utf8(c.package, k, LIST) + tag
+        let used = used_by(LIST, "", r.size, bytes_of_record(r))
+        return TypesState { size, prefix, is_stored: r.packing is .Stored, name_len: name_length(c, k), used, has_rels: c.has_rels_default, opening_token: 0 }
+    }
+    let default_tag = 1 + default_entry().len()
+    let open_tag = new_types_xml().len() - DECLARATION.len()
+    TypesState {
+        size: new_types_xml().len() + default_tag + "</Types>".len(), prefix: 0, is_stored: false, name_len: LIST.len(), used: Used {}, has_rels: true,
+        opening_token: std.num.max(open_tag, default_tag),
+    }
+}
+
+priv fn commit_types(mut c: Change, ts: TypesState, size: u64, has_rels: bool, used: Used) {
+    c.types_touched = true
+    c.types_size = size
+    c.types_prefix = ts.prefix
+    c.types_stored = ts.is_stored
+    c.types_name_len = ts.name_len
+    c.types_used = used
+    c.has_rels_default = has_rels
+}
+
+priv fn name_length(c: Change, k: u64) -> u64 { record_name(c.package.file, c.package.directory.records[k]).len }
+
+/// What a record of the file takes, which nothing has replaced.
+priv fn used_by_record(c: Change, k: u64) -> Used {
+    if c.rewritten.lookup(k) is .Some(used) { return used }
+    let r = c.package.directory.records[k]
+    let name = part_name(c.package.file, r)
+    used_by(name.text, c.content_type(name) ?? "", r.size, bytes_of_record(r))
+}
+
+/// A list of the file that is written again because a part went that it names, and what it counts for before and after.
+priv struct Rewritten { record: u64, list: Option<u64>, old: Used, new: Used }
+
+/// Looks through the lists of the file for relations that go with their parts: those that went already, and `gone`. `sizes` says what each list
+/// in `c.lists` has at the end.
+priv fn lists_to_write(c: Change, gone: std.BTreeMap<PartName, bool>, sizes: Vec<ListSize>) -> Vec<Rewritten> fails { Refused } {
+    let out: Vec<Rewritten> = []
+    for k in 0..c.fates.len() {
+        if !(c.fates[k] is .Kept) || !c.package.directory.records[k].is_part || c.rewritten.contains(k) { continue }
+        let name = part_name(c.package.file, c.package.directory.records[k]).text
+        let .Some(source) = relations_source(name) else { continue }
+        let from = PartName { text: source.clone() }
+        if gone.contains(from) { continue }
+        let has_gone = false
+        let l = open_relations(c.package, k, name, source)?
+        while !has_gone && next_relation(c.package, mut l)? is .Some(r) { has_gone = is_gone(c, r) || (if r.target is .Part(to) { gone.contains(to) } else { false }) }
+        if !has_gone { continue }
+        let place = c.list_places.get_cloned(from)
+        if place is .Some(i) {
+            check_list(c.package.limits, name, sizes[i].bytes, 0)?
+            let new = used_by_relations(c.lists[i], sizes[i])
+            out.push(Rewritten { record: k, list: place, old: if sizes[i].count < c.lists[i].now.count { new } else { c.lists[i].used }, new })
+            continue
+        }
+        let size = size_in_utf8(c.package, k, name)
+        check_list(c.package.limits, name, size, 0)?
+        out.push(Rewritten { record: k, list: .None, old: used_by_record(c, k), new: used_by_list(name, name_length(c, k), size, c.package.directory.records[k].packing is .Stored) })
+    }
+    out
+}
+
+/// Notes what those lists take, once that is in `Change.used`.
+priv fn note_rewritten(mut c: Change, lists: Vec<Rewritten>) {
+    for x in lists { if x.list is .Some(i) { c.lists[i].used = x.new } else { c.rewritten.insert(x.record, x.new) } }
+    c.is_behind = false
+}
+
+/// Before a change takes the file to `all`, which is at least what it takes then: when the lists that nobody has looked at could be too much
+/// beside that, it counts them. Gives whether `Change.used` is another one now.
+priv fn catch_up(mut c: Change, all: Used) -> bool fails { Refused } {
+    if !c.is_behind || !slack_could_exceed(all, c.package.rels_slack, c.package.limits) { return false }
+    let lists = lists_to_write(c, std.BTreeMap.new<PartName, bool>(), [list.now for list in c.lists])?
+    for x in lists { c.used = c.used.without(x.old).with(x.new) }
+    note_rewritten(mut c, lists)
+    true
+}
+
+/// What a part takes now, or what is reserved for it.
+priv fn used_by_part(c: Change, part: PartName) -> Used { c.reserved.get_cloned(part) ?? used_now(c, part) }
+
+priv fn most(a: Used, b: Used) -> Used {
+    Used { file: std.num.max(a.file, b.file), all: std.num.max(a.all, b.all), xml: std.num.max(a.xml, b.xml), relations: std.num.max(a.relations, b.relations), names: std.num.max(a.names, b.names), parts: std.num.max(a.parts, b.parts) }
+}
+
+priv fn used_now(c: Change, part: PartName) -> Used {
+    if find_added(c, part) is .Some(i) && c.added[i].packed is .Some(packed) { return used_by_new(c, part, packed.size, packed.len()) }
+    if find_record(c.package.file, c.package.directory, part.text) is .Some(k) { used_by_record(c, k) } else { Used {} }
+}
+
+/// What a part that is there will take with new bytes.
+priv fn used_by_new(c: Change, part: PartName, size: u64, packed: u64) -> Used {
+    let is_added = if find_added(c, part) is .Some(i) { !is_replacement(c, i) } else { false }
+    let k: Option<u64> = if is_added { .None } else { find_record(c.package.file, c.package.directory, part.text) }
+    let length = if k is .Some(k) { name_length(c, k) } else { part.text.len() }
+    used_by(part.text, c.content_type(part) ?? "", size, HEADERS + 2 * length + packed)
+}
+
+/// What a type adds to the list of types. A new list names every part, as Office does. An old one stays as short as it can.
+priv fn type_bytes(c: Change, prefix: u64, part: PartName, kind: str) -> u64 {
+    if find_record(c.package.file, c.package.directory, LIST).is_some() && (default_type(c.package.types, part.extension()) ?? "") == kind { return 0 }
+    1 + prefix + override_entry(part.text, kind).len()
+}
+
+/// The same for the type that a part has now and didn't have in the file.
+priv fn new_type_bytes(c: Change, prefix: u64, part: PartName) -> u64 {
+    if find_added(c, part) is .Some(i) && c.added[i].kind is .Some(kind) { return type_bytes(c, prefix, part, kind) }
+    let .Some(k) = find_record(c.package.file, c.package.directory, part.text) else { return 0 }
+    if c.retyped.lookup(k) is .Some(kind) { type_bytes(c, prefix, part, kind) } else { 0 }
+}
+
+/// What the list of a source takes with these sizes when it is written again. A new one without anything in it isn't.
+priv fn used_by_relations(list: ListChange, now: ListSize) -> Used {
+    if !list.is_old && now.count == 0 { return Used {} }
+    used_by_list(relations_name(list.source.text), list.length, now.bytes, list.is_old && list.is_stored)
+}
+
+/// Refuses a list of relations that is too long for its reader.
+priv fn check_relations(l: Limits, source: str, now: ListSize, token: u64) fails { Refused } {
+    let name = relations_name(source)
+    check_list(l, name, now.bytes, token)?
+    if now.count > l.relations { fail refuse(.TooLarge, name, 0, "${WOULD}${short(name)} has more than ${grouped(l.relations)} relations then, the limit for one part.") }
+    if now.names > l.list_bytes { fail refuse(.TooLarge, name, 0, "${WOULD}The targets in ${short(name)} have names of more than ${grouped(l.list_bytes)} bytes together, the limit for one list.") }
+}
+
+/// Counts a longer list of relations when there is room for it.
+priv fn grow_list(mut c: Change, i: u64, more: ListSize, token: u64) fails { Refused } {
+    let before = c.lists[i].now
+    let first: Result<(), Refused> = try set_list(mut c, i, ListSize { bytes: before.bytes + more.bytes, count: before.count + more.count, names: before.names + more.names }, token)
+    if first is .Ok(_) { return }
+    // Relations that went with their parts still count, because finding them takes a look at the whole list.
+    let now = exact_list(c, i)?
+    if now.bytes == before.bytes && now.count == before.count && now.names == before.names { first? }
+    set_list(mut c, i, ListSize { bytes: now.bytes + more.bytes, count: now.count + more.count, names: now.names + more.names }, token)?
+}
+
+/// If a new list of relations needs `Default Extension="rels"` in `[Content_Types].xml`, counts that too and returns the new types state to commit.
+priv fn with_rels_default(c: Change, all: Used, is_new_list: bool) -> (Used, Option<(TypesState, u64, Used)>) fails { Refused } {
+    if !is_new_list || c.has_rels_default { return (all, .None) }
+    let ts = read_types_state(c)?
+    let extra = if ts.has_rels { 0 } else { 1 + ts.prefix + default_entry().len() }
+    let size = ts.size + extra
+    check_list(c.package.limits, LIST, size, std.num.max(extra, ts.opening_token))?
+    let types_used = used_by_list(LIST, ts.name_len, size, ts.is_stored)
+    (all.without(ts.used).with(types_used), .Some((ts, size, types_used)))
+}
+
+priv fn set_list(mut c: Change, i: u64, now: ListSize, token: u64) fails { Refused } {
+    check_relations(c.package.limits, c.lists[i].source.text, now, token)?
+    let used = used_by_relations(c.lists[i], now)
+    let is_new_list = !c.lists[i].is_old && c.lists[i].used.parts == 0 && used.parts > 0
+    let (all, types_change) = with_rels_default(c, c.used.without(c.lists[i].used).with(used), is_new_list)?
+    if catch_up(mut c, all)? { return set_list(mut c, i, now, token)? }
+    check_used(c.package.limits, all, relations_name(c.lists[i].source.text))?
+    c.used = all
+    if types_change is .Some((ts, size, types_used)) { commit_types(mut c, ts, size, true, types_used) }
+    c.lists[i].now = now
+    c.lists[i].used = used
+}
+
+/// What a list has without everything that went from it.
+priv fn exact_list(c: Change, i: u64) -> ListSize fails { Refused } {
+    let now = c.lists[i].first
+    let Relations { list: old, .. } = old_relations(c, c.lists[i].source)?
+    let folder = open_folder(c.lists[i].source.text)
+    for k in 0..old.len() { if c.lists[i].removed[k] || c.lists[i].copied.is_none() && is_gone(c, old[k]) { now = less(now, old_size(folder, old[k])) } }
+    for r in c.lists[i].added { now = ListSize { bytes: now.bytes + r.bytes, count: now.count + 1, names: now.names + r.names } }
+    now
+}
+
+priv fn less(a: ListSize, b: ListSize) -> ListSize { ListSize { bytes: a.bytes.saturating_sub(b.bytes), count: a.count.saturating_sub(b.count), names: a.names.saturating_sub(b.names) } }
+
+/// What one relation of a list that was read takes at least. Another program can have written it longer, never shorter.
+priv fn old_size(folder: Folder, r: Relation) -> ListSize {
+    let bytes = "<Relationship Target=\"\"/>".len() + r.written.len() + (if r.id.len() > 0 { " Id=\"\"".len() + r.id.len() } else { 0 }) + if r.kind.len() > 0 { " Type=\"\"".len() + r.kind.len() } else { 0 }
+    ListSize { bytes, count: 1, names: name_bytes(folder, r) }
+}
+
+priv fn name_bytes(folder: Folder, r: Relation) -> u64 { if r.target is .Part(_) | .Missing(_) && resolve(folder, r.written) is .Some(name) { name.text.len() } else { 0 } }
+
+/// Keeps room for new bytes of parts that are still held by the caller, so that the calls of `Change.replace` that follow aren't refused. For
+/// each part it takes the length, unpacked and packed. As long as nobody has packed it, `most_packed` says the second one. When one of them
+/// is too long, nothing is reserved. The room of a part goes with its next new bytes.
+///
+/// ```blood
+/// /// Whether both can get this text later.
+/// fn have_room(mut change: opc.Change, first: opc.PartName, second: opc.PartName, xml: str) -> bool {
+///     (try change.reserve([(first.clone(), xml.len(), opc.most_packed(xml.len())), (second.clone(), xml.len(), opc.most_packed(xml.len()))])).is_ok()
+/// }
+/// ```
+pub fn Change.reserve(mut c: Change, parts: Vec<(PartName, u64, u64)>) fails { Refused } {
+    for (part, size, _) in parts {
+        check_kept(part)?
+        if !c.contains(part) { fail no_part(part.text) }
+        check_part(c.package.limits, part.text, size)?
+    }
+    let most_used = c.used
+    for (part, size, packed) in parts { most_used = most_used.with(used_by_new(c, part, size, packed)) }
+    let _ = catch_up(mut c, most_used)?
+    let before = c.used
+    let old = [c.reserved.get_cloned(x.0) for x in parts]
+    for (part, size, packed) in parts {
+        // What is there now stays until the new bytes come, and it can be longer.
+        let used = most(used_now(c, part), used_by_new(c, part, size, packed))
+        c.used = c.used.without(used_by_part(c, part)).with(used)
+        c.reserved.insert(part.clone(), used)
+    }
+    let fits: Result<(), Refused> = try check_used(c.package.limits, c.used, if parts.len() > 0 { parts[parts.len() - 1].0.text } else { "" })
+    if fits is .Ok(_) { return }
+    c.used = before
+    for i in 0..parts.len() {
+        // From the last one on, so that a part that is there twice gets back what it had first.
+        let k = parts.len() - 1 - i
+        if old[k] is .Some(used) { c.reserved.insert(parts[k].0.clone(), used) } else { let _ = c.reserved.remove(parts[k].0) }
+    }
+    fits?
+}
+
+/// The package as it was before the change. For a second change of the same part, start from `Change.bytes` or `Change.xml`, or
+/// the first one gets lost.
+///
+/// ```blood
+/// fn main_part(change: opc.Change) -> opc.PartName fails { opc.Refused } { change.before().main_part()? }
+/// ```
+pub fn Change.before(c: Change) -> view Package { c.package }
+
+/// Whether a part is there, with the changes so far.
+///
+/// ```blood
+/// fn free_name(change: opc.Change) -> Option<opc.PartName> {
+///     for i in 1..1000 { if opc.PartName.parse("xl/drawings/drawing$i.xml") is .Some(name) && !change.contains(name) { return .Some(name) } }
+///     .None
+/// }
+/// ```
+pub fn Change.contains(c: Change, part: PartName) -> bool {
+    if find_added(c, part).is_some() { return true }
+    if find_record(c.package.file, c.package.directory, part.text) is .Some(k) { c.fates[k] is .Kept } else { false }
+}
+
+/// The first name like this one that no part has: the number at its end goes up until it is free. `xl/media/image3.png` for
+/// `xl/media/image1.png` when 1 and 2 are there, and the name itself when no part has it. For many new parts, start each time
+/// with the last one.
+///
+/// ```blood
+/// fn copy_slide(mut change: opc.Change, slide: opc.PartName) -> opc.PartName fails { opc.Refused } {
+///     let new = change.free_name(slide)?
+///     change.add_packed(new, change.content_type(slide) ?? "", change.packed(slide)?)?
+///     change.copy_relations(slide, new, std.BTreeMap.new<opc.PartName, opc.PartName>(), [])?
+///     new
+/// }
+/// ```
+pub fn Change.free_name(c: Change, like: PartName) -> PartName fails { Refused } {
+    check_kept(like)?
+    if is_free(c, like) { return like.clone() }
+    let all: [u8] = like.text
+    let extension = like.extension()
+    let end = if extension.len() > 0 { all.len - extension.len() - 1 } else { all.len }
+    let start = end
+    // More digits than these are part of the name.
+    while start > 0 && end - start < 9 && all[start - 1] >= '0' && all[start - 1] <= '9' { start -= 1 }
+    let n = std.num.parse_u64(like.text[start..end]) ?? 0
+    loop {
+        n += 1
+        let name = PartName.parse("${like.text[0..start]}$n${like.text[end..all.len]}") ?? fail refuse(.TooLarge, like.text, 0, "The name ${short(like.text)} is too long for another one like it.")
+        if is_free(c, name) { return name }
+    }
+}
+
+/// Whether a new part can have a name. An entry that is no part can be taken for one with that name.
+priv fn is_free(c: Change, name: PartName) -> bool { !c.contains(name) && !is_look_alike(c.package.directory, name) }
+
+/// The type of a part, with the changes so far. `.None` when it has none, or when there is no such part.
+///
+/// ```blood
+/// fn is_chart(change: opc.Change, part: opc.PartName) -> bool { (change.content_type(part) ?? "").ends_with("drawingml.chart+xml") }
+/// ```
+pub fn Change.content_type(c: Change, part: PartName) -> Option<str> {
+    if find_added(c, part) is .Some(i) && c.added[i].kind is .Some(kind) { return .Some(kind.clone()) }
+    if !c.contains(part) { return .None }
+    if find_record(c.package.file, c.package.directory, part.text) is .Some(k) && c.retyped.lookup(k) is .Some(kind) { return .Some(kind.clone()) }
+    c.package.content_type(part)
+}
+
+/// The packed bytes of a part, with the changes so far, for a copy of it. As with `Package.packed`, those of an old part aren't
+/// checked.
+///
+/// ```blood
+/// fn copy_as(mut change: opc.Change, part: opc.PartName, new: opc.PartName) fails { opc.Refused } {
+///     change.add_packed(new, change.content_type(part) ?? "application/octet-stream", change.packed(part)?)?
+/// }
+/// ```
+pub fn Change.packed(c: Change, part: PartName) -> Packed fails { Refused } {
+    if find_added(c, part) is .Some(i) && c.added[i].packed is .Some(packed) {
+        return Packed { packing: packed.packing, crc: packed.crc, size: packed.size, bytes: packed.bytes.clone() }
+    }
+    if !c.contains(part) { fail no_part(part.text) }
+    c.package.packed(part)?
+}
+
+/// How many bytes a part unpacks to, with the changes so far.
+///
+/// ```blood
+/// fn is_empty(change: opc.Change, part: opc.PartName) -> bool fails { opc.Refused } { change.size(part)? == 0 }
+/// ```
+pub fn Change.size(c: Change, part: PartName) -> u64 fails { Refused } {
+    if find_added(c, part) is .Some(i) && c.added[i].packed is .Some(packed) { return packed.size }
+    if !c.contains(part) { fail no_part(part.text) }
+    c.package.size(part)?
+}
+
+/// The bytes of a part, with the changes so far. The lists of types and relations change only at the end, so this gives the old
+/// ones, and `Change.relations` the new ones.
+///
+/// ```blood
+/// fn append_comment(mut change: opc.Change, part: opc.PartName, comment: str) fails { opc.Refused } {
+///     let bytes = change.bytes(part)?
+///     bytes.push_bytes(comment)
+///     change.replace(part, bytes)?
+/// }
+/// ```
+pub fn Change.bytes(c: Change, part: PartName) -> Vec<u8> fails { Refused } {
+    if find_added(c, part) is .Some(i) && c.added[i].packed is .Some(packed) {
+        check_whole(packed.size, part.text, c.package.limits.whole_bytes)?
+        return unpack_all(packed.bytes, packed.packing, packed.size, packed.crc, part.text)?
+    }
+    if !c.contains(part) { fail no_part(part.text) }
+    c.package.bytes(part)?
+}
+
+/// The XML of a part in UTF-8, with the changes so far, as `Package.xml` gives it.
+///
+/// ```blood
+/// fn drop(mut change: opc.Change, part: opc.PartName, from: u64, to: u64) fails { opc.Refused } {
+///     let xml = change.xml(part)?
+///     let rest = xml.view_of()[0..from].to_vec()
+///     rest.push_bytes(xml.view_of()[to..xml.len()])
+///     change.replace(part, rest)?
+/// }
+/// ```
+pub fn Change.xml(c: Change, part: PartName) -> Vec<u8> fails { Refused } { in_utf8(c.bytes(part)?, part.text)? }
+
+/// The relations of a part or of the package, with the changes so far.
+///
+/// ```blood
+/// fn image_id(mut change: opc.Change, slide: opc.PartName, image: opc.PartName) -> str fails { opc.Refused } {
+///     // One relation is enough for an image that a slide shows twice.
+///     for r in change.relations(slide)?.all() { if r.target == opc.Target.Part(image.clone()) { return r.id.clone() } }
+///     change.relate(slide, "image", image)?
+/// }
+/// ```
+pub fn Change.relations(c: Change, part: PartName) -> Relations fails { Refused } {
+    let (list, _) = relations_now(c, part)?
+    new_relations(part.text, move list)
+}
+
+/// The relations of a part with the changes so far, and for each whether its part has to be there at the end.
+priv fn relations_now(c: Change, part: PartName) -> (Vec<Relation>, Vec<bool>) fails { Refused } {
+    if part.text.len() > 0 && !c.contains(part) { fail no_part(part.text) }
+    let place = c.list_places.get_cloned(part)
+    let Relations { list: old, .. } = old_relations(c, part)?
+    let (list, is_asked): (Vec<Relation>, Vec<bool>) = ([], [])
+    let is_copy = if place is .Some(i) { c.lists[i].copied.is_some() } else { false }
+    let asked = if place is .Some(i) { asked_in(c.lists[i], old) } else { [] }
+    let at: u64 = 0
+    for r in move old {
+        let is_removed = if place is .Some(i) { c.lists[i].removed[at] } else { false }
+        let k = at
+        at += 1
+        // In a copied list, `Change.remove_all` marks what goes with its part.
+        if is_removed || !is_copy && is_gone(c, r) { continue }
+        r.target = now(c, r.target)
+        is_asked.push(is_copy && asked[k])
+        list.push(move r)
+    }
+    if place is .Some(i) {
+        for r in c.lists[i].added {
+            is_asked.push(r.target is .Part(_))
+            list.push(Relation { id: r.id.clone(), kind: r.kind.clone(), target: now(c, r.target), written: r.address.clone(), from: 0 })
+        }
+    }
+    (list, is_asked)
+}
+
+/// Which relations of a copied list ask for their part at the end. Those of a list that isn't copied don't.
+priv fn asked_in(list: ListChange, all: Vec<Relation>) -> Vec<bool> {
+    let out = [r.target is .Part(_) | .Missing(_) for r in all]
+    if list.copied is .Some(copied) { for at in copied.lost { out[at.to_u64()] = false } } else { for i in 0..out.len() { out[i] = false } }
+    out
+}
+
+/// Whether an old relation goes with its part, also when a new part has the name of the removed one.
+priv fn is_gone(c: Change, r: Relation) -> bool {
+    if r.target is .Part(to) && find_record(c.package.file, c.package.directory, to.text) is .Some(k) { c.fates[k] is .Removed } else { false }
+}
+
+/// The same target, now that parts were added and removed.
+priv fn now(c: Change, target: Target) -> Target {
+    match target {
+        .Part(to) | .Missing(to) => if c.contains(to) { .Part(to.clone()) } else { .Missing(to.clone()) },
+        .Outside(_) | .Bad(_) => target.clone(),
+    }
+}
+
+/// Gives a part new bytes. It keeps its name, its type, its relations and its way of packing. It is refused for a part that
+/// isn't there, and for the lists of types and relations.
+///
+/// ```blood
+/// fn empty_notes(mut change: opc.Change, notes: opc.PartName) fails { opc.Refused } { change.replace(notes, b"<notes/>")? }
+/// ```
+pub fn Change.replace(mut c: Change, part: PartName, bytes: [u8]) fails { Refused } { c.replace_packed(part, c.pack_for(part, bytes)?)? }
+
+/// Packs new bytes for a part as `Change.replace` does, but leaves the part as it is. So a change of many parts can be ready, without
+/// holding all of them unpacked, before the first one gets into the file.
+///
+/// ```blood
+/// /// Both or none.
+/// fn replace_two(mut change: opc.Change, first: opc.PartName, second: opc.PartName, bytes: [u8]) fails { opc.Refused } {
+///     let (a, b) = (change.pack_for(first, bytes)?, change.pack_for(second, bytes)?)
+///     change.replace_packed(first, a)?
+///     change.replace_packed(second, b)?
+/// }
+/// ```
+pub fn Change.pack_for(c: Change, part: PartName, bytes: [u8]) -> Packed fails { Refused } {
+    let packing = match find_added(c, part) {
+        .Some(i) => added_packing(c.added[i]),
+        .None => c.package.directory.records[need_record(c.package, part)?].packing,
+    }
+    pack(bytes, packing)
+}
+
+priv fn added_packing(a: Added) -> Packing { if a.packed is .Some(packed) { packed.packing } else { .Deflated } }
+
+/// Gives a part new bytes that are packed already.
+///
+/// ```blood
+/// fn long_sheet(mut change: opc.Change, sheet: opc.PartName) fails { opc.Refused } {
+///     let packer = opc.Packer.new(opc.Packing.Deflated)
+///     for _ in 0..1000000 { packer.write(b"<row/>") }
+///     change.replace_packed(sheet, packer.finish())?
+/// }
+/// ```
+pub fn Change.replace_packed(mut c: Change, part: PartName, move packed: Packed) fails { Refused } {
+    check_kept(part)?
+    if !c.contains(part) { fail no_part(part.text) }
+    check_part(c.package.limits, part.text, packed.size)?
+    let new = used_by_new(c, part, packed.size, packed.len())
+    let _ = catch_up(mut c, c.used.with(new))?
+    let all = c.used.without(used_by_part(c, part)).with(new)
+    check_used(c.package.limits, all, part.text)?
+    c.used = all
+    let _ = c.reserved.remove(part)
+    if find_added(c, part) is .Some(i) { c.added[i].packed = .Some(packed); return }
+    let k = need_record(c.package, part)?
+    // The record keeps the name that the file gave it, with its case and its slashes.
+    let name = part_name(c.package.file, c.package.directory.records[k])
+    c.fates[k] = .Replaced { by: c.added.len() }
+    c.places.insert(name.clone(), c.added.len())
+    c.added.push(Added { name, kind: .None, packed: .Some(packed) })
+}
+
+/// Gives a part another type. Its bytes and its relations stay, as when a template becomes a presentation.
+///
+/// ```blood
+/// fn from_template(mut change: opc.Change) fails { opc.Refused } {
+///     let main = change.before().main_part()?
+///     let kind = change.content_type(main) ?? ""
+///     change.retype(main, kind.replace("presentationml.template.main", "presentationml.presentation.main"))?
+/// }
+/// ```
+pub fn Change.retype(mut c: Change, part: PartName, content_type: str) fails { Refused } {
+    check_kept(part)?
+    check_type(part, content_type)?
+    if !c.contains(part) { fail no_part(part.text) }
+    let ts = read_types_state(c)?
+    let is_new = if find_added(c, part) is .Some(i) { c.added[i].kind.is_some() } else { false }
+    // The list stays as it was written when it says so already.
+    let is_old = !is_new && c.package.content_type(part) is .Some(old) && old == content_type
+    let bytes = if is_old { 0 } else { type_bytes(c, ts.prefix, part, content_type) }
+    let size = ts.size - new_type_bytes(c, ts.prefix, part) + bytes
+    let before = used_by_part(c, part)
+    // Only what is XML by its type counts as that.
+    let after = used_by(part.text, content_type, before.all, before.file)
+    let types_used = used_by_list(LIST, ts.name_len, size, ts.is_stored)
+    let _ = catch_up(mut c, c.used.with(after).with(types_used))?
+    let all = c.used.without(before).with(after).without(ts.used).with(types_used)
+    check_list(c.package.limits, LIST, size, std.num.max(bytes, ts.opening_token))?
+    check_used(c.package.limits, all, part.text)?
+    c.used = all
+    commit_types(mut c, ts, size, ts.has_rels, types_used)
+    if c.reserved.contains(part) { c.reserved.insert(part.clone(), after) }
+    if is_new { if find_added(c, part) is .Some(i) { c.added[i].kind = .Some(content_type.clone()) }; return }
+    let k = need_record(c.package, part)?
+    if is_old { let _ = c.retyped.remove(k) } else { c.retyped.insert(k, content_type.clone()) }
+}
+
+priv fn check_type(part: PartName, content_type: str) fails { Refused } {
+    if !content_type.contains("/") { fail refuse(.BadType, part.text, 0, "\"${short(content_type)}\" can't be the type of ${short(part.text)}. A type looks like image/png.") }
+    if content_type.len() > MAX_WORD { fail refuse(.BadType, part.text, 0, "The type ${short(content_type)} of ${short(part.text)} has more than $MAX_WORD bytes.") }
+}
+
+/// Adds a part with its type. XML is best `Deflated`, and an image that is packed already `Stored`. Nothing finds the new
+/// part until `Change.relate` points at it.
+///
+/// ```blood
+/// fn add_logo(mut change: opc.Change, png: Vec<u8>) fails { opc.Refused } {
+///     if opc.PartName.parse("ppt/media/logo.png") is .Some(name) { change.add(name, "image/png", png, .Stored)? }
+/// }
+/// ```
+pub fn Change.add(mut c: Change, part: PartName, content_type: str, bytes: [u8], packing: Packing) fails { Refused } {
+    check_new(c, part)?
+    c.add_packed(part, content_type, pack(bytes, packing))?
+}
+
+/// Adds a part that is packed already.
+///
+/// ```blood
+/// fn copy_part(mut to: opc.Change, from: opc.Package, part: opc.PartName) fails { opc.Refused } {
+///     to.add_packed(part, from.content_type(part) ?? "application/octet-stream", from.packed(part)?)?
+/// }
+/// ```
+pub fn Change.add_packed(mut c: Change, part: PartName, content_type: str, move packed: Packed) fails { Refused } {
+    check_new(c, part)?
+    check_type(part, content_type)?
+    // An archive has two bytes for the length of a name, and a reader takes no longer one from the list of types either.
+    if part_address(part.text).len() > MAX_NAME { fail refuse(.TooLarge, part.text, 0, "The name ${short(part.text)} is too long for the list of types.") }
+    check_part(c.package.limits, part.text, packed.size)?
+    let ts = read_types_state(c)?
+    let bytes = type_bytes(c, ts.prefix, part, content_type)
+    let size = ts.size + bytes
+    check_list(c.package.limits, LIST, size, std.num.max(bytes, ts.opening_token))?
+    let types_used = used_by_list(LIST, ts.name_len, size, ts.is_stored)
+    let new = used_by(part.text, content_type, packed.size, HEADERS + 2 * part.text.len() + packed.len())
+    let _ = catch_up(mut c, c.used.with(new).with(types_used))?
+    let all = c.used.without(ts.used).with(types_used).with(new)
+    // Another program can have left a list of relations here for a part that it removed. They would now be those of this one.
+    let left = find_record(c.package.file, c.package.directory, relations_name(part.text))
+    if left is .Some(k) && !(c.fates[k] is .Removed) { all = all.without(used_by_record(c, k)) }
+    check_used(c.package.limits, all, part.text)?
+    c.used = all
+    commit_types(mut c, ts, size, ts.has_rels, types_used)
+    if left is .Some(k) { c.fates[k] = .Removed }
+    c.places.insert(part.clone(), c.added.len())
+    c.added.push(Added { name: part.clone(), kind: .Some(content_type.clone()), packed: .Some(packed) })
+}
+
+/// Whether the file had relations of a source, and still has them.
+priv fn has_old_list(c: Change, source: PartName) -> bool { if find_record(c.package.file, c.package.directory, relations_name(source.text)) is .Some(k) { !(c.fates[k] is .Removed) } else { false } }
+
+priv fn too_many() -> Refused { refuse(.Zip64, "", 0, "The file would have more than ${grouped(MAX_ENTRIES)} parts, which this package doesn't write.") }
+
+priv fn check_new(c: Change, part: PartName) fails { Refused } {
+    check_kept(part)?
+    if part.text.len() == 0 { fail no_part("") }
+    if c.contains(part) { fail refuse(.PartExists, part.text, 0, "This file already has a part ${short(part.text)}.") }
+    if !is_free(c, part) { fail refuse(.PartExists, part.text, 0, "This file has an entry that could be taken for ${short(part.text)}, so no new part can have that name.") }
+}
+
+priv fn check_kept(part: PartName) fails { Refused } {
+    if is_kept(part.text) { fail refuse(.KeptByPackage, part.text, 0, "${short(part.text)} is written by this package itself. Change it by adding, removing or relating parts.") }
+}
+
+/// Removes a part, its type, its own relations, and every relation that points at it. The XML that used those relations stays
+/// as it is, so replace those parts too. The parts that only this one pointed at stay as well.
+///
+/// ```blood
+/// fn remove_calculation_chain(mut change: opc.Change) fails { opc.Refused } {
+///     let relations = change.relations(change.before().main_part()?)?
+///     if relations.first("calcChain") is .Some(r) { change.remove(relations.part(r)?)? }
+/// }
+/// ```
+pub fn Change.remove(mut c: Change, part: PartName) fails { Refused } { c.remove_all([part.clone()])? }
+
+/// Removes many parts at once, as `Change.remove` does with one. It goes through the relations once, however many parts there are. When
+/// one of them can't be removed, all of them stay.
+///
+/// ```blood
+/// fn remove_media(mut change: opc.Change) fails { opc.Refused } {
+///     change.remove_all([name.clone() for name in change.before().parts() if name.text().starts_with("ppt/media/")])?
+/// }
+/// ```
+pub fn Change.remove_all(mut c: Change, parts: Vec<PartName>) fails { Refused } {
+    let gone = std.BTreeMap.new<PartName, bool>()
+    let has_old_removed = false
+    for part in parts {
+        check_kept(part)?
+        if !c.contains(part) { fail no_part(part.text) }
+        if find_record(c.package.file, c.package.directory, part.text) is .Some(k) && !(c.fates[k] is .Removed) { has_old_removed = true }
+        gone.insert(part.clone(), true)
+    }
+    if gone.len() == 0 { return }
+    let ts = read_types_state(c)?
+    // The copied lists are packed, so what goes from them gets a mark. One that was made before all of these parts came can't lead to them.
+    let first = c.added.len()
+    // A replacement came later than its part.
+    for part in parts { first = std.num.min(first, if c.places.get_cloned(part) is .Some(i) && !is_replacement(c, i) { i } else { 0 }) }
+    let marks: Vec<(u64, u64)> = []
+    // What each list has afterwards, and what that takes.
+    let sizes: Vec<ListSize> = [list.now for list in c.lists]
+    let (all, types_size) = (c.used, ts.size)
+    for i in 0..c.lists.len() {
+        if gone.contains(c.lists[i].source) { continue }
+        for r in c.lists[i].added { if r.target is .Part(to) && gone.contains(to) { sizes[i] = less(sizes[i], ListSize { bytes: r.bytes, count: 1, names: r.names }) } }
+        if c.lists[i].copied is .Some(copied) && (copied.waits || first < copied.seen) {
+            let Relations { list: old, .. } = old_relations(c, c.lists[i].source)?
+            let asked = asked_in(c.lists[i], old)
+            let folder = open_folder(c.lists[i].source.text)
+            for k in 0..old.len() {
+                let goes = match old[k].target { .Part(to) | .Missing(to) => gone.contains(to), .Outside(_) | .Bad(_) => false }
+                if asked[k] && goes && !c.lists[i].removed[k] { marks.push((i, k)); sizes[i] = less(sizes[i], old_size(folder, old[k])) }
+            }
+        }
+        if sizes[i].count < c.lists[i].now.count { all = all.without(c.lists[i].used).with(used_by_relations(c.lists[i], sizes[i])) }
+    }
+    for part in gone.keys_cloned() {
+        all = all.without(used_by_part(c, part))
+        types_size -= new_type_bytes(c, ts.prefix, part)
+        if c.list_places.get_cloned(part) is .Some(i) { all = all.without(c.lists[i].used) }
+        else if find_record(c.package.file, c.package.directory, relations_name(part.text)) is .Some(k) && c.fates[k] is .Kept { all = all.without(used_by_record(c, k)) }
+    }
+    let types_used = used_by_list(LIST, ts.name_len, types_size, ts.is_stored)
+    all = all.without(ts.used).with(types_used)
+    // The lists of the file that name an old part are written again at the end. As long as that can't be too much, nobody looks for them.
+    let is_near = (has_old_removed || c.is_behind) && slack_could_exceed(all, c.package.rels_slack, c.package.limits)
+    let lists: Vec<Rewritten> = if is_near { lists_to_write(c, gone, sizes)? } else { [] }
+    for x in lists { all = all.without(x.old).with(x.new) }
+    check_list(c.package.limits, LIST, types_size, ts.opening_token)?
+    // A copied list that changes gets packed anew, and can take more than before.
+    check_used(c.package.limits, all, "")?
+    c.used = all
+    commit_types(mut c, ts, types_size, ts.has_rels, types_used)
+    if is_near { note_rewritten(mut c, lists) } else if has_old_removed { c.is_behind = true }
+    for mark in marks { c.lists[mark.0].removed[mark.1] = true }
+    for part in parts {
+        let _ = c.reserved.remove(part)
+        if c.places.remove(part) is .Some(i) { c.added[i].packed = .None }
+        if find_record(c.package.file, c.package.directory, part.text) is .Some(k) { c.fates[k] = .Removed; let _ = c.retyped.remove(k) }
+        if find_record(c.package.file, c.package.directory, relations_name(part.text)) is .Some(k) { c.fates[k] = .Removed }
+    }
+    for i in 0..c.lists.len() {
+        c.lists[i].known.clear()
+        if gone.contains(c.lists[i].source) { c.lists[i].added.clear(); c.lists[i].removed.clear(); drop_copied(mut c, i); start_list(mut c.lists[i]); continue }
+        if i < sizes.len() && sizes[i].count < c.lists[i].now.count {
+            c.lists[i].used = used_by_relations(c.lists[i], sizes[i])
+            c.lists[i].now = sizes[i]
+        }
+        c.lists[i].added.retain { r => if r.target is .Part(to) { !gone.contains(to) } else { true } }
+    }
+}
+
+/// Makes a list a new one without anything in it.
+priv fn start_list(mut list: ListChange) {
+    list.is_old = false
+    list.is_stored = false
+    list.prefix = 0
+    list.first = ListSize { bytes: new_list_xml().len() + "</Relationships>".len(), count: 0, names: 0 }
+    list.now = list.first
+    list.used = Used {}
+}
+
+/// Adds a relation from a part, or from the package itself with `PartName.root()`, and gives its ID for the XML of `from`.
+/// `kind` is a short name such as `image` for the ones of the standard, or a whole address. The part that it points at can be
+/// added later, but has to be there at the end.
+///
+/// ```blood
+/// fn show_image(mut change: opc.Change, slide: opc.PartName, image: opc.PartName) -> str fails { opc.Refused } {
+///     let id = change.relate(slide, "image", image)?
+///     "<a:blip r:embed=\"$id\"/>"
+/// }
+/// ```
+pub fn Change.relate(mut c: Change, from: PartName, kind: str, to: PartName) -> str fails { Refused } {
+    let address = relative_address(from.text, to.text)
+    let id = add_relation(mut c, from, kind, address, .Part(to.clone()))?
+    // `Change.related` may have found none before.
+    let whole = whole_kind(kind)
+    if c.list_places.get_cloned(from) is .Some(i) { for k in 0..c.lists[i].known.len() { if c.lists[i].known[k].kind == whole && !c.lists[i].known[k].ids.contains(to) { c.lists[i].known[k].ids.insert(to.clone(), id.clone()) } } }
+    id
+}
+
+/// The ID of a relation from a part to another one, as `Change.relate` gives it. When the part has one of this kind already, it is that one.
+/// So something that is shown many times takes one relation, and asking for the next one takes no longer than for the first.
+///
+/// ```blood
+/// fn show_twice(mut change: opc.Change, slide: opc.PartName, image: opc.PartName) -> bool fails { opc.Refused } {
+///     change.relate_once(slide, "image", image)? == change.relate_once(slide, "image", image)?
+/// }
+/// ```
+pub fn Change.relate_once(mut c: Change, from: PartName, kind: str, to: PartName) -> str fails { Refused } {
+    if c.related(from, kind, to)? is .Some(id) { return id }
+    c.relate(from, kind, to)?
+}
+
+/// The ID that `Change.relate_once` would give without adding a relation, or `.None` when it would add one. A caller that may have to take back
+/// what it did, with `Change.unrelate_all`, asks this first.
+///
+/// ```blood
+/// fn shows(mut change: opc.Change, slide: opc.PartName, image: opc.PartName) -> bool fails { opc.Refused } { change.related(slide, "image", image)?.is_some() }
+/// ```
+pub fn Change.related(mut c: Change, from: PartName, kind: str, to: PartName) -> Option<str> fails { Refused } {
+    let i = open_change(mut c, from)?
+    let whole = whole_kind(kind)
+    let at = c.lists[i].known.len()
+    for k in 0..at { if c.lists[i].known[k].kind == whole { at = k } }
+    if at == c.lists[i].known.len() {
+        let ids = std.BTreeMap.new<PartName, str>()
+        for r in c.relations(from)?.list { if r.is(whole) && r.id.len() > 0 && r.target is .Part(name) && !ids.contains(name) { ids.insert(name.clone(), r.id.clone()) } }
+        c.lists[i].known.push(KnownKind { kind: whole, ids })
+    }
+    c.lists[i].known[at].ids.get_cloned(to)
+}
+
+/// Adds a relation to something outside of the file, such as the address of a link, and gives its ID.
+///
+/// ```blood
+/// fn add_link(mut change: opc.Change, sheet: opc.PartName) -> str fails { opc.Refused } {
+///     change.relate_outside(sheet, "hyperlink", "https://example.com/?a=1&b=2")?
+/// }
+/// ```
+pub fn Change.relate_outside(mut c: Change, from: PartName, kind: str, address: str) -> str fails { Refused } {
+    add_relation(mut c, from, kind, address.clone(), .Outside(address.clone()))?
+}
+
+/// Gives `to` the relations that `from` has now, with the same IDs, so that the XML of one can be copied to the other as it is.
+///
+/// `moved` says which targets are other parts for the copy, such as the notes of a slide, and `left_out` names the IDs that the
+/// copy doesn't get. The end of an address stays, such as `#Sheet2!A1`, and one that is nothing else leads to the copy itself.
+/// A relation that leads to a missing part is copied too and leads to the same one, because the XML may name its ID and Office
+/// opens such a file. That goes for a copy of the copy too. When `to` has a relation with one of the IDs already, nothing is copied and
+/// the change is refused.
+///
+/// ```blood
+/// fn copy_with_notes(mut change: opc.Change, slide: opc.PartName, new: opc.PartName, notes: opc.PartName, new_notes: opc.PartName) fails { opc.Refused } {
+///     let moved = std.BTreeMap.new<opc.PartName, opc.PartName>()
+///     moved.insert(notes.clone(), new_notes.clone())
+///     change.copy_relations(slide, new, moved, [])?
+/// }
+/// ```
+pub fn Change.copy_relations(mut c: Change, from: PartName, to: PartName, moved: std.BTreeMap<PartName, PartName>, left_out: Vec<str>) fails { Refused } {
+    let (list, is_asked) = relations_now(c, from)?
+    let all = new_relations(from.text, list)
+    let is_skipped = Vec.filled<bool>(all.list.len(), false)
+    for id in left_out { if all.place(id) is .Some(k) { is_skipped[k] = true } }
+    let taken = c.relations(to)?
+    for k in 0..all.list.len() {
+        let id = all.list[k].id
+        if !is_skipped[k] && taken.by_id(id).is_some() { fail refuse(.PartExists, to.text, 0, "${source_name(to.text)} has a relation ${short(id)} already. Copy the relations of another part before you add new ones.") }
+    }
+    let i = open_change(mut c, to)?
+    c.lists[i].known.clear()
+    let next = c.lists[i].next
+    for k in 0..all.list.len() { if !is_skipped[k] { next = after_id(all.list[k].id, next) } }
+    // Beside other relations the copied ones are kept one by one, and for a part without any as a list.
+    let is_list = taken.list.len() == 0 && !has_old_list(c, to) && is_skipped.contains(false)
+    let xml = new_list_xml()
+    let folder = open_folder(to.text)
+    let (new, is_lost, sum): (Vec<NewRelation>, Vec<bool>, u64) = ([], [], 0)
+    let (more, longest) = (ListSize { bytes: 0, count: 0, names: 0 }, xml.len() - DECLARATION.len())
+    for k in 0..all.list.len() {
+        if is_skipped[k] { continue }
+        let made = copied_relation(all.list[k], is_asked[k], to, moved)
+        // One without an ID can only be found by its kind, so any new ID will do.
+        if made.id.len() == 0 { made.id = "rId$next"; next += 1 }
+        measure(mut made, folder, c.lists[i].prefix)?
+        longest = std.num.max(longest, made.bytes)
+        if is_list {
+            is_lost.push(made.target is .Missing(_))
+            xml.push("<${relation_element(made)}")
+            if xml.len() > c.package.limits.list_bytes { fail refuse(.TooLarge, to.text, 0, "The relations of ${short(from.text)} would take more than ${grouped(c.package.limits.list_bytes)} bytes for ${source_name(to.text)}, the limit for one list.") }
+        } else {
+            sum += made.id.len() + made.kind.len() + 2 * made.address.len()
+            more = ListSize { bytes: more.bytes + made.bytes, count: more.count + 1, names: more.names + made.names }
+            new.push(move made)
+        }
+    }
+    let copied: Option<CopiedList> = .None
+    let count: u64 = 0
+    let whole = c.lists[i].first
+    if is_list {
+        xml.push("</Relationships>")
+        // It is packed as its part is, so that a file of stored parts stays one.
+        let packed = if to.text.len() == 0 { pack(xml, .Deflated) } else { c.pack_for(to, xml)? }
+        sum = packed.len()
+        whole = ListSize { bytes: xml.len(), count: is_lost.len(), names: 0 }
+        check_relations(c.package.limits, to.text, whole, longest)?
+        // It is read once now, so that nothing that asks for it later is refused.
+        let there = read_packed(c.package, packed, relations_name(to.text), to.text)?
+        whole.names = there.name_bytes
+        count = there.list.len()
+        let lost: Vec<u32> = [k.to_u32() for k in 0..is_lost.len() if is_lost[k]]
+        let waits = false
+        for k in 0..count { if !is_lost[k] && now(c, there.list[k].target) is .Missing(_) { waits = true } }
+        copied = .Some(CopiedList { packed, lost, waits, seen: c.added.len() })
+    }
+    if c.copied_bytes + sum > c.package.limits.copied_bytes { fail refuse(.TooLarge, from.text, 0, "The copies of relations in this change take more than ${grouped(c.package.limits.copied_bytes)} bytes together. Finish the file and go on with the new one, or allow more with `Limits.copied_bytes`.") }
+    if is_list {
+        // As long as nobody changes it, it goes into the file as it is packed now.
+        let name = relations_name(to.text)
+        let used = used_by(name, RELATIONS_TYPE, whole.bytes, HEADERS + 2 * c.lists[i].length + sum)
+        let is_new_list = !c.lists[i].is_old && c.lists[i].used.parts == 0 && used.parts > 0
+        let (sum_now, types_change) = with_rels_default(c, c.used.without(c.lists[i].used).with(used), is_new_list)?
+        // The list is a new one here, so it is none of those that are counted now.
+        if catch_up(mut c, sum_now)? {
+            let (now, change) = with_rels_default(c, c.used.without(c.lists[i].used).with(used), is_new_list)?
+            sum_now = now
+            types_change = change
+        }
+        check_used(c.package.limits, sum_now, name)?
+        drop_copied(mut c, i)
+        c.used = sum_now
+        if types_change is .Some((ts, size, types_used)) { commit_types(mut c, ts, size, true, types_used) }
+        c.lists[i].first = whole
+        c.lists[i].now = whole
+        c.lists[i].used = used
+        c.lists[i].removed = Vec.filled<bool>(count, false)
+        c.lists[i].copied = copied
+    } else if new.len() > 0 { grow_list(mut c, i, more, longest)? }
+    c.copied_bytes += sum
+    c.lists[i].next = next
+    for r in move new { c.lists[i].added.push(move r) }
+}
+
+/// Fills in what a new relation takes in its list. A longer address than a reader takes would lead nowhere.
+priv fn measure(mut r: NewRelation, folder: Folder, prefix: u64) fails { Refused } {
+    r.bytes = 1 + prefix + relation_element(r).len()
+    if r.target is .Outside(_) { return }
+    if resolve(folder, r.address) is .Some(name) { r.names = name.text.len(); return }
+    if r.target is .Part(_) | .Missing(_) { fail refuse(.TooLarge, folder.source, 0, "The address ${short(r.address)} is too long for a relation of ${source_name(folder.source)}.") }
+}
+
+/// A relation as a copy of its source gets it. Its part has to be there at the end, unless it was missing already.
+priv fn copied_relation(r: Relation, is_asked: bool, to: PartName, moved: std.BTreeMap<PartName, PartName>) -> NewRelation {
+    let made = NewRelation { id: r.id.clone(), kind: r.kind.clone(), address: r.written.clone(), target: r.target.clone(), bytes: 0, names: 0 }
+    if r.target is .Missing(name) && is_asked { made.target = .Part(name.clone()) }
+    let there: Option<PartName> = match r.target { .Part(name) | .Missing(name) => .Some(name.clone()), .Outside(_) | .Bad(_) => .None }
+    let end = r.written.find("#") ?? r.written.len()
+    if there is .Some(name) {
+        if r.written[0..end].trim().len() == 0 { made.target = .Part(to.clone()) }
+        else {
+            let other = moved.get_cloned(name)
+            made.address = "${relative_address(to.text, (other ?? name).text)}${r.written[end..r.written.len()]}"
+            if other is .Some(now) { made.target = .Part(now.clone()) }
+        }
+    }
+    made
+}
+
+/// Removes one relation. The part that it pointed at stays.
+///
+/// ```blood
+/// fn swap_image(mut change: opc.Change, slide: opc.PartName, old: str, new: opc.PartName) -> str fails { opc.Refused } {
+///     change.unrelate(slide, old)?
+///     change.relate(slide, "image", new)?
+/// }
+/// ```
+pub fn Change.unrelate(mut c: Change, from: PartName, id: str) fails { Refused } { c.unrelate_all(from, [id.clone()])? }
+
+/// Removes many relations of one part at once. It goes through them once, however many there are. When one of the IDs isn't there, all of
+/// them stay.
+///
+/// ```blood
+/// fn drop_links(mut change: opc.Change, slide: opc.PartName) fails { opc.Refused } {
+///     change.unrelate_all(slide, [r.id.clone() for r in change.relations(slide)?.all() if r.is("hyperlink")])?
+/// }
+/// ```
+pub fn Change.unrelate_all(mut c: Change, from: PartName, ids: Vec<str>) fails { Refused } { c.unrelate_each([(from.clone(), ids.clone())])? }
+
+/// Takes relations of several parts away together. When one of them can't go, all stay.
+///
+/// ```blood
+/// /// Two slides stop showing the same picture, or both go on.
+/// fn hide(mut change: opc.Change, first: (opc.PartName, str), second: (opc.PartName, str)) fails { opc.Refused } {
+///     change.unrelate_each([(first.0.clone(), [first.1.clone()]), (second.0.clone(), [second.1.clone()])])?
+/// }
+/// ```
+pub fn Change.unrelate_each(mut c: Change, parts: Vec<(PartName, Vec<str>)>) fails { Refused } {
+    let done: Vec<Unrelated> = []
+    let was_behind = c.is_behind
+    for (from, ids) in parts {
+        let one: Result<Option<Unrelated>, Refused> = try unrelate_in(mut c, from, ids)
+        match one {
+            .Ok(.None) => {},
+            .Ok(.Some(gone)) => done.push(gone),
+            .Err(refused) => {
+                // From the last one on, so that a part that is there twice gets back what it had first.
+                for k in 0..done.len() { put_back(mut c, done[done.len() - 1 - k]) }
+                // What the lists that nobody had looked at take was counted for the lists as they were after the change.
+                c.is_behind = was_behind
+                fail refused
+            },
+        }
+    }
+}
+
+/// What went from one list, so that it can come back. `added` has the new relations that went, each with its place.
+priv struct Unrelated { list: u64, places: Vec<u64>, added: Vec<(u64, NewRelation)>, now: ListSize, used: Used }
+
+priv fn put_back(mut c: Change, gone: Unrelated) {
+    let i = gone.list
+    c.used = c.used.without(c.lists[i].used).with(gone.used)
+    c.lists[i].now = gone.now
+    c.lists[i].used = gone.used
+    for at in gone.places { c.lists[i].removed[at] = false }
+    for (at, r) in gone.added { let _ = try c.lists[i].added.insert(at, r.clone()) }
+    c.lists[i].known.clear()
+}
+
+priv fn unrelate_in(mut c: Change, from: PartName, ids: Vec<str>) -> Option<Unrelated> fails { Refused } {
+    let old = old_relations(c, from)?
+    let i = open_with(mut c, from, old)?
+    let sorted = ids.clone()
+    sorted.sort()
+    sorted.dedup()
+    let is_new = Vec.filled<bool>(sorted.len(), false)
+    for r in c.lists[i].added { let at: Option<u64> = try sorted.binary_search(r.id); if at is .Some(at) { is_new[at] = true } }
+    let places: Vec<u64> = []
+    for k in 0..sorted.len() {
+        if is_new[k] { continue }
+        let place = old.place(sorted[k])
+        if place is .Some(at) && !c.lists[i].removed[at] { places.push(at) } else { fail refuse(.MissingPart, from.text, 0, "${source_name(from.text)} has no relation ${short(sorted[k])}.") }
+    }
+    if sorted.len() == 0 { return .None }
+    let (now, folder) = (c.lists[i].now, open_folder(from.text))
+    let gone = Unrelated { list: i, places: places.clone(), added: [], now, used: c.lists[i].used }
+    // What went with its part counts until somebody needs the room, and then all of it is counted anew.
+    for at in places { now = less(now, old_size(folder, old.list[at])) }
+    for r in c.lists[i].added { let at: Option<u64> = try sorted.binary_search(r.id); if at.is_some() { now = less(now, ListSize { bytes: r.bytes, count: 1, names: r.names }) } }
+    // A copied list that changes gets packed anew, and can take more than before.
+    set_list(mut c, i, now, 0)?
+    c.lists[i].known.clear()
+    for at in places { c.lists[i].removed[at] = true }
+    for k in 0..c.lists[i].added.len() { let at: Option<u64> = try sorted.binary_search(c.lists[i].added[k].id); if at.is_some() { gone.added.push((k, c.lists[i].added[k].clone())) } }
+    c.lists[i].added.retain { r => let at: Option<u64> = try sorted.binary_search(r.id); at.is_none() }
+    .Some(gone)
+}
+
+priv fn source_name(source: str) -> str { if source.len() == 0 { "The file" } else { short(source) } }
+
+/// The relations that a source had before the change, unless it was removed since.
+priv fn old_relations(c: Change, from: PartName) -> Relations fails { Refused } {
+    let name = relations_name(from.text)
+    if c.list_places.get_cloned(from) is .Some(i) && c.lists[i].copied is .Some(copied) { return read_packed(c.package, copied.packed, name, from.text)? }
+    if find_record(c.package.file, c.package.directory, name) is .Some(k) {
+        if !(c.fates[k] is .Removed) { return read_relations(c.package, k, name, from.text)? }
+    }
+    new_relations(from.text, [])
+}
+
+priv fn read_packed(p: Package, list: Packed, name: str, source: str) -> Relations fails { Refused } {
+    let r = Record { entry: 0, entry_end: 0, from: 0, data: 0, data_end: list.len(), to: 0, size: list.size, crc: list.crc, packing: list.packing, place64: 0, is_part: true }
+    collect_relations(p, open_relations_in(p, r, list.bytes.clone(), name, source)?, source)?
+}
+
+/// The place in `lists` for a source.
+priv fn open_change(mut c: Change, from: PartName) -> u64 fails { Refused } {
+    if c.list_places.get_cloned(from) is .Some(i) && (from.text.len() == 0 || c.contains(from)) { return i }
+    let old = old_relations(c, from)?
+    open_with(mut c, from, old)?
+}
+
+priv fn drop_copied(mut c: Change, i: u64) {
+    if c.lists[i].copied is .Some(copied) { c.copied_bytes -= copied.packed.len() }
+    c.lists[i].copied = .None
+}
+
+/// The same when somebody has read the old relations already.
+priv fn open_with(mut c: Change, from: PartName, old: Relations) -> u64 fails { Refused } {
+    if from.text.len() > 0 && !c.contains(from) { fail no_part(from.text) }
+    if c.list_places.get_cloned(from) is .Some(i) { return i }
+    let name = relations_name(from.text)
+    if name.len() > MAX_NAME { fail refuse(.TooLarge, from.text, 0, "The name ${short(from.text)} is too long for a list of its relations.") }
+    // The new IDs go on after the highest `rId` with a number.
+    let next: u64 = 1
+    for r in old.list { next = after_id(r.id, next) }
+    let i = c.lists.len()
+    let removed = Vec.filled<bool>(old.list.len(), false)
+    let zero = ListSize { bytes: 0, count: 0, names: 0 }
+    let list = ListChange { source: from.clone(), next, removed, added: [], known: [], copied: .None, is_old: false, is_stored: false, length: name.len(), first: zero, prefix: 0, now: zero, used: Used {} }
+    start_list(mut list)
+    if find_record(c.package.file, c.package.directory, name) is .Some(k) {
+        list.length = name_length(c, k)
+        if c.fates[k] is .Kept {
+            let (prefix, tag) = head_of(c.package, k, name)?
+            list.is_old = true
+            list.is_stored = c.package.directory.records[k].packing is .Stored
+            list.prefix = prefix
+            list.first = ListSize { bytes: size_in_utf8(c.package, k, name) + tag, count: old.list.len(), names: old.name_bytes }
+            list.now = list.first
+            // The end tag of an empty list is new here. It counts with the first relation.
+            list.used = used_by_record(c, k)
+        }
+    }
+    c.lists.push(move list)
+    c.list_places.insert(from.clone(), i)
+    i
+}
+
+/// The number for the next ID, once this one is there.
+priv fn after_id(id: str, next: u64) -> u64 {
+    if !id.starts_with("rId") || id.len() > 12 { return next }
+    std.num.max(next, (std.num.parse_u64(id[3..id.len()]) ?? 0) + 1)
+}
+
+priv fn add_relation(mut c: Change, from: PartName, kind: str, move address: str, move target: Target) -> str fails { Refused } {
+    let i = open_change(mut c, from)?
+    let whole = whole_kind(kind)
+    if whole.len() > MAX_WORD { fail refuse(.BadType, from.text, 0, "${short(kind)} can't be the kind of a relation, because it has more than $MAX_WORD bytes.") }
+    if is_strict(mut c)? { whole = strict_form(whole) }
+    let id = "rId${c.lists[i].next}"
+    let r = NewRelation { id: id.clone(), kind: whole, address, target, bytes: 0, names: 0 }
+    measure(mut r, open_folder(from.text), c.lists[i].prefix)?
+    let open_tag = if c.lists[i].is_old { 0 } else { new_list_xml().len() - DECLARATION.len() }
+    grow_list(mut c, i, ListSize { bytes: r.bytes, count: 1, names: r.names }, std.num.max(r.bytes, open_tag))?
+    c.lists[i].next += 1
+    c.lists[i].added.push(move r)
+    id
+}
+
+/// Whether the file uses the strict form. It is asked for each new relation, so the answer is kept.
+priv fn is_strict(mut c: Change) -> bool fails { Refused } {
+    if c.strict is .Some(known) { return known }
+    let strict = c.package.is_strict()?
+    c.strict = .Some(strict)
+    strict
+}
+
+priv fn find_added(c: Change, part: PartName) -> Option<u64> { c.places.get_cloned(part) }
+
+/// A name in the one form that all its spellings share.
+priv fn folded_name(name: str) -> str {
+    let all: [u8] = name
+    let out = std.bytes.Bytes.with_capacity(all.len)
+    let at: u64 = 0
+    while at < all.len { out.push_byte(folded(all, mut at)) }
+    out.into_str_lossy()
+}
+
+/// How the relations of `source` write the way to `to`: `../media/image1.png` from `ppt/slides/slide1.xml`.
+priv fn relative_address(source: str, to: str) -> str {
+    let from = source.split("/")
+    let steps = to.split("/")
+    let common: u64 = 0
+    while common + 1 < from.len() && common + 1 < steps.len() && from[common] == steps[common] { common += 1 }
+    let out = ""
+    for _ in common + 1..from.len() { out.push("../") }
+    for i in common..steps.len() {
+        if i > common { out.push("/") }
+        push_encoded(mut out, steps[i])
+    }
+    out
+}
+
+/// A name inside an address: what would end the address or isn't allowed in one is written as `%20`.
+priv fn push_encoded(mut out: str, step: str) {
+    let all: [u8] = step
+    let from: u64 = 0
+    for i in 0..all.len {
+        let b = all[i]
+        let is_code = b == '%' && i + 2 < all.len && std.text.is_ascii_hexdigit(all[i + 1]) && std.text.is_ascii_hexdigit(all[i + 2])
+        let plain = b > 32 && b != '"' && b != '#' && b != ':' && b != '<' && b != '>' && b != '?' && b != '^' && b != '`' && b != '{' && b != '|' && b != '}' && (b != '%' || is_code)
+        if plain { continue }
+        out.push(step[from..i])
+        out.push("%")
+        std.enc.push_hex_in(mut out, [b], 1, .Upper)
+        from = i + 1
+    }
+    out.push(step[from..all.len])
+}
+
+/// Writes the file. The old records keep their order, and new ones follow in the order of their names. A new file has the
+/// same bytes wherever this runs: its parts are in the order of their names and dated 1 January 1980.
+///
+/// ```blood
+/// fn save(move change: opc.Change) -> Vec<u8> fails { opc.Refused } { change.finish()? }
+/// ```
+pub fn Change.finish(move c: Change) -> Vec<u8> fails { Refused } { c.finish_with_names()?.file }
+
+/// A file that was written. `changed_parts` names what is new, gone or written again in it, in the order of the names. The lists of types
+/// and relations are among them when they changed. Every other part has the same record as before, byte for byte.
+@derive(Eq, Show)
+pub struct Finished { pub file: Vec<u8>, pub changed_parts: Vec<str> }
+
+/// Writes the file as `Change.finish` does, and says which parts are different in it.
+///
+/// ```blood
+/// fn is_unchanged(move change: opc.Change) -> bool fails { opc.Refused } { change.finish_with_names()?.changed_parts.is_empty() }
+/// ```
+pub fn Change.finish_with_names(move c: Change) -> Finished fails { Refused } {
+    for list in c.lists {
+        if list.copied is .Some(copied) && copied.waits {
+            let (all, is_asked) = relations_now(c, list.source)?
+            for i in 0..all.len() { if is_asked[i] && all[i].target is .Missing(to) { fail not_there(list.source, to) } }
+        }
+        for r in list.added { if r.target is .Part(to) && !c.contains(to) { fail not_there(list.source, to) } }
+    }
+    // A new list is packed as the other new parts are, so that a file of stored parts stays one.
+    let deflates = false
+    for a in c.added { if a.packed is .Some(packed) && packed.packing is .Deflated { deflates = true } }
+    write_relations(mut c, mut deflates)?
+    write_types(mut c, mut deflates)?
+    let changed = [a.name.text.clone() for a in c.added if a.packed.is_some()]
+    for k in 0..c.fates.len() {
+        // A new part can have the name of one that went.
+        let name = part_name(c.package.file, c.package.directory.records[k])
+        if c.fates[k] is .Removed && !c.contains(name) { changed.push(name.text.clone()) }
+    }
+    changed.sort()
+    Finished { file: write_file(c)?, changed_parts: changed }
+}
+
+priv fn not_there(source: PartName, to: PartName) -> Refused { refuse(.MissingPart, to.text, 0, "${source_name(source.text)} points at ${short(to.text)}, which isn't in the file.") }
+
+/// Puts a list that this package keeps in place of the old one, or beside the others when there was none.
+priv fn keep_list(mut c: Change, name: str, xml: str, mut deflates: bool) {
+    let packing = if find_record(c.package.file, c.package.directory, name) is .Some(k) { c.package.directory.records[k].packing } else if deflates { Packing.Deflated } else { Packing.Stored }
+    if packing is .Deflated { deflates = true }
+    keep_packed(mut c, name, pack(xml, packing))
+}
+
+priv fn keep_packed(mut c: Change, name: str, move packed: Packed) {
+    if find_record(c.package.file, c.package.directory, name) is .Some(k) {
+        c.fates[k] = .Replaced { by: c.added.len() }
+        c.added.push(Added { name: part_name(c.package.file, c.package.directory.records[k]), kind: .None, packed: .Some(packed) })
+        return
+    }
+    let part = PartName { text: name.clone() }
+    c.places.insert(part.clone(), c.added.len())
+    c.added.push(Added { name: part, kind: .Some(RELATIONS_TYPE), packed: .Some(packed) })
+}
+
+priv fn write_relations(mut c: Change, mut deflates: bool) fails { Refused } {
+    let is_smaller = false
+    for i in 0..c.fates.len() { if c.fates[i] is .Removed { is_smaller = true } }
+    let is_written = Vec.filled<bool>(c.lists.len(), false)
+    // A removed part can be named in any list, so all of them are read. Otherwise only those that change.
+    for k in 0..c.fates.len() {
+        let name = part_name(c.package.file, c.package.directory.records[k]).text
+        let .Some(source) = relations_source(name) else { continue }
+        if !(c.fates[k] is .Kept) { continue }
+        let place = c.list_places.get_cloned(PartName { text: source.clone() })
+        if place.is_none() && !is_smaller { continue }
+        if place is .Some(i) { is_written[i] = true }
+        let gone: Vec<u64> = []
+        let l = open_relations(c.package, k, name, source)?
+        let at: u64 = 0
+        while next_relation(c.package, mut l)? is .Some(r) {
+            if is_gone(c, r) || (if place is .Some(i) { c.lists[i].removed[at] } else { false }) { gone.push(r.from) }
+            at += 1
+        }
+        let new: Vec<str> = if place is .Some(i) { [relation_element(r) for r in c.lists[i].added] } else { [] }
+        if gone.len() > 0 || new.len() > 0 {
+            let xml = edit_list(c.package, k, name, gone, new)?
+            keep_list(mut c, name, xml, mut deflates)
+        }
+    }
+    for i in 0..c.lists.len() {
+        if is_written[i] || (c.lists[i].added.len() == 0 && c.lists[i].copied.is_none()) { continue }
+        let name = relations_name(c.lists[i].source.text)
+        if c.lists[i].copied is .Some(copied) {
+            let has_changed = c.lists[i].added.len() > 0 || c.lists[i].removed.contains(true)
+            if !has_changed {
+                keep_packed(mut c, name, Packed { packing: copied.packed.packing, crc: copied.packed.crc, size: copied.packed.size, bytes: copied.packed.bytes.clone() })
+                drop_copied(mut c, i)
+                continue
+            }
+        }
+        let (all, _) = relations_now(c, c.lists[i].source)?
+        if all.len() == 0 { continue }
+        let xml = new_list_xml()
+        for r in all { xml.push("<${element_of(r.id, r.kind, r.written, r.target is .Outside(_))}") }
+        xml.push("</Relationships>")
+        drop_copied(mut c, i)
+        keep_list(mut c, name, xml, mut deflates)
+    }
+}
+
+priv fn new_list_xml() -> str { "$DECLARATION<Relationships xmlns=\"$RELATIONS_SPACE\">" }
+
+/// An element without its first `<`, so that a prefix can stand there.
+priv fn relation_element(r: NewRelation) -> str { element_of(r.id, r.kind, r.address, r.target is .Outside(_)) }
+
+priv fn element_of(id: str, kind: str, address: str, is_outside: bool) -> str {
+    let mode = if is_outside { " TargetMode=\"External\"" } else { "" }
+    "Relationship Id=\"${escape_attribute(id)}\" Type=\"${escape_attribute(kind)}\" Target=\"${escape_attribute(address)}\"$mode/>"
+}
+
+priv fn new_types_xml() -> str { "$DECLARATION<Types xmlns=\"$TYPES_SPACE\">" }
+
+/// The type of the lists of relations, also without the first `<`.
+priv fn default_entry() -> str { "Default Extension=\"rels\" ContentType=\"$RELATIONS_TYPE\"/>" }
+
+/// The type of one part.
+priv fn override_entry(name: str, kind: str) -> str { "Override PartName=\"/${escape_attribute(part_address(name))}\" ContentType=\"${escape_attribute(kind)}\"/>" }
+
+priv fn write_types(mut c: Change, mut deflates: bool) fails { Refused } {
+    let old = find_record(c.package.file, c.package.directory, LIST)
+    let new: Vec<(str, str)> = []
+    let has_relations = default_type(c.package.types, "rels").is_some()
+    let needs_relations = false
+    for a in c.added {
+        if a.packed.is_none() { continue }
+        let .Some(kind) = a.kind else { continue }
+        if relations_source(a.name.text).is_some() { needs_relations = true; continue }
+        // A new list names every part, as Office does. An old one stays as short as it can.
+        let known = if old.is_some() { default_type(c.package.types, a.name.extension()) ?? "" } else { "" }
+        if known != kind { new.push((a.name.text.clone(), kind.clone())) }
+    }
+    for k in c.retyped.keys_view() {
+        let name = part_name(c.package.file, c.package.directory.records[k])
+        let kind = c.retyped.lookup(k) ?? ""
+        if (default_type(c.package.types, name.extension()) ?? "") != kind { new.push((name.text.clone(), kind.clone())) }
+    }
+    new.sort_by { (a: (str, str), b: (str, str)) -> std.Ordering => std.bytes.cmp(a.0, b.0) }
+    let elements: Vec<str> = []
+    if old.is_none() || (needs_relations && !has_relations) { elements.push(default_entry()) }
+    for x in new { elements.push(override_entry(x.0, x.1)) }
+    let .Some(k) = old else {
+        let xml = new_types_xml()
+        for e in elements { xml.push("<$e") }
+        xml.push("</Types>")
+        keep_list(mut c, LIST, xml, mut deflates)
+        return
+    }
+    let gone = old_entries(c, k)?
+    if gone.len() == 0 && elements.len() == 0 { return }
+    let xml = edit_list(c.package, k, LIST, gone, elements)?
+    keep_list(mut c, LIST, xml, mut deflates)
+}
+
+/// Where the list of types names a part that was removed or added, or that has another type now. Other programs leave entries
+/// behind for parts that they removed, and some write one twice. Excel and `System.IO.Packaging`, which the Open XML SDK uses,
+/// refuse a file with two entries for one name.
+priv fn old_entries(c: Change, k: u64) -> Vec<u64> fails { Refused } {
+    let gone: Vec<u64> = []
+    let differs = c.retyped.len() > 0
+    for fate in c.fates { if fate is .Removed { differs = true } }
+    for a in c.added { if a.packed.is_some() && a.kind.is_some() { differs = true } }
+    if !differs { return gone }
+    let l = open_list(c.package, k, LIST, TYPES_SPACE, "Types")?
+    while next_entry(mut l)? is .Some(from) {
+        if !l.cursor.name_is("Override") { continue }
+        if PartName.parse(l.cursor.attribute("PartName") ?? "") is .Some(name) && has_new_type(c, name) { gone.push(from) }
+    }
+    gone
+}
+
+/// Whether a part went, came or got another type.
+priv fn has_new_type(c: Change, part: PartName) -> bool {
+    if find_added(c, part) is .Some(i) && c.added[i].kind.is_some() { return true }
+    if find_record(c.package.file, c.package.directory, part.text) is .Some(k) { c.fates[k] is .Removed || c.retyped.contains(k) } else { false }
+}
+
+/// A name as an address from the start of the file.
+priv fn part_address(name: str) -> str {
+    let out = ""
+    let steps = name.split("/")
+    for i in 0..steps.len() {
+        if i > 0 { out.push("/") }
+        push_encoded(mut out, steps[i])
+    }
+    out
+}
+
+/// Cuts the elements at `gone`, which are in the order of the list, out of it and puts new ones at its end. Everything else stays as it was
+/// written.
+priv fn edit_list(p: Package, k: u64, name: str, gone: Vec<u64>, new: Vec<str>) -> str fails { Refused } {
+    let part = PartName { text: name.clone() }
+    let old = p.xml(part)?
+    let c = open_cursor(p, k, name, Spaces.new())
+    let out = std.bytes.Bytes.with_capacity(old.len() + 256 * new.len())
+    let kept: u64 = 0
+    let next: u64 = 0
+    let prefix = ""
+    // How much text stands behind the latest tag. Where an entry goes, the texts around it become one, which can be too long for a reader.
+    // Nothing in a list reads them.
+    let text: u64 = 0
+    loop {
+        match c.next()? {
+            .Open { from, to, empty, .. } => {
+                if !(next < gone.len() && gone[next] == from) { text = 0 }
+                if c.open.len() == 1 {
+                    let tag = as_text(c.token.qualified(c.scan.buffer()))
+                    prefix = as_text(c.token.prefix(c.scan.buffer()))
+                    if prefix.len() > 0 { prefix.push(":") }
+                    if empty {
+                        // `<Types/>` has to open before something can stand in it.
+                        out.push_bytes(old.view_of()[0..to - 2])
+                        out.push_str(">")
+                        for e in new { out.push_str("<$prefix$e") }
+                        out.push_str("</$tag>")
+                        kept = to
+                        break
+                    }
+                } else if next < gone.len() && gone[next] == from {
+                    next += 1
+                    out.push_bytes(old.view_of()[kept..from])
+                    c.skip()?
+                    kept = place(c)
+                }
+            },
+            .Text { from, to } => {
+                text += to - from
+                if c.open.len() == 1 && text > p.limits.token_bytes {
+                    out.push_bytes(old.view_of()[kept..from])
+                    kept = to
+                }
+            },
+            .Close { from, .. } => if c.open.len() > 0 { text = 0 } else {
+                out.push_bytes(old.view_of()[kept..from])
+                for e in new { out.push_str("<$prefix$e") }
+                kept = from
+                break
+            },
+            .End => break,
+        }
+    }
+    out.push_bytes(old.view_of()[kept..old.len()])
+    out.into_str_lossy()
+}
+
+priv const MAX_FILE: u64 = 0xfffffffe
+
+priv fn too_far() -> Refused { refuse(.Zip64, "", 0, "The file would have more than 4 GB, which this package doesn't write.") }
+
+priv fn write_file(c: Change) -> Vec<u8> fails { Refused } {
+    let file = c.package.file.view_of()
+    let d = c.package.directory
+    let order: Vec<(u64, u64)> = [(d.records[k].from, k) for k in 0..d.records.len()]
+    order.sort()
+    let new: Vec<u64> = [i for i in 0..c.added.len() if c.added[i].packed.is_some() && !is_replacement(c, i)]
+    new.sort_by { (a: u64, b: u64) -> std.Ordering => std.bytes.cmp(c.added[a].name.text, c.added[b].name.text) }
+    let extra: u64 = 1024
+    for a in c.added { if a.packed is .Some(packed) { extra += packed.bytes.len() + 2 * a.name.text.len() + 76 } }
+    let out: Vec<u8> = Vec.with_capacity<u8>(file.len + extra)
+    out.push_bytes(file[0..(if order.len() == 0 { d.from } else { order[0].0 })])
+    let places = Vec.filled<u64>(d.records.len(), 0)
+    for x in order {
+        let k = x.1
+        let r = d.records[k]
+        places[k] = out.len()
+        match c.fates[k] {
+            .Kept => out.push_bytes(file[r.from..r.to]),
+            .Removed => {},
+            .Replaced { by } => write_record(mut out, record_name(file, r), c.added[by])?,
+        }
+        if out.len() > MAX_FILE { fail too_far() }
+    }
+    let new_places: Vec<u64> = []
+    for i in new {
+        new_places.push(out.len())
+        write_record(mut out, std.bytes.of_str(c.added[i].name.text), c.added[i])?
+        if out.len() > MAX_FILE { fail too_far() }
+    }
+    // The directory has an order of its own, which can differ from that of the records.
+    let from = out.len()
+    let count: u64 = new.len()
+    for k in 0..d.records.len() {
+        let r = d.records[k]
+        match c.fates[k] {
+            .Kept => {
+                let at = out.len()
+                out.push_bytes(file[r.entry..r.entry_end])
+                if r.place64 == 0 { out.put_u32_le(at + 42, places[k].to_u32()) } else { out.put_u64_le(at + (r.place64 - r.entry), places[k]) }
+            },
+            .Removed => continue,
+            .Replaced { by } => write_entry(mut out, record_name(file, r), c.added[by], places[k])?,
+        }
+        count += 1
+    }
+    for i in 0..new.len() { write_entry(mut out, std.bytes.of_str(c.added[new[i]].name.text), c.added[new[i]], new_places[i])? }
+    if out.len() > MAX_FILE { fail too_far() }
+    let size = out.len() - from
+    let tail = out.len()
+    out.push_bytes(file[d.to..file.len])
+    let end = tail + (d.end - d.to)
+    // A field that points to the Zip64 record goes on doing so.
+    if u16_at(file, d.end + 8) != 0xffff { out.put_u16_le(end + 8, count.to_u16()) }
+    if u16_at(file, d.end + 10) != 0xffff { out.put_u16_le(end + 10, count.to_u16()) }
+    if u32_at(file, d.end + 12) != ELSEWHERE { out.put_u32_le(end + 12, size.to_u32()) }
+    if u32_at(file, d.end + 16) != ELSEWHERE { out.put_u32_le(end + 16, from.to_u32()) }
+    if d.end64 > 0 {
+        let end64 = tail + (d.end64 - d.to)
+        out.put_u64_le(end64 + 24, count)
+        out.put_u64_le(end64 + 32, count)
+        out.put_u64_le(end64 + 40, size)
+        out.put_u64_le(end64 + 48, from)
+        out.put_u64_le(end - 12, end64)
+    }
+    out
+}
+
+priv fn is_replacement(c: Change, i: u64) -> bool { c.added[i].kind.is_none() }
+
+/// The fields that the header of a record and its entry in the directory share, from the version to the length of the name.
+priv fn write_shared(mut out: Vec<u8>, name: [u8], packed: Packed) {
+    let deflated = packed.packing is .Deflated
+    out.push_u16_le(if deflated { 20 } else { 10 })
+    // The mark for UTF-8 is set only for a name that needs it.
+    out.push_u16_le(if std.bytes.is_ascii(name) { 0 } else { 0x0800 })
+    out.push_u16_le(if deflated { 8 } else { 0 })
+    // 1 January 1980, 00:00, which is where the dates of ZIP start.
+    out.push_u16_le(0)
+    out.push_u16_le(0x21)
+    out.push_u32_le(packed.crc)
+    out.push_u32_le(packed.bytes.len().to_u32())
+    out.push_u32_le(packed.size.to_u32())
+    out.push_u16_le(name.len.to_u16())
+}
+
+priv fn write_record(mut out: Vec<u8>, name: [u8], a: Added) fails { Refused } {
+    let .Some(packed) = a.packed else { return }
+    if packed.size > MAX_FILE || packed.bytes.len() > MAX_FILE { fail too_far() }
+    out.push_u32_le(LOCAL)
+    write_shared(mut out, name, packed)
+    out.push_u16_le(0)
+    out.push_bytes(name)
+    out.push_bytes(packed.bytes)
+}
+
+priv fn write_entry(mut out: Vec<u8>, name: [u8], a: Added, place: u64) fails { Refused } {
+    let .Some(packed) = a.packed else { return }
+    if place > MAX_FILE { fail too_far() }
+    out.push_u32_le(ENTRY)
+    // Made on Unix, by the version that the packing needs.
+    out.push_u16_le(if packed.packing is .Deflated { 0x0314 } else { 0x030a })
+    write_shared(mut out, name, packed)
+    for _ in 0..4 { out.push_u16_le(0) }
+    // A plain file that its owner can write and everybody can read.
+    out.push_u32_le(0x81a40000)
+    out.push_u32_le(place.to_u32())
+    out.push_bytes(name)
+}

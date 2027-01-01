@@ -1,0 +1,189 @@
+namespace xlsx_blood
+
+/// The name of a sheet, or why there is none.
+fn title(book: Book, sheet: SheetId) -> str { match try book.sheet_name(sheet) { .Ok(name) => name.to_owned(), .Err(r) => "${r.code.name()}: ${r.message}" } }
+
+test "a workbook lists its sheets, and the ones without cells apart" {
+    let m = Made { sheets: [("Data", "<row/>"), ("Ark &amp; mål", "<row/>")], state: " state=\"hidden\"", after: "" }
+    let book = open_made(m)
+    let sheets = book.sheets()
+    assert sheets.len() == 2 && title(book, sheets[0]) == "Data" && title(book, sheets[1]) == "Ark & mål"
+    assert (try book.visible(sheets[0])) == .Ok(.Hidden) && book.other_sheets().len() == 0
+    assert (try book.sheet("ark & MÅL")) == .Ok(sheets[1])
+}
+
+/// A workbook whose list of sheets has an entry that points at this part.
+fn beside(kind: str, more: str) -> Made {
+    with(Made { sheets: [("Data", "<row/>")], more: "<sheet name=\"Other\" sheetId=\"9\" r:id=\"rId2\"$more/>" }, Extra { from: "xl/workbook.xml", kind: kind.clone(), name: "xl/other.xml", content: "application/xml", xml: "<x/>" })
+}
+
+fn sheet_refusal(book: Book, name: str) -> str { match try book.sheet(name) { .Ok(_) => "", .Err(r) => "${r.code.name()}: ${r.message}" } }
+
+test "a sheet that holds no cells isn't a worksheet" {
+    for x in [("chartsheet", "a chart"), ("dialogsheet", "a dialog"), ("http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet", "old macros")] {
+        let book = open_made(beside(x.0, ""))
+        assert book.sheets().len() == 1 && book.other_sheets() == ["Other"]
+        assert sheet_refusal(book, "other") == "NO_SHEET: The sheet \"other\" has no cells, because it holds ${x.1}."
+    }
+    let book = open_made(beside("worksheet", " state=\"veryHidden\""))
+    assert (try book.visible(id_of(book, 1))) == .Ok(.VeryHidden)
+}
+
+test "a sheet that isn't there is refused with the names that are" {
+    assert sheet_refusal(open_made(one_sheet("<row/>")), "Dato") == "NO_SHEET: This workbook has no sheet \"Dato\". It has \"Data\"."
+    assert sheet_refusal(open_made(Made { sheets: [] }), "Dato") == "NO_SHEET: This workbook has no sheet \"Dato\". It has none."
+    let many: Vec<(str, str)> = [("S$n", "<row/>") for n in 1..1008]
+    assert sheet_refusal(open_made(Made { sheets: many }), "Dato").ends_with("It has \"S1\", \"S2\", \"S3\", \"S4\", \"S5\" and 1,002 more.")
+}
+
+test "a sheet that leads nowhere is refused only when it is read" {
+    let m = beside("worksheet", "")
+    m.more = "<sheet name=\"Other\" sheetId=\"9\" r:id=\"rId7\"/>"
+    let book = open_made(m)
+    assert book.sheets().len() == 2 && (try book.tables()) is .Ok(_)
+    match try book.cells(book.sheets()[1]) { .Ok(_) => assert false, .Err(r) => assert r.code == .MissingPart && r.message == "The sheet \"Other\" points at no part of the file." }
+}
+
+test "only a workbook is opened" {
+    let sheet = "application/vnd.ms-excel.sheet.macroEnabled.main+xml"
+    for kind in ["template.main+xml", sheet, "application/vnd.ms-excel.template.macroEnabled.main+xml", "SHEET.main+xml"] { assert refusal_of(Made { kind: kind.clone(), ..one_sheet("<row/>") }, Limits {}) == "" }
+    for x in [
+        ("application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml", "NOT_A_WORKBOOK: This is not an Excel workbook. It is a Word document."),
+        ("application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml", "NOT_A_WORKBOOK: This is not an Excel workbook. It is a PowerPoint presentation."),
+        ("application/vnd.ms-excel.addin.macroEnabled.main+xml", "NOT_A_WORKBOOK: This is not an Excel workbook. It is an Excel add-in."),
+        ("application/xml", "NOT_A_WORKBOOK: This is not an Excel workbook. Its main part is of the type application/xml."),
+        ("application/vnd.ms-excel.sheet.binary.macroEnabled.main", "OLD_FORMAT: This is a workbook in Excel's binary format (.xlsb). Open it in Excel and save it as .xlsx."),
+    ] { assert refusal_of(Made { kind: x.0.clone(), ..one_sheet("<row/>") }, Limits {}) == x.1 }
+}
+
+test "names give their formula as Excel shows it" {
+    let m = Made { sheets: [("Data", "<row/>"), ("Other", "<row/>")], after: "<definedNames><definedName name=\"Rate\">Data!$$A$$1</definedName><definedName name=\"_xlnm.Print_Area\" localSheetId=\"1\" hidden=\"1\"> Other!$$A$$1:$$B$$2 </definedName><definedName name=\"Newest\">_xlfn.XLOOKUP(1,A1,&quot;x&quot;)</definedName></definedNames>" }
+    let book = open_made(m)
+    let names = book.names()
+    assert names.len() == 3 && names[0] == Name { name: "Rate", sheet: .None, formula: "Data!$$A$$1", hidden: false }
+    assert names[1] == Name { name: "_xlnm.Print_Area", sheet: .Some(id_of(book, 1)), formula: "Other!$$A$$1:$$B$$2", hidden: true }
+    assert names[2].formula == "XLOOKUP(1,A1,\"x\")"
+}
+
+test "a table gives its area and its columns" {
+    let m = with(with(Made { sheets: [("Data", "<row/>"), ("Other", "<row/>")] }, table_part(2, 1, "Orders", "B2:C9", ["Qty", "Unit_x000a_price"], " totalsRowCount=\"1\"")), table_part(1, 2, "Bare", "A1:A3", ["x"], " headerRowCount=\"0\""))
+    let book = open_made(m)
+    match try book.table("orders") {
+        .Ok(t) => {
+            assert t.name == "Orders" && title(book, t.sheet) == "Other" && t.columns == ["Qty", "Unit\nprice"]
+            assert t.area.text() == "B2:C9" && t.data() == Area.parse("B3:C8") && t.has_header && t.has_totals
+        },
+        .Err(_) => assert false,
+    }
+    match try book.table("Bare") { .Ok(t) => assert t.data() == Area.parse("A1:A3") && !t.has_header && !t.has_totals, .Err(_) => assert false }
+    match try book.table("Order") { .Ok(_) => assert false, .Err(r) => assert r.code == .NoTable && r.message == "This workbook has no table \"Order\". It has \"Bare\" and \"Orders\"." }
+    let bad = open_made(with(one_sheet("<row/>"), table_part(1, 1, "T", "nowhere", ["x"], "")))
+    match try bad.tables() { .Ok(_) => assert false, .Err(r) => assert r.message == "xl/tables/table1.xml is damaged at byte 0: the table covers \"nowhere\", which are no cells." }
+}
+
+test "a table can be without rows" {
+    let head = Table { name: "T", sheet: nth(0), area: Area.between(at("A1"), at("B2")), has_header: true, has_totals: true, columns: ["a", "b"] }
+    assert head.data().is_none()
+    assert (Table { has_totals: false, ..head }).data() == Area.parse("A2:B2")
+}
+
+/// The date that a number means in the style with this place in a list of number formats.
+fn dated_text(m: Made) -> str {
+    let book = open_made(m)
+    match try book.cells(book.sheets()[0]) {
+        .Ok(cells) => if (try cells.next()) is .Ok(.Some(cell)) { match try book.dated(cell) { .Ok(.Some(.Moment(moment))) => moment.text(), .Ok(.Some(_)) => "other", .Ok(.None) => "none", .Err(_) => "refused" } } else { "no cell" },
+        .Err(_) => "refused",
+    }
+}
+
+test "a number is a date when the format of its style says so" {
+    let formats = "<numFmts><numFmt numFmtId=\"164\" formatCode=\"dd/mm/yyyy\"/><numFmt numFmtId=\"165\" formatCode=\"0.0 &quot;days&quot;\"/></numFmts><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/><xf numFmtId=\"164\" applyNumberFormat=\"0\"/><xf numFmtId=\"165\"/><xf/></cellXfs>"
+    for x in [(0u64, "none"), (1, "2026-12-24T00:00:00"), (2, "2026-12-24T00:00:00"), (3, "none"), (4, "none")] {
+        assert dated_text(with(row_of("<c s=\"${x.0}\"><v>46380</v></c>"), styles(formats))) == x.1
+    }
+    for yes in ["1", "true"] {
+        let m = with(row_of("<c s=\"1\"><v>0</v></c>"), styles(formats))
+        m.before = "<workbookPr date1904=\"$yes\"/>"
+        assert dated_text(m) == "1904-01-01T00:00:00" && open_made(m).date_system() == .From1904
+    }
+    assert dated_text(with(row_of("<c s=\"1\" t=\"str\"><v>46380</v></c>"), styles(formats))) == "none"
+    let book = open_made(with(one_sheet("<row/>"), styles(formats)))
+    assert code_of(book, 2) == "dd/mm/yyyy" && code_of(book, 0) == "General" && code_of(book, 99) == "General"
+}
+
+fn code_of(book: Book, id: u32) -> str { match try book.format(StyleId { id, book: mark_of(book) }) { .Ok(code) => code.to_owned(), .Err(r) => r.code.name() } }
+
+test "_x0041_ is an A in every name of a file, as it is in a text" {
+    let m = with(with(one_sheet("<row/>"), table_part(1, 1, "T_x0041_", "A1:A3", ["C_x0041_"], "")), styles("<numFmts><numFmt numFmtId=\"164\" formatCode=\"0&quot;_x0041_&quot;\"/></numFmts><cellXfs><xf numFmtId=\"164\"/></cellXfs>"))
+    m.sheets = [("S_x0041_", "<row/>")]
+    m.after = "<definedNames><definedName name=\"N_x0041_\">S_x0041_!$$A$$1</definedName></definedNames>"
+    let book = open_made(m)
+    assert name_of_sheet(book, book.sheets()[0]) == "SA" && book.names()[0].name == "NA" && book.names()[0].formula == "SA!$$A$$1" && code_of(book, 0) == "0\"A\""
+    match try book.table("TA") { .Ok(t) => assert t.columns == ["CA"], .Err(_) => assert false }
+}
+
+/// Excel allows 255 characters. A file can have a megabyte of them, and a program would compare and copy them with each call.
+test "a name that is far too long is cut when the workbook opens, and the file keeps it" {
+    let (long, short) = ("あ".repeat(400), "あ".repeat(255))
+    let name = "<definedName name=\"N$long\">"
+    let m = with(Made { after: "<definedNames>${name}1</definedName>${name}2</definedName></definedNames>", ..Made { sheets: [("S$long", "<row/>")] } }, table_part(1, 1, "T$long", "C1:C9", ["C$long"], ""))
+    let book = open_made(m)
+    let (sheet, tables) = (book.sheets()[0], book.tables()?)
+    assert book.sheet_name(sheet)? == "S$short" && tables[0].name == "T$short" && tables[0].columns == ["C$short"]
+    // Nobody can tell whether two of them are one, so both stay.
+    assert [n.formula.clone() for n in book.names() if n.name == "N$short"] == ["1", "2"]
+    // The whole name finds it, and so does what the workbook has of it. Another one that starts in the same way isn't there.
+    for end in [long.clone(), short.clone()] { assert book.sheet("S$end")? == sheet && book.table("t$end")?.area.text() == "C1:C9" }
+    for end in ["${short}x", "${long}x", "${long[0..1197]}"] {
+        match try book.sheet("S$end") { .Ok(_) => assert false, .Err(r) => assert r.code == .NoSheet && r.message.len() < 400 }
+        match try book.table("T$end") { .Ok(_) => assert false, .Err(r) => assert r.code == .NoTable && r.message.len() < 400 }
+    }
+    // Two that start in the same way have the same name in the workbook, and each its own whole one.
+    let two = open_made(Made { sheets: [("S${long}A", "<row/>"), ("S${long}B", "<row/>")] })
+    assert two.sheet("s${long}b")? == two.sheets()[1] && two.sheet("S${long}a")? == two.sheets()[0]
+    match try two.sheet("S$short") { .Ok(_) => assert false, .Err(r) => assert r.code == .NoSheet && r.message.contains("two sheets") }
+    // A change copies what the file says.
+    let changed = edited(m, ["number A1 5"], EditOptions {})?.file
+    assert part_in(changed, "xl/workbook.xml").contains(name) && part_in(changed, "xl/workbook.xml").contains("name=\"S$long\"") && part_in(changed, "xl/tables/table1.xml") == part_in(file_of(m), "xl/tables/table1.xml")
+    for (whole, cut) in [("", ""), ("x".repeat(255), "x".repeat(255)), ("x".repeat(300), "x".repeat(256)), ("é".repeat(300), "é".repeat(256)), ("x${"😀".repeat(300)}", "x${"😀".repeat(128)}"), ("${"x".repeat(254)}😀x", "${"x".repeat(254)}😀")] { assert cut_name(whole) == cut }
+}
+
+test "a table is found under each name that Excel takes for the same" {
+    let book = open_made(with(one_sheet("<row/>"), table_part(1, 1, "Größe", "A1:A3", ["x"], "")))
+    for name in ["Größe", "GRÖSSE", "grösse"] { match try book.table(name) { .Ok(t) => assert t.name == "Größe", .Err(_) => assert false } }
+    match try book.table("Grosse") { .Ok(_) => assert false, .Err(r) => assert r.code == .NoTable }
+}
+
+test "metadata says which formulas spill and which errors are new" {
+    let book = open_made(with_metadata(row_of("<c/>")))
+    assert book.metadata.spills == [true, false] && book.metadata.errors == [.Some(.Spill), .Some(.Calc), .None]
+}
+
+test "a list goes on behind an element with two forms" {
+    let mc = "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\""
+    let book = open_made(with(row_of("<c/>"), styles("<cellXfs><mc:AlternateContent $mc><mc:Fallback><xf/></mc:Fallback></mc:AlternateContent><xf numFmtId=\"2\"/></cellXfs>")))
+    assert code_of(book, 1) == "0.00"
+}
+
+test "of two forms of an element, the standard's counts" {
+    let two = "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice Requires=\"hs\" xmlns:hs=\"urn:hs\"><xf numFmtId=\"0\"/><xf/></mc:Choice><mc:Fallback><xf numFmtId=\"14\"/></mc:Fallback></mc:AlternateContent>"
+    assert dated_text(with(row_of("<c s=\"1\"><v>46380</v></c>"), styles("<cellXfs><xf/>$two<xf/></cellXfs>"))) == "2026-12-24T00:00:00"
+}
+
+test "texts that cells share are read as Excel reads them" {
+    let m = with(row_of("<c t=\"s\"><v>0</v></c><c t=\"s\"><v>1</v></c><c t=\"s\"><v>2</v></c><c t=\"s\"><v>3</v></c><c t=\"s\"><v>4</v></c><c t=\"s\"><v>5</v></c>"), shared_texts("<si><t> a \n b </t></si><si><r><rPr><b/></rPr><t xml:space=\"preserve\">bold </t></r><r><t>plain</t></r></si><si><t>東京</t><rPh sb=\"0\" eb=\"2\"><t>トウキョウ</t></rPh></si><si/><si><t xml:space=\"preserve\"> _x000D_ </t></si><si><t> _x000A_a </t></si>"))
+    // Spaces around a text go before `_x000A_` is read, so that one stays.
+    assert cells_of(m) == "A1='a \n b' B1='bold plain' C1='東京' D1='' E1=' \r ' F1='\na'"
+}
+
+test "a list of the workbook has a limit of its own" {
+    let long = Made { sheets: [("Data", "<row/>")], after: "<!--${" ".repeat(9000)}-->" }
+    let few = Limits { package: opc.Limits { list_bytes: 9000, ..opc.Limits {} }, ..Limits {} }
+    assert refusal_of(long, few).starts_with("TOO_LARGE: xl/workbook.xml unpacks to 9,") && refusal_of(long, few).ends_with(" bytes. The limit for it is 9,000.")
+}
+
+test "a part that isn't what its relation says is refused" {
+    let m = with(row_of("<c/>"), Extra { from: "xl/workbook.xml", kind: "sharedStrings", name: "xl/sharedStrings.xml", content: "application/xml", xml: "<sst/>" })
+    assert refusal_of(m, Limits {}) == "DAMAGED_XML: xl/sharedStrings.xml is damaged at byte 0: its first element isn't <sst>."
+    assert refusal_of(one_sheet("<?x?><chartsheet xmlns=\"$MAIN\"/>"), Limits {}) == "DAMAGED_XML: xl/worksheets/sheet1.xml is damaged at byte 0: its first element isn't <worksheet>."
+}

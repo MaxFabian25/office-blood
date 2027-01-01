@@ -1,0 +1,269 @@
+/// The tree of a part, and changes that are cut into it.
+namespace opc.tests
+
+const DRAWING: str = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+/// The namespaces that the tests look for: a drawing and its relations.
+fn two_spaces() -> (opc.Spaces, opc.Space, opc.Space) {
+    let spaces = opc.Spaces.new()
+    let a = spaces.add(DRAWING)
+    let r = spaces.add(OFFICE)
+    (spaces, a, r)
+}
+
+fn tree_of(xml: [u8]) -> opc.Tree fails { opc.Refused } { let (spaces, _, _) = two_spaces(); opc.Tree.read(named("a.xml"), xml.to_vec(), spaces, opc.Limits {})? }
+
+fn all_names(t: opc.Tree, all: opc.Elements) -> str {
+    let out = ""
+    let it = all
+    while it.next() is .Some(e) { out.push(std.text.from_utf8_lossy(t.name(e))); out.push(" ") }
+    out
+}
+
+test "a tree goes through children, and through everything inside" {
+    let t = tree_of(b"<?xml version=\"1.0\"?><!-- c --><a><b><c/><d><e/></d></b><f/></a>")?
+    assert all_names(t, t.children(t.root())) == "b f "
+    assert all_names(t, t.inside(t.root())) == "b c d e f "
+    let b = t.child(t.root(), opc.Space.other(), "b") ?? t.root()
+    assert all_names(t, t.children(b)) == "c d "
+    assert all_names(t, t.inside(b)) == "c d e "
+    let e = t.follow(t.root(), opc.Space.other(), ["b", "d", "e"]) ?? t.root()
+    assert std.bytes.eq(t.name(e), b"e")
+    assert all_names(t, t.children(e)) == ""
+    assert t.parent(t.parent(e) ?? e) == .Some(b)
+    assert t.parent(t.root()).is_none()
+    assert t.follow(t.root(), opc.Space.other(), ["b", "f"]).is_none()
+}
+
+test "a tree knows the place of each element" {
+    let xml = "<a>1<b x='2'>3</b>4<c /></a>"
+    let t = tree_of(xml)?
+    let b = t.child(t.root(), opc.Space.other(), "b") ?? t.root()
+    let c = t.child(t.root(), opc.Space.other(), "c") ?? t.root()
+    let (from, to) = t.place(b)
+    assert xml[from..to] == "<b x='2'>3</b>"
+    let (from, to) = t.place_inside(b)
+    assert xml[from..to] == "3"
+    let (from, to) = t.place(c)
+    assert xml[from..to] == "<c />"
+    assert t.place_inside(c) == (to, to)
+    assert t.place(t.root()) == (0, xml.len())
+}
+
+test "namespaces count, and not prefixes" {
+    let (_, a, r) = two_spaces()
+    let t = tree_of("<x:p xmlns:x=\"$DRAWING\" xmlns:q=\"$OFFICE\"><p/><t xmlns=\"http://purl.oclc.org/ooxml/drawingml/main\" q:id=\"rId1\" id=\"7\"/></x:p>")?
+    assert t.is(t.root(), a, "p")
+    assert std.bytes.eq(t.prefix(t.root()), b"x:")
+    let all = t.children(t.root())
+    let p = all.next() ?? t.root()
+    let s = all.next() ?? t.root()
+    assert !t.is(p, a, "p") && t.space(p) == opc.Space.other()
+    // The strict form is the same namespace.
+    assert t.is(s, a, "t") && std.bytes.eq(t.prefix(s), b"")
+    assert t.attribute(s, r, "id") == .Some("rId1")
+    assert t.attribute(s, opc.Space.other(), "id") == .Some("7")
+    assert t.values_in(s, r) == ["rId1"] && t.values_in(p, r) == [] && t.values_in(t.root(), r) == ["rId1"]
+    assert t.values_in(s, opc.Space.other()) == ["7"]
+}
+
+test "a declaration of a namespace isn't an attribute" {
+    let (_, _, r) = two_spaces()
+    let t = tree_of("<a xmlns=\"u\" xmlns:id=\"$OFFICE\"/>")?
+    assert t.attribute(t.root(), opc.Space.other(), "xmlns").is_none()
+    assert t.attribute(t.root(), opc.Space.other(), "id").is_none()
+    assert t.attribute(t.root(), opc.Space.other(), "").is_none()
+    assert t.values_in(t.root(), opc.Space.other()) == [] && t.values_in(t.root(), r) == []
+}
+
+test "an element says which prefixes it declares itself" {
+    let (_, a, r) = two_spaces()
+    let t = tree_of("<a xmlns=\"$DRAWING\" i=\"1\" xmlns:r='$OFFICE'><b j=\"2\"/><c xmlns:r=\"v&amp;\" xmlns=\"\"><d/></c></a>")?
+    let said: Vec<str> = []
+    let all = t.inside(t.root())
+    let e = Option.Some(t.root())
+    while e is .Some(x) {
+        for d in t.declared(x) {
+            let kind = if d.space == a { "a" } else if d.space == r { "r" } else { "?" }
+            said.push("${std.text.from_utf8_lossy(t.name(x))} ${std.text.from_utf8_lossy(t.xml()[d.prefix.0..d.prefix.1])}=$kind ${std.text.from_utf8_lossy(t.xml()[d.address.0..d.address.1])}")
+        }
+        e = all.next()
+    }
+    assert [t.declares(e) for e in [t.root(), first(t, "b"), first(t, "c"), first(t, "d")]] == [true, false, true, false]
+    assert said == ["a =a $DRAWING", "a r=r $OFFICE", "c r=? v&amp;", "c =? "]
+}
+
+test "attributes are counted for one element and for all inside it" {
+    let t = tree_of("<a x=\"1\"><b y=\"1\" z=\"1\"><c xmlns=\"u\"/></b><d w=\"1\"/></a>")?
+    let (b, c, d) = (first(t, "b"), first(t, "c"), first(t, "d"))
+    assert [t.attribute_count(e) for e in [t.root(), b, c, d]] == [1, 2, 1, 1]
+    assert [t.attributes_inside(e) for e in [t.root(), b, c, d]] == [5, 3, 1, 1]
+}
+
+test "a text is read as a cursor reads it" {
+    let t = tree_of("<a> x &amp; &#65;\r\n<!-- & --><![CDATA[<b>&amp;\r]]><?p ?><b>no</b>\u{e9}</a>")?
+    assert t.text(t.root()) == " x & A\n<b>&amp;\n\u{e9}"
+}
+
+test "cuts change what they name, and nothing else" {
+    let xml = "<a>1<b x='2'>3</b><!-- c --><c /></a>"
+    let t = tree_of(xml)?
+    let b = t.child(t.root(), opc.Space.other(), "b") ?? t.root()
+    let c = t.child(t.root(), opc.Space.other(), "c") ?? t.root()
+    let cuts = opc.Cuts.new()
+    assert cuts.is_empty() && std.bytes.eq(cuts.apply(t), xml)
+    cuts.append(t, c, "<d/>")
+    cuts.append(t, c, "<e/>")
+    cuts.append(t, b, "4")
+    cuts.append(t, t.root(), "5")
+    cuts.set_attribute(t, b, "x", "\"'\n<")
+    cuts.set_attribute(t, b, "y", "6")
+    assert !cuts.is_empty() && cuts.length(t) == cuts.apply(t).len()
+    // One more change counts too.
+    let before = cuts.length(t)
+    cuts.append(t, t.root(), "")
+    cuts.append(t, c, "78")
+    assert cuts.length(t) == before + 2 && cuts.apply(t).len() == before + 2
+    cuts.replace(0, 0, "")
+    assert std.text.from_utf8_lossy(cuts.apply(t)).replace("78", "") == "<a>1<b y=\"6\" x='&quot;&apos;&#10;&lt;'>34</b><!-- c --><c ><d/><e/></c>5</a>"
+}
+
+fn first(t: opc.Tree, name: str) -> opc.Element {
+    let all = t.inside(t.root())
+    while all.next() is .Some(e) { if std.bytes.eq(t.name(e), name) { return e } }
+    t.root()
+}
+
+test "an empty element opens once for all that is put into it" {
+    let t = tree_of("<a><q:b xmlns:q=\"x\" /><c/><d><e/></d></a>")?
+    let (b, c, d, e) = (first(t, "b"), first(t, "c"), first(t, "d"), first(t, "e"))
+    let cuts = opc.Cuts.new()
+    for n in 0..3 { for x in [b, c, e] { cuts.append(t, x, "$n") } }
+    cuts.set_attribute(t, c, "x", "1")
+    cuts.remove(t, d)
+    let (_, end) = t.place(c)
+    cuts.replace(end, end, "-")
+    assert std.text.from_utf8_lossy(cuts.apply(t)) == "<a><q:b xmlns:q=\"x\" >012</q:b><c x=\"1\">012</c>-</a>"
+    let last = opc.Cuts.new()
+    last.append(t, e, "x")
+    assert std.text.from_utf8_lossy(last.apply(t)) == "<a><q:b xmlns:q=\"x\" /><c/><d><e>x</e></d></a>"
+    assert t.count() == 6 && std.text.from_utf8_lossy(t.into_xml()) == "<a><q:b xmlns:q=\"x\" /><c/><d><e/></d></a>"
+}
+
+test "an attribute goes with its prefix and the space before it" {
+    let (_, _, r) = two_spaces()
+    let t = tree_of("<a xmlns:q=\"$OFFICE\" x=\"1\"  q:x='2'\n y=\"3\"/>")?
+    let left: Vec<str> = []
+    for (space, name) in [(opc.Space.other(), "x"), (r, "x"), (opc.Space.other(), "y"), (r, "y")] {
+        let cuts = opc.Cuts.new()
+        cuts.remove_attribute(t, t.root(), space, name)
+        left.push(std.text.from_utf8_lossy(cuts.apply(t)).replace(" xmlns:q=\"$OFFICE\"", ""))
+    }
+    assert left == ["<a  q:x='2'\n y=\"3\"/>", "<a x=\"1\"\n y=\"3\"/>", "<a x=\"1\"  q:x='2'/>", "<a x=\"1\"  q:x='2'\n y=\"3\"/>"]
+}
+
+test "the larger of two cuts wins, and what is put beside it stays" {
+    let t = tree_of("<a><b><c/></b></a>")?
+    let b = t.child(t.root(), opc.Space.other(), "b") ?? t.root()
+    let c = t.child(b, opc.Space.other(), "c") ?? t.root()
+    let cuts = opc.Cuts.new()
+    cuts.set_attribute(t, c, "x", "1")
+    cuts.replace(3, 4, "wrong")
+    cuts.replace(3, 3, "<d/>")
+    cuts.remove(t, b)
+    cuts.replace(14, 14, "<e/>")
+    cuts.replace(14, 14, "<f/>")
+    assert std.text.from_utf8_lossy(cuts.apply(t)) == "<a><d/><e/><f/></a>"
+}
+
+test "a tree of XML in UTF-16 counts in UTF-8" {
+    // The two bytes of the letter in UTF-8 are one unit in UTF-16.
+    let plain: Vec<u8> = [0xff, 0xfe]
+    for c in "<a><b>\u{e9}</b></a>".chars() { plain.push_u16_le(c.to_u16()) }
+    let t = tree_of(plain)?
+    let b = t.child(t.root(), opc.Space.other(), "b") ?? t.root()
+    let (from, to) = t.place(b)
+    assert std.bytes.eq(t.xml()[from..to], "<b>\u{e9}</b>") && t.text(b) == "\u{e9}"
+}
+
+test "a tree is refused beyond its limit, which counts attributes too" {
+    let few = opc.Limits { elements: 4, ..opc.Limits {} }
+    let (spaces, _, _) = two_spaces()
+    assert (try opc.Tree.read(named("a.xml"), b"<a><b x=\"1\" y=\"2\"/></a>".to_vec(), spaces, few)).is_ok()
+    let refused = try opc.Tree.read(named("a.xml"), b"<a><b x=\"1\" y=\"2\"/><c/></a>".to_vec(), spaces, few)
+    if refused is .Err(r) { assert r.why == opc.Why.TooLarge && r.message() == "a.xml has more than 4 elements and attributes, the limit for one part that is held at once." } else { assert false }
+}
+
+test "a change gives the tree of what it changed" {
+    let change = opc.Change.of(open(file_of([item("a.xml", "<a/>")]))?)
+    change.replace(named("a.xml"), b"<b/>")?
+    let t = change.tree(named("a.xml"), opc.Spaces.new())?
+    assert std.bytes.eq(t.name(t.root()), b"b")
+    let old = change.before().tree(named("a.xml"), opc.Spaces.new())?
+    assert std.bytes.eq(old.name(old.root()), b"a")
+}
+
+/// Every step of a cursor over the same XML, compared with the tree: names, places, attributes and texts.
+fn agrees(xml: Vec<u8>) -> bool fails { opc.Refused } {
+    let (spaces, _, r) = two_spaces()
+    let t = opc.Tree.read(named("a.xml"), xml.clone(), spaces, opc.Limits {})?
+    let package = open(file_of([item("a.xml", std.text.from_utf8_lossy(xml))]))?
+    let c = package.cursor(named("a.xml"), spaces)?
+    let all = t.inside(t.root())
+    let at = t.root()
+    let is_first = true
+    let ends: Vec<opc.Element> = []
+    loop {
+        match c.next()? {
+            .Open { space, from, .. } => {
+                if !is_first { at = all.next() ?? return false }
+                is_first = false
+                ends.push(at)
+                if t.place(at).0 != from || t.space(at) != space || !std.bytes.eq(t.name(at), c.name()) { return false }
+                let attributes = c.attributes()
+                while attributes.next() is .Some(a) {
+                    let name = std.text.from_utf8_lossy(a.name())
+                    if t.attribute_place(at, a.space(), name) != .Some(a.place()) || t.attribute(at, a.space(), name) != .Some(a.value()) { return false }
+                }
+                if c.attribute_in(r, "id") != t.attribute(at, r, "id") { return false }
+            },
+            .Close { to, .. } => { let e = ends.pop() ?? return false; if t.place(e).1 != to { return false } },
+            .Text { .. } => {},
+            .End => return all.next().is_none(),
+        }
+    }
+}
+
+fn random_xml(mut dice: Dice, mut out: str, depth: u64) {
+    let name = ["b", "x:b", "r:c", "d"][dice.roll(4)].clone()
+    out.push("<$name")
+    if dice.roll(3) == 0 { out.push(" id = '&lt;1'") }
+    if dice.roll(3) == 0 { out.push("\n r:id=\"r${dice.roll(9)}\"") }
+    if dice.roll(6) == 0 { out.push(" xmlns:x=\"${if dice.roll(2) == 0 { "u" } else { DRAWING }}\"") }
+    if dice.roll(6) == 0 { out.push(" xmlns=\"$DRAWING\"") }
+    if dice.roll(4) == 0 { out.push(" />"); return }
+    out.push(">")
+    for _ in 0..(if depth == 0 { 0 } else { dice.roll(4) }) {
+        if dice.roll(3) == 0 { out.push(["t&amp;", "<!-- <b> -->", "<![CDATA[<b>]]>", "\r\n"][dice.roll(4)]) }
+        random_xml(mut dice, mut out, depth - 1)
+    }
+    out.push("</$name>")
+}
+
+test "300 random trees agree with a cursor, and damaged ones end in a refusal" {
+    let dice = Dice { state: 7 }
+    let read: u64 = 0
+    for _ in 0..300 {
+        let xml = "<a xmlns:x=\"$DRAWING\" xmlns:r=\"$OFFICE\">"
+        random_xml(mut dice, mut xml, 5)
+        xml.push("</a>")
+        assert agrees(std.bytes.of_str(xml))?
+        for _ in 0..5 {
+            let bad = std.bytes.of_str(xml)
+            let at = dice.roll(bad.len())
+            if dice.roll(2) == 0 { bad[at] = dice.roll(256).to_u8() } else { bad.truncate(at) }
+            if (try tree_of(bad)) is .Ok(t) { read += 1; let all = t.inside(t.root()); while all.next() is .Some(e) { let _ = t.text(e) } }
+        }
+    }
+    assert read > 100
+}

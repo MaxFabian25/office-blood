@@ -1,0 +1,111 @@
+/// What `pptx_blood` reads, as the JSON of `deck_json.blood`.
+namespace office_kernel
+
+fn points_of(l: Option<pptx_blood.Length>) -> Option<f64> { if l is .Some(l) { .Some(l.to_points()) } else { .None } }
+
+fn area_out(a: Option<pptx_blood.Area>) -> Option<Area> {
+    if a is .Some(a) { .Some(Area { x: a.x().to_points(), y: a.y().to_points(), width: a.width().to_points(), height: a.height().to_points() }) } else { .None }
+}
+
+const THEME: [(pptx_blood.ThemeColor, str); 16] = [
+    (.Text1, "text1"), (.Background1, "background1"), (.Text2, "text2"), (.Background2, "background2"), (.Accent1, "accent1"), (.Accent2, "accent2"), (.Accent3, "accent3"), (.Accent4, "accent4"),
+    (.Accent5, "accent5"), (.Accent6, "accent6"), (.Link, "link"), (.FollowedLink, "followedLink"), (.Dark1, "dark1"), (.Light1, "light1"), (.Dark2, "dark2"), (.Light2, "light2"),
+]
+
+fn color_out(c: Option<pptx_blood.Color>) -> Option<str> {
+    let .Some(c) = c else { return .None }
+    match c {
+        .Rgb { red, green, blue } => .Some(hex(red, green, blue)),
+        .Theme(color) => { for x in THEME { if x.0 == color { return .Some(x.1.clone()) } }; .Some("other") },
+        .Other => .Some("other"),
+    }
+}
+
+fn kind_out(k: pptx_blood.PlaceKind) -> PlaceKind {
+    match k { .Title => .Title, .Subtitle => .Subtitle, .Body => .Body, .Any => .Any, .Picture => .Picture, .Table => .Table, .Chart => .Chart, .Media => .Media, .Date => .Date, .Footer => .Footer, .SlideNumber => .SlideNumber, .Other => .Other }
+}
+
+fn transition_out(t: Option<pptx_blood.Transition>) -> Option<Transition> {
+    let .Some(t) = t else { return .None }
+    .Some(match t { .Fade => .Fade, .Push => .Push, .Wipe => .Wipe, .Cut => .Cut, .Morph => .Morph, .Other => .Other })
+}
+
+fn look_out(l: pptx_blood.Look) -> Option<Look> {
+    if l == (pptx_blood.Look {}) { return .None }
+    let link: Option<Link> = if l.link is .Some(link) {
+        .Some(match link { .Web(address) => .Web { address: address.clone() }, .Slide(slide) => .Slide { slide: .Text(slide.text()) }, .Other(name) => .Other { name: name.clone() } })
+    } else { .None }
+    .Some(Look {
+        size: if l.size is .Some(size) { .Some(size.to_points()) } else { .None }, bold: l.bold, italic: l.italic, color: color_out(l.color), font: l.font.clone(), language: l.language.clone(), link,
+        kerning: if l.kerning is .Some(k) { .Some(match k { .Off => 0.0, .From(size) => size.to_points() }) } else { .None },
+    })
+}
+
+fn spacing_out(s: Option<pptx_blood.Spacing>) -> Option<Spacing> {
+    let .Some(s) = s else { return .None }
+    .Some(match s { .Lines(part) => .Lines { percent: part.to_f64() }, .Exact(length) => .Exact { points: length.to_points() } })
+}
+
+fn level_out(l: pptx_blood.Level) -> Option<u32> {
+    match l { .One => .None, .Two => .Some(2), .Three => .Some(3), .Four => .Some(4), .Five => .Some(5), .Six => .Some(6), .Seven => .Some(7), .Eight => .Some(8), .Nine => .Some(9) }
+}
+
+fn piece_out(p: pptx_blood.Piece) -> Piece {
+    match p {
+        .Run { text, look } => .Run { text: text.clone(), look: look_out(look) },
+        .Break { look } => .Break { look: look_out(look) },
+        .SlideNumber { look, id } => .SlideNumber { look: look_out(look), id: if id is .Some(id) { .Some(id.text()) } else { .None } },
+        .Other { name, text } => .Other { name: name.clone(), text: text.clone() },
+    }
+}
+
+fn paragraph_out(p: pptx_blood.Paragraph) -> Paragraph {
+    let align: Option<Align> = if p.align is .Some(a) { .Some(match a { .Left => .Left, .Center => .Center, .Right => .Right, .Justified => .Justified, .Distributed => .Distributed, .Other => .Other }) } else { .None }
+    let bullet: Option<OrText<Sign>> = if p.bullet is .Some(b) { .Some(match b { .None => .Text("none"), .Numbers => .Text("numbers"), .Other => .Text("other"), .Sign(sign) => .Full(Sign { sign: sign.clone() }) }) } else { .None }
+    Paragraph {
+        pieces: [.Full(piece_out(x)) for x in p.pieces], align, level: level_out(p.level), bullet, left: points_of(p.left), right: points_of(p.right), first_line: points_of(p.first_line),
+        line_spacing: spacing_out(p.line_spacing), before: spacing_out(p.before), after: spacing_out(p.after), end: if p.end is .Some(end) { .Some(look_out(end) ?? Look {}) } else { .None },
+    }
+}
+
+fn frame_out(f: pptx_blood.Frame) -> Option<Frame> {
+    if f == (pptx_blood.Frame {}) { return .None }
+    let anchor: Option<Anchor> = if f.anchor is .Some(a) { .Some(match a { .Top => .Top, .Middle => .Middle, .Bottom => .Bottom }) } else { .None }
+    let fit: Option<Fit> = if f.fit is .Some(x) { .Some(match x { .Overflow => .Overflow, .Shrink { letters, closer } => .Shrink { letters: letters.to_f64(), closer: closer.to_f64() }, .Grow => .Grow }) } else { .None }
+    .Some(Frame { left: points_of(f.left), top: points_of(f.top), right: points_of(f.right), bottom: points_of(f.bottom), anchor, wraps: f.wraps, fit })
+}
+
+fn text_out(t: pptx_blood.Text) -> Text { Text { paragraphs: [paragraph_out(p) for p in t.paragraphs], frame: frame_out(t.frame) } }
+
+fn chart_out(d: pptx_blood.ChartData) -> ChartData {
+    ChartData {
+        categories: [c.clone() for c in d.categories()],
+        series: [Series { name: s.name.clone(), values: [if v is .Some(n) { .Some(n.value()) } else { .None } for v in s.values], fill: color_out(s.fill) } for s in d.series()],
+    }
+}
+
+fn shape_out(s: pptx_blood.Shape) -> Shape {
+    let holds: Holds = match s.holds {
+        .Text(text) => .Text { text: text_out(text) },
+        .Picture(picture) => .Picture { picture: picture.text() },
+        .Table(rows) => .Table { rows: [[text_out(cell) for cell in row] for row in rows] },
+        .Chart(data) => .Chart { data: if data is .Some(data) { .Some(chart_out(data)) } else { .None } },
+        .Group(shapes) => .Group { shapes: [shape_out(inside) for inside in shapes] },
+        .Other(name) => .Other { name: name.clone() },
+    }
+    Shape {
+        id: s.id.text(), name: s.name.clone(), description: s.description.clone(), area: area_out(s.area), kind: if s.kind is .Some(kind) { .Some(kind_out(kind)) } else { .None },
+        place: if s.place is .Some(place) { .Some(place.text()) } else { .None }, holds,
+    }
+}
+
+fn slide_out(s: pptx_blood.Slide, number: u32) -> Slide {
+    Slide {
+        id: s.id.text(), number, layout: if s.layout is .Some(layout) { .Some(layout.text()) } else { .None }, is_hidden: s.is_hidden, shapes: [shape_out(x) for x in s.shapes],
+        notes: if s.notes is .Some(notes) { .Some(text_out(notes)) } else { .None }, transition: transition_out(s.transition), has_animation: s.has_animation,
+    }
+}
+
+fn layout_out(l: pptx_blood.Layout) -> Layout {
+    Layout { id: l.id.text(), name: l.name.clone(), places: [Place { id: p.id.text(), name: p.name.clone(), kind: kind_out(p.kind), area: area_out(p.area) } for p in l.places] }
+}

@@ -1,0 +1,533 @@
+/// Reads the cells of a sheet, one after the other, while the sheet unpacks.
+namespace xlsx_blood
+
+/// Goes through the cells of one sheet. It holds a small piece of the sheet at a time, whatever its size. `Book.cells` makes
+/// one.
+///
+/// The checksum of a sheet is known only at its end, so don't act on what you read before `Cells.next` gives none.
+///
+/// ```blood
+/// fn first_text(book: xlsx_blood.Book, sheet: xlsx_blood.SheetId) -> str fails { xlsx_blood.FileRefusal } {
+///     let cells = book.cells(sheet)?
+///     while cells.next()? is .Some(cell) { if cell.value is .Some(.Text(text)) { return text } }
+///     ""
+/// }
+/// ```
+pub struct Cells { priv book: view Book, priv reader: Reader }
+
+@derive(Copy, Eq) priv enum Kind { Blank, Number, Shared, Text, Bool, Error, NewError, Date }
+
+/// What a file says about the formula of a cell.
+@derive(Copy, Eq)
+priv enum Form { None, Own, Leads { number: u32, area: Option<Area> }, Shared(u32), Array { area: Area, spills: bool }, WhatIf(Area) }
+
+/// A formula that other cells share: its cell, the area that it is for, and its text.
+priv struct Leader { place: Place, area: Option<Area>, text: str }
+
+/// The number of a shared formula whose number can't be read.
+priv const NO_NUMBER: u32 = 0xffffffff
+
+/// Where the reader is, and the cell that it read last. It owns what it holds, so a program can keep it between two calls.
+priv struct Reader {
+    cursor: opc.Cursor
+    main: opc.Space
+    /// The number of the sheet in the workbook.
+    sheet: u32
+    /// What the cells of this sheet have left of the limits, and the most bytes that one text can have.
+    left: Budget
+    most: u64
+    in_rows: bool
+    /// Whether the list of rows has begun.
+    has_rows: bool
+    /// The row that is open, and the row and the column for the next one that doesn't say where it is.
+    row: u32
+    has_row: bool
+    next_row: u32
+    next_column: u32
+    count: u64
+    /// The first place that the next cell can have, counted through all rows.
+    free: u64
+    place: Place
+    style: u32
+    kind: Kind
+    form: Form
+    /// Where the cell ends in the sheet, and where its formula starts.
+    to: u64
+    formula_from: u64
+    /// The formula as it is in the XML, and whether the spaces around it count.
+    formula: std.bytes.Bytes
+    keep_formula: bool
+    /// The formulas that other cells share, by their numbers.
+    shared: std.SecureMap<u32, Leader>
+    /// A number, 0 or 1, the number of a shared text, or the place of an error in its list.
+    number: f64
+    /// A text that isn't shared.
+    text: std.bytes.Bytes
+    piece: std.bytes.Bytes
+}
+
+/// Starts at the first cell of a sheet.
+///
+/// ```blood
+/// fn count(book: xlsx_blood.Book, sheet: xlsx_blood.SheetId) -> u64 fails { xlsx_blood.FileRefusal } {
+///     let n: u64 = 0
+///     let cells = book.cells(sheet)?
+///     while cells.next()? is .Some(_) { n += 1 }
+///     n
+/// }
+/// ```
+pub fn Book.cells(b: Book, sheet: SheetId) -> Cells from { b } fails { FileRefusal } { Cells { book: b, reader: open_reader(b, sheet)? } }
+
+priv fn sheet_part(b: Book, sheet: SheetId) -> opc.PartName fails { FileRefusal } {
+    let s = b.sheets[place_of(b, sheet)?]
+    if s.lead == NEW { fail refuse_file(.NoSheet, "", 0, "The sheet \"${opc.short(s.name)}\" is new. Its cells can be read once the file is written.") }
+    match b.leads[s.lead.to_u64()].part { .Ok(part) => part.clone(), .Err(refusal) => fail refusal.clone() }
+}
+
+priv fn size_of(b: Book, part: opc.PartName) -> u64 { let size: Option<u64> = try b.package.size(part); size ?? 0 }
+
+/// What the cells of one sheet can take. Each has its share of the work by its length, so that reading all sheets takes no more than
+/// the limit. For the memory, only one sheet is read at a time.
+priv fn budget_of_sheet(b: Book, size: u64) -> Budget {
+    let share = b.left.work.to_f64() * (least_size(size).to_f64() / std.num.max(b.unpacked, least_size(size)).to_f64())
+    Budget { memory: std.num.max(b.left.memory, b.limits.memory / 8), work: std.num.min(b.left.work, share.to_u64()), ..b.left }
+}
+
+priv fn open_reader(b: Book, sheet: SheetId) -> Reader fails { FileRefusal } {
+    let part = sheet_part(b, sheet)?
+    let known = known_spaces()
+    let cursor = try { open_part(b.package, part, known, "worksheet")? } catch { FileRefusal { code, part, at, message } => fail FileRefusal { code, part, at, message }, refused => fail from_base(refused) }
+    let left = budget_of_sheet(b, size_of(b, part))
+    // The text of a cell is in memory four times at most: in the file's form, unpacked, as a value and in a formula.
+    let most = left.memory / 4
+    Reader {
+        cursor, main: known.main, sheet: sheet.id, left, most, in_rows: false, has_rows: false, row: 0, has_row: false, next_row: 0, next_column: 0, count: 0, free: 0, place: Place { row: 0, column: 0 }, style: 0,
+        kind: .Blank, form: .None, to: 0, formula_from: 0, formula: std.bytes.Bytes.new(), keep_formula: false, shared: std.SecureMap.with_key<u32, Leader>(map_key(b.digest)), number: 0.0, text: std.bytes.Bytes.new(), piece: std.bytes.Bytes.new(),
+    }
+}
+
+/// The next cell in the order of the file, or `.None` after the last one. Cells without a value and without a formula are
+/// among them, because their style counts too. A cell that comes twice or out of order is refused, as Excel does.
+///
+/// ```blood
+/// /// The texts in the first column.
+/// fn first_column(book: xlsx_blood.Book, sheet: xlsx_blood.SheetId) -> Vec<str> fails { xlsx_blood.FileRefusal } {
+///     let out: Vec<str> = []
+///     let cells = book.cells(sheet)?
+///     while cells.next()? is .Some(cell) {
+///         if cell.place.column() == 0 && cell.value is .Some(.Text(text)) { out.push(text.clone()) }
+///     }
+///     out
+/// }
+/// ```
+pub fn Cells.next(mut c: Cells) -> Option<Cell> fails { FileRefusal } {
+    if !next_cell(mut c.reader, c.book)? { return .None }
+    if c.reader.kind == .Shared && !spends(mut c.reader.left, text_at(c.book.texts, c.reader.number.to_u64()).len() / COPIED) { fail too_much_work(c.reader.left, "the texts of \"${opc.short(sheet_name_of(c.book, c.reader))}\"") }
+    let r = c.reader
+    let value: Option<Value> = match r.kind {
+        .Blank => .None,
+        .Number | .Date => .Some(.Number(Finite { value: r.number })),
+        .Shared => .Some(.Text(text_at(c.book.texts, r.number.to_u64()).to_owned())),
+        .Text => .Some(.Text(as_text(r.text.view_of()))),
+        .Bool => .Some(.Bool(r.number != 0.0)),
+        .Error => .Some(.Error(ERRORS[r.number.to_u64()].0)),
+        .NewError => .Some(.NewError(NEW_ERRORS[r.number.to_u64()])),
+    }
+    .Some(Cell { place: r.place, style: StyleId { id: r.style, book: mark_of(c.book) }, value, has_formula: r.form != .None })
+}
+
+priv const NEW_ERRORS: [NewErrorCode; 6] = [.Spill, .Connect, .Blocked, .Unknown, .Field, .Calc]
+
+/// Bytes that the base has checked to be UTF-8.
+@inline
+priv fn as_text(s: [u8]) -> str { std.text.from_utf8_lossy(s) }
+
+/// Goes to the next cell. False after the last one, when the rest of the sheet was read and its checksum was right.
+priv fn next_cell(mut r: Reader, b: Book) -> bool fails { FileRefusal } {
+    try { find_cell(mut r, b)? } catch { FileRefusal { code, part, at, message } => fail FileRefusal { code, part, at, message }, refused => fail from_base(refused) }
+}
+
+priv fn find_cell(mut r: Reader, b: Book) -> bool fails { opc.Refused, FileRefusal } {
+    loop {
+        match r.cursor.next()? {
+            .Open { space, from, .. } => {
+                if space != r.main { r.cursor.skip()?; continue }
+                let name = r.cursor.name()
+                if r.in_rows {
+                    if r.has_row && name.len == 1 && name[0] == 'c' { read_cell(mut r, b, from)?; return true }
+                    if !r.has_row && std.bytes.eq(name, b"row") { open_row(mut r, b, from)?; continue }
+                    if !r.has_row && name.len == 1 && name[0] == 'c' { fail bad_part(part_of(b, r), from, "a cell stands outside of a row") }
+                } else if std.bytes.eq(name, b"sheetData") { start_rows(mut r, b, from)?; continue }
+                r.cursor.skip()?
+            },
+            .Close { .. } => if r.has_row { r.has_row = false } else { r.in_rows = false },
+            .Text { .. } => {},
+            .End => return false,
+        }
+    }
+}
+
+/// Goes into the list of rows. Excel refuses a sheet with two.
+priv fn start_rows(mut r: Reader, b: Book, from: u64) fails { FileRefusal } {
+    if r.has_rows { fail bad_part(part_of(b, r), from, "it has two lists called <sheetData>") }
+    r.has_rows = true
+    r.in_rows = true
+}
+
+@cold priv fn part_of(b: Book, r: Reader) -> str { if b.leads[b.sheets[r.sheet.to_u64()].lead.to_u64()].part is .Ok(part) { part.text() } else { "" } }
+
+@cold priv fn sheet_name_of(b: Book, r: Reader) -> str { b.sheets[r.sheet.to_u64()].name.clone() }
+
+@inline
+priv fn open_row(mut r: Reader, b: Book, from: u64) fails { FileRefusal } {
+    let row = r.next_row
+    let a = r.cursor.attributes()
+    while a.next() is .Some(x) {
+        if !std.bytes.eq(x.name(), b"r") || !x.is_plain() { continue }
+        let raw = x.raw()
+        // As with a cell, Excel takes a number that it can't read as none.
+        if whole(raw) is .Some(n) { row = if n == 0 { ROWS } else { n - 1 } }
+    }
+    if row >= ROWS { fail refuse_file(.BadValue, part_of(b, r), from, "\"${opc.short(sheet_name_of(b, r))}\" has a row that Excel doesn't have. The last one is ${opc.grouped(ROWS.to_u64())}.") }
+    // The same row can come in two pieces, but none can come after a later one, even without cells.
+    if row + 1 < r.next_row { fail refuse_file(.CellOrder, part_of(b, r), from, "Row ${row + 1} of \"${opc.short(sheet_name_of(b, r))}\" comes after row ${r.next_row}. Excel would repair this file.") }
+    r.row = row
+    r.next_row = row + 1
+    r.next_column = 0
+    r.has_row = true
+}
+
+@inline
+priv fn read_cell(mut r: Reader, b: Book, from: u64) fails { opc.Refused, FileRefusal } {
+    let (row, column) = (r.row, r.next_column)
+    let style: u32 = 0
+    let kind = Kind.Number
+    let is_inline = false
+    let (rich, meta): (u32, u32) = (0, 0)
+    let a = r.cursor.attributes()
+    while a.next() is .Some(x) {
+        let name = x.name()
+        if !x.is_plain() { continue }
+        let raw = x.raw()
+        if name.len == 1 {
+            match name[0] {
+                // Excel takes a place that it can't read, such as `B`, as none.
+                'r' => {
+                    let i: u64 = 0
+                    let c = read_column(raw, mut i)
+                    let n = read_row(raw, mut i)
+                    if c is .Some(c) && n is .Some(n) && i == raw.len { row = n.at; column = c.at }
+                },
+                // Excel takes ` 1` and `+1` as no style at all.
+                's' => { style = whole(raw) ?? 0 },
+                't' => { kind = kind_of(raw); is_inline = raw.len == 9 },
+                _ => {},
+            }
+        } else if name.len == 2 && name[1] == 'm' { if name[0] == 'v' { rich = small(raw) ?? 0 } else if name[0] == 'c' { meta = small(raw) ?? 0 } }
+    }
+    if column >= COLUMNS { fail refuse_file(.BadValue, part_of(b, r), from, "\"${opc.short(sheet_name_of(b, r))}\" has a cell behind the last column, XFD.") }
+    let place = Place { row, column }
+    let index = row.to_u64() * 16384 + column.to_u64()
+    if index < r.free || row != r.row { fail bad_order(b, r, from, place, index) }
+    r.free = index + 1
+    r.next_column = column + 1
+    r.count += 1
+    if r.count > b.limits.cells { fail too_many(b, r, from) }
+    if style.to_u64() >= std.num.max(b.styles.of.len(), 1) { fail bad_value(b, r, from, place, "has a style that the workbook doesn't have") }
+    r.place = place
+    r.style = style
+    r.form = .None
+    r.formula.clear()
+    r.text.clear()
+    r.piece.clear()
+    // Whether there was a value at all, which can be empty.
+    let has_value = false
+    let keep = false
+    loop {
+        match r.cursor.next()? {
+            .Close { to, .. } => { r.to = to; break },
+            .End => break,
+            .Text { .. } => {},
+            .Open { space, from: at, .. } => {
+                let name = r.cursor.name()
+                if space != r.main { r.cursor.skip()?; continue }
+                if name.len == 1 && name[0] == 'v' && !is_inline {
+                    if has_value { fail bad_value(b, r, from, place, "has two values") }
+                    has_value = true
+                    keep = keeps_space(r.cursor)
+                    if !collect(mut r.cursor, mut r.piece, r.most)? { fail too_long(b, r, from, place) }
+                } else if name.len == 1 && name[0] == 'f' {
+                    if has_value || r.form != .None { fail bad_value(b, r, from, place, "has its formula in the wrong place") }
+                    r.formula_from = at
+                    read_formula(mut r, b, from, meta)?
+                } else if is_inline && std.bytes.eq(name, b"is") {
+                    has_value = true
+                    if !read_item(mut r.cursor, r.main, mut r.piece, mut r.text, r.most)? { fail too_long(b, r, from, place) }
+                } else { r.cursor.skip()? }
+            },
+        }
+    }
+    if !has_value { r.kind = .Blank; return }
+    if is_inline { r.kind = .Text; return }
+    if kind == .Text { push_unescaped(mut r.text, if keep { r.piece.view_of() } else { trim(r.piece.view_of()) }); r.kind = .Text; return }
+    let s = trim(r.piece.view_of())
+    if s.len == 0 { r.kind = .Blank; return }
+    r.kind = kind
+    match kind {
+        .Number => {
+            if small(s) is .Some(n) { r.number = n.to_f64(); return }
+            r.number = read_number(s) ?? fail bad_value(b, r, from, place, "says that it is a number, but holds \"${opc.short(as_text(s))}\"")
+        },
+        .Shared => {
+            let n = small(s) ?? 0xffffffff
+            if n.to_u64() >= text_count(b.texts) { fail bad_value(b, r, from, place, "points at text ${opc.short(as_text(s))}, which the workbook doesn't have") }
+            r.number = n.to_f64()
+        },
+        .Bool => {
+            if std.bytes.eq(s, b"1") || std.bytes.eq(s, b"true") { r.number = 1.0 }
+            else if std.bytes.eq(s, b"0") || std.bytes.eq(s, b"false") { r.number = 0.0 }
+            else { fail bad_value(b, r, from, place, "says that it is true or false, but holds \"${opc.short(as_text(s))}\"") }
+        },
+        .Error => {
+            // `#VALUE!` stands for a new error when the cell points at one.
+            if rich > 0 && rich.to_u64() <= b.metadata.errors.len() && b.metadata.errors[rich.to_u64() - 1] is .Some(e) { set_new_error(mut r, e); return }
+            for i in 0..ERRORS.len() { if std.bytes.eq_ignore_ascii_case(s, 0, s.len, ERRORS[i].1) { r.number = i.to_f64(); return } }
+            // Other programs write the new ones as they are.
+            for i in 0..NEW_ERRORS.len() { if std.bytes.eq_ignore_ascii_case(s, 0, s.len, NEW_ERRORS[i].text()) { set_new_error(mut r, NEW_ERRORS[i]); return } }
+            fail bad_value(b, r, from, place, "says that it is an error, but holds \"${opc.short(as_text(s))}\"")
+        },
+        .Date => match read_date(s, b.system) {
+            .Number(n) => r.number = n,
+            // As in Excel.
+            .TooEarly => { r.kind = .Error; r.number = 2.0 },
+            .Bad => fail bad_value(b, r, from, place, "says that it is a date, but holds \"${opc.short(as_text(s))}\""),
+        },
+        .Blank | .Text | .NewError => {},
+    }
+}
+
+priv fn set_new_error(mut r: Reader, e: NewErrorCode) {
+    r.kind = .NewError
+    for i in 0..NEW_ERRORS.len() { if NEW_ERRORS[i] == e { r.number = i.to_f64() } }
+}
+
+/// The type of a cell. Excel takes one that it doesn't know as a number.
+@inline
+priv fn kind_of(t: [u8]) -> Kind {
+    if t.len == 1 { return match t[0] { 's' => .Shared, 'b' => .Bool, 'e' => .Error, 'd' => .Date, _ => .Number } }
+    if std.bytes.eq(t, b"str") || std.bytes.eq(t, b"inlineStr") { .Text } else { .Number }
+}
+
+/// Reads a number as Excel does: digits, a point, and a power of ten. Excel repairs a file with a plus sign in front, with a
+/// comma, with `NaN`, or with a number that is too high.
+priv fn read_number(s: [u8]) -> Option<f64> {
+    // Blood's own function takes this, `NaN` and `INF` too.
+    if s[0] == '+' { return .None }
+    let value = std.num.parse_f64_bytes(s) ?? return .None
+    if std.f64.is_finite(value) { .Some(value) } else { .None }
+}
+
+// ---- Formulas
+
+/// The most characters of a formula, which Excel counts as it does those of a text.
+priv const MAX_FORMULA: u64 = 8192
+
+/// Reads what stands in `<f>`. The text is turned into Excel's own only when somebody asks for it.
+priv fn read_formula(mut r: Reader, b: Book, from: u64, meta: u32) fails { opc.Refused, FileRefusal } {
+    let place = r.place
+    let kind: Form = .Own
+    let number: Option<u32> = .None
+    let area: Option<Area> = .None
+    let (first, second): (Option<str>, Option<str>) = (.None, .None)
+    let (is_shared, is_array, is_what_if, both, by_row, no_first, no_second) = (false, false, false, false, false, false, false)
+    let a = r.cursor.attributes()
+    while a.next() is .Some(x) {
+        if !x.is_plain() { continue }
+        let raw = x.raw()
+        match as_text(x.name()) {
+            "t" => { is_shared = std.bytes.eq(raw, b"shared"); is_array = std.bytes.eq(raw, b"array"); is_what_if = std.bytes.eq(raw, b"dataTable") },
+            "si" => number = small(raw),
+            "ref" => area = Area.parse(raw),
+            "r1" => first = .Some(as_text(raw)),
+            "r2" => second = .Some(as_text(raw)),
+            "dt2D" => both = says_yes(.Some(as_text(raw))),
+            "dtr" => by_row = says_yes(.Some(as_text(raw))),
+            "del1" => no_first = says_yes(.Some(as_text(raw))),
+            "del2" => no_second = says_yes(.Some(as_text(raw))),
+            _ => {},
+        }
+    }
+    r.keep_formula = keeps_space(r.cursor)
+    // Three bytes for each character, and as much again for prefixes and entities that Excel doesn't count.
+    if !collect(mut r.cursor, mut r.formula, MAX_FORMULA * 6)? { fail bad_value(b, r, from, place, "has a formula of more than ${opc.grouped(MAX_FORMULA)} characters") }
+    if is_what_if {
+        let one = if no_first { "#REF!" } else { first ?? "" }
+        let two = if no_second { "#REF!" } else { second ?? "" }
+        r.formula.clear()
+        r.formula.push_str(if both { "TABLE($one,$two)" } else if by_row { "TABLE($one,)" } else { "TABLE(,$one)" })
+        kind = .WhatIf(area ?? Area { first: place, last: place })
+    } else if is_array {
+        kind = .Array { area: area ?? Area { first: place, last: place }, spills: meta > 0 && meta.to_u64() <= b.metadata.spills.len() && b.metadata.spills[meta.to_u64() - 1] }
+    } else if is_shared {
+        let number = number ?? NO_NUMBER
+        if r.formula.len() == 0 { kind = .Shared(number) }
+        else {
+            // Excel repairs a file whose number has ten digits.
+            kind = .Leads { number, area }
+            if number != NO_NUMBER {
+                if r.shared.get_view(number) is .Some(first) { fail bad_value(b, r, from, place, "starts the shared formula ${number}, which ${first.place.text()} has started already. Excel would repair this file") }
+                let text = formula_text(r)
+                if !keeps(mut r.left, ENTRY + text.len()) { fail too_much_memory(r.left, "the shared formulas of \"${opc.short(sheet_name_of(b, r))}\"") }
+                r.shared.insert(number, Leader { place, area, text })
+            }
+        }
+    }
+    // Excel can write an empty one into the other cells that a formula fills, and they have none of their own.
+    r.form = if (kind is .Own) && r.formula.len() == 0 { .None } else { kind }
+}
+
+/// The text of the formula that was read last, as the file means it.
+priv fn formula_text(r: Reader) -> str {
+    let out = std.bytes.Bytes.with_capacity(r.formula.len())
+    push_unescaped(mut out, if r.keep_formula { r.formula.view_of() } else { trim(r.formula.view_of()) })
+    out.into_str_lossy()
+}
+
+/// The formula of the cell that `Cells.next` gave last, or `.None` when it has none. A formula that many cells share stands
+/// in the file once, and this writes it out for the cell.
+///
+/// A formula reads as in the formula bar of Excel, with two differences: another workbook is named without its folder, and
+/// no `@` is added where Excel shows one before a reference that means a single cell of many.
+///
+/// ```blood
+/// /// Each formula of a sheet beside its cell, such as `C5 = SUM(C2:C4)`.
+/// fn formulas(book: xlsx_blood.Book, sheet: xlsx_blood.SheetId) -> Vec<str> fails { xlsx_blood.FileRefusal } {
+///     let out: Vec<str> = []
+///     let cells = book.cells(sheet)?
+///     while cells.next()? is .Some(cell) {
+///         if cells.formula()? is .Some(formula) { out.push("${cell.place.text()} = ${formula.text}") }
+///     }
+///     out
+/// }
+/// ```
+pub fn Cells.formula(mut c: Cells) -> Option<Formula> fails { FileRefusal } { shown_formula(mut c.reader, c.book)? }
+
+priv fn shown_formula(mut r: Reader, b: Book) -> Option<Formula> fails { FileRefusal } {
+    let by = NO_MOVE
+    let (text, fills): (str, Fills) = match r.form {
+        .None => return .None,
+        .Own | .Leads { .. } => (formula_text(r), .Itself),
+        .Array { area, spills } => (formula_text(r), if spills { .Spill(area) } else { .Fixed(area) }),
+        .WhatIf(area) => (formula_text(r), .WhatIf(area)),
+        .Shared(number) => {
+            let .Some(leader) = r.shared.get_view(number) else { fail bad_value(b, r, 0, r.place, "shares the formula of a cell that doesn't come before it") }
+            if !(leader.area is .Some(area) && area.contains(r.place)) { fail bad_value(b, r, 0, r.place, "shares the formula of ${leader.place.text()}, which isn't for this cell") }
+            by = move_between(leader.place, r.place)
+            (leader.text.clone(), .Itself)
+        },
+    }
+    // Only a table or another workbook needs more than the text.
+    let has_names = text.contains("[")
+    if has_names && b.table_refusal is .Some(refusal) { fail refusal.clone() }
+    let all = pieces(text)
+    // What the file says once is written out many times here, and the name of another workbook can be longer than all the rest.
+    let is_again = r.form is .Shared(_)
+    if is_again && !spends(mut r.left, text.len() + PIECE * all.len()) { fail too_much_work(r.left, "the formulas of \"${opc.short(sheet_name_of(b, r))}\"") }
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let is_whole = push_shown(mut out, text, all, by, r.place, SheetId { id: r.sheet, book: mark_of(b) }, b.tables, b.links, r.most)
+    if !is_whole { fail bad_value(b, r, 0, r.place, "has a formula whose text takes more than ${opc.grouped(r.most)} bytes, the limit for reading it") }
+    if (is_again || has_names) && !spends(mut r.left, out.len()) { fail too_much_work(r.left, "the formulas of \"${opc.short(sheet_name_of(b, r))}\"") }
+    .Some(Formula { text: out.into_str_lossy(), fills })
+}
+
+// ---- What can be wrong with a cell
+
+@cold
+priv fn too_long(b: Book, r: Reader, from: u64, place: Place) -> FileRefusal {
+    refuse_file(.TooLarge, part_of(b, r), from, "Cell ${place.text()} of \"${opc.short(sheet_name_of(b, r))}\" holds a text of more than ${opc.grouped(r.most)} bytes, the limit for reading it.")
+}
+
+@cold
+priv fn bad_value(b: Book, r: Reader, from: u64, place: Place, what: str) -> FileRefusal { bad_cell(.BadValue, part_of(b, r), from, sheet_name_of(b, r), place, what) }
+
+@cold
+priv fn bad_order(b: Book, r: Reader, from: u64, place: Place, index: u64) -> FileRefusal {
+    let what = if index >= r.free { "stands in row ${r.row + 1}" } else if index + 1 == r.free { "comes twice" } else {
+        "comes after ${Place { row: ((r.free - 1) / 16384).to_u32(), column: ((r.free - 1) % 16384).to_u32() }.text()}"
+    }
+    refuse_file(.CellOrder, part_of(b, r), from, "Cell ${place.text()} of \"${opc.short(sheet_name_of(b, r))}\" $what. Excel would repair this file.")
+}
+
+@cold
+priv fn too_many(b: Book, r: Reader, from: u64) -> FileRefusal {
+    refuse_file(.TooLarge, part_of(b, r), from, "\"${opc.short(sheet_name_of(b, r))}\" has more than ${opc.grouped(b.limits.cells)} cells, the limit for this read.")
+}
+
+// ---- Cells in columns
+
+/// Cells as columns, for a program that takes many at once. A later version can have more columns, so make one with `Batch.new`. The column `values` holds the number, 0 or 1, the number of a
+/// shared text or of an error, or where a text starts in `texts`.
+pub struct Batch {
+    pub rows: Vec<u32>
+    pub columns: Vec<u16>
+    /// 0 blank, 1 number, 2 shared text, 3 text, 4 true or false, 5 error, 6 new error, and 128 more with a formula.
+    pub kinds: Vec<u8>
+    pub styles: Vec<u32>
+    pub values: Vec<f64>
+    /// The bytes of each text, and 0 for anything else.
+    pub lengths: Vec<u32>
+    pub texts: std.bytes.Bytes
+}
+
+/// An empty batch. Use the same one again for each call of `Cells.next_batch`.
+///
+/// ```blood
+/// assert xlsx_blood.Batch.new().rows.len() == 0
+/// ```
+pub fn Batch.new() -> Batch { Batch { rows: [], columns: [], kinds: [], styles: [], values: [], lengths: [], texts: std.bytes.Bytes.new() } }
+
+/// Puts the next cells into `out`, up to `limit` of them, in place of what it held. There are fewer where their texts are long. False
+/// when there are no more.
+///
+/// ```blood
+/// fn total(book: xlsx_blood.Book, sheet: xlsx_blood.SheetId) -> f64 fails { xlsx_blood.FileRefusal } {
+///     let sum: f64 = 0.0
+///     let batch = xlsx_blood.Batch.new()
+///     let cells = book.cells(sheet)?
+///     while cells.next_batch(8192, mut batch)? {
+///         for i in 0..batch.rows.len() { if batch.kinds[i] & 127 == 1 { sum += batch.values[i] } }
+///     }
+///     sum
+/// }
+/// ```
+pub fn Cells.next_batch(mut c: Cells, limit: u64, mut out: Batch) -> bool fails { FileRefusal } { fill_batch(mut c.reader, c.book, limit, mut out)? }
+
+priv fn fill_batch(mut r: Reader, b: Book, limit: u64, mut out: Batch) -> bool fails { FileRefusal } {
+    out.rows.clear(); out.columns.clear(); out.kinds.clear(); out.styles.clear(); out.values.clear(); out.lengths.clear(); out.texts.clear()
+    while out.rows.len() < limit && out.texts.len() <= r.most {
+        if !next_cell(mut r, b)? { break }
+        out.rows.push(r.place.row)
+        out.columns.push(r.place.column.to_u16())
+        out.styles.push(r.style)
+        let kind: u8 = match r.kind { .Blank => 0, .Number | .Date => 1, .Shared => 2, .Text => 3, .Bool => 4, .Error => 5, .NewError => 6 }
+        out.kinds.push(if r.form != .None { kind | 128 } else { kind })
+        if kind == 3 {
+            out.values.push(out.texts.len().to_f64())
+            out.lengths.push(r.text.len().to_u32())
+            out.texts.push_bytes(r.text.view_of())
+        } else {
+            out.values.push(if kind == 0 { 0.0 } else { r.number })
+            out.lengths.push(0)
+        }
+    }
+    out.rows.len() > 0
+}
+
+/// The text that cells share under this number, for a `Batch`.
+///
+/// ```blood
+/// fn text_at(book: xlsx_blood.Book, batch: xlsx_blood.Batch, i: u64) -> str {
+///     if batch.kinds[i] & 127 == 2 { book.shared_text(batch.values[i].to_u64()).to_owned() } else { "" }
+/// }
+/// ```
+pub fn Book.shared_text(b: Book, number: u64) -> view str { if number < text_count(b.texts) { text_at(b.texts, number) } else { "" } }

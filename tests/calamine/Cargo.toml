@@ -1,0 +1,10 @@
+# A second reader of workbooks, which shares no code with this repository. `tests/cells.test.ts` compares the two.
+[package]
+name = "second-reader"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+calamine = "=0.40.0"

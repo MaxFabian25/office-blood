@@ -1,0 +1,110 @@
+namespace xlsx_blood
+
+test "a format shows a date when it has a day, a month or an hour in it" {
+    for code in ["yyyy\\-mm\\-dd", "m/d/yyyy", "d-mmm-yy", "mmmm", "MMM-YY", "[$-409]d mmmm yyyy;@", "[$-F800]dddd, mmmm dd, yyyy", "[Red]dd/mm", "yyyy", "ddd", "YYYY", "DD"] { assert shows(code) == .Date }
+    for code in ["h:mm", "h:mm:ss AM/PM", "mm:ss.0", "H:MM", "[$-409]h:mm\\ AM/PM;@", "ss", "h \"o'clock\""] { assert shows(code) == .Time }
+    for code in ["m/d/yyyy h:mm", "yyyy\\-mm\\-dd\\Thh:mm:ss", "d h"] { assert shows(code) == .DateAndTime }
+    for code in ["[h]:mm", "[hh]:mm:ss", "[mm]:ss", "[SS].00", "[m]", "0;[Red]0"] { assert (shows(code) == .Elapsed) == (code != "0;[Red]0") }
+}
+
+test "letters that stand for themselves are no date" {
+    for code in [
+        "General", "0", "#,##0.00", "0.00E+00", "0\\ \"days\"", "\"yyyy-mm-dd\"", "\\d\\m\\y0", "[Red]0", "[$$DKK]\\ 0", "[$$kr-406] #,##0", "_d0_y", "*d0", "@", "", "\"unfinished yyyy",
+        "[unfinished yyyy", "0.0;d", "[<=9]0;yyyy", "\\", "_", "[]0", "[x]0",
+    ] { assert shows(code) == .Number }
+}
+
+test "the numbers of built-in formats mean what Excel shows" {
+    // From a file with 90 styles that an American Excel opened.
+    for id in 0u32..100 {
+        let expected: Shows = if (id >= 14 && id <= 17) || (id >= 27 && id <= 31) || id == 36 || (id >= 50 && id <= 58) || (id >= 71 && id <= 75) { .Date }
+            else if (id >= 18 && id <= 21) || (id >= 32 && id <= 35) || id == 45 || id == 47 || id == 76 || id == 77 || id == 79 || id == 81 { .Time }
+            else if id == 22 || id == 78 { .DateAndTime } else if id == 46 || id == 80 { .Elapsed } else { .Number }
+        assert shows(built_in(id) ?? "") == expected
+    }
+    assert built_in(0) == .Some("General") && built_in(14) == .Some("m/d/yyyy") && built_in(49) == .Some("@")
+    assert built_in(23).is_none() && built_in(63).is_none() && built_in(82).is_none() && built_in(164).is_none()
+}
+
+/// What Excel said about a file with each of these formats. It opened the first ones, and repaired the others.
+const TAKEN: [str; 332] = [
+    "foo", "[Red]0", "[red]0;[blue]-0", "0;0;0;@", "0.00 kr", "0.00 \"kr\"", "#,##0.00 €", "€0", "0 %", "dd/mm/yyyy",
+    "dd.mm.yyyy hh:mm", "[$$-406]d. mmmm yyyy", "[$$kr-406] #,##0", "0,0", "0.0.0", "##0.0E+0", "@@", "@ \"x\"", "General",
+    "general", "GENERAL", "General \"x\"", "", "  ", "0*x", "yyyy", "åååå", "tt:mm", "hh:mm:ss.000", "[hh]:mm", "[s]",
+    "[mmm]", "AM/PM", "h AM/PM", "h A/P", "0 / 0", "?/?", "# ?/16", "0-00", "(0)", "{0}", "0!", "0a", "0c", "0k", "0x",
+    "0z", "e", "b", "g", "gg", "r", "s", "0'", "0~0", "0^0", "<0", "=0", "[>100]0;0", "[>100]0;[<5]0;0", "[Color5]0",
+    "[color 5]0", "xxxxxxxxxx", "0\n0", "0\"a\"\"b\"", "0;;;", "\u{a0}0", "#,##0.00_);[Red](#,##0.00)", "_(* #,##0_)",
+    "0 °", "0 \u{2009}x", "mm:ss.0", "00-00-00", "T", "0T", "Y", "€ 0", "kr. 0", "0,-", "0,-;-0,-", "£0", "¥0", "$$0",
+    "¢0", "0+", "+0", "-0", "0:", "0&", "0 'x'", "0f", "0i", "0j", "0l", "0o", "0p", "0q", "0r", "0t", "0u", "0v", "0w",
+    "yyyy-a", "yyyy-b", "yyyy-c", "yyyy-d", "yyyy-e", "yyyy-f", "yyyy-g", "yyyy-h", "yyyy-i", "yyyy-j", "yyyy-k", "yyyy-l",
+    "yyyy-m", "yyyy-o", "yyyy-p", "yyyy-q", "yyyy-r", "yyyy-s", "yyyy-t", "yyyy-u", "yyyy-v", "yyyy-w", "yyyy-x", "yyyy-y",
+    "yyyy-z", "A 0", "C 0", "F 0", "I 0", "J 0", "K 0", "L 0", "O 0", "P 0", "Q 0", "R 0", "T 0", "U 0", "V 0", "W 0",
+    "X 0", "Z 0", "@a", "@c", "@f", "@i", "@j", "@k", "@l", "@o", "@p", "@q", "@r", "@t", "@u", "@v", "@w", "@x", "@z",
+    "0.00 kr.", "0.0x", "0 \\m", "0 \"m\"", "mm:ss.00", "mm:ss.000", "ss.0", "h.0", "yyyy.0", "yyyy-mm-dd.000", "s.0;0",
+    "0;yyyy", "yyyy;0", "General;General", "General m", "#", "?", "0,", "0,,", "0,,.0", "0.", "0.,0", ".0", ".", "0%",
+    "%0", "1/0", "0 1/0", "0/1", "# ?/10", "# ?/7", "123", "1", "12-34", "0 12", "5E+0", "0E+0", "0E-0", "[Red]",
+    "[Red][>1]0", "[>1][Red]0", "[=1]0", "[<>1]0", "[>=1.5]0", "[<-1]0", "[<= 5]0", "[>1E+3]0", "[>1]0;[>2]0", "[$$]0", "[$$-]0",
+    "[$$-409]", "[$$€-2]0", "[$$-F800]dddd, mmmm dd, yyyy", "[$$-zz]0", "[$$-en-US]0", "[$$€]0", "[h]", "[H]:MM", "[hhh]",
+    "[Magenta]0", "[black]0", "[White]0", "[Cyan]0", "[Yellow]0", "[Green]0", "[Color 56]0", "[Color56]0", "[DBNum1]0",
+    "[DBNum1][$$-804]General", "0]", "]", "am/pm", "a/p", "h a/p", "h AM", "AP", "A/P/M", "am/", "h:mm am/pm", "\"a\"",
+    "\"\"0", "0* ", "_ 0_ ", "* 0* ", "0* * ", "d d", "ddddd", "mmmmm", "mmmmmm", "yyyyy", "yyy", "yy", "y", "hhh", "sss",
+    "dddddddd", "0\t0", "0\u{a0}0", "0\u{2009}0", ";;;", ";", ";;", "0;", "bbbb", "gggee", "ggge\"年\"m\"月\"d\"日\"", "aaaa",
+    "aaa", "ww", "q", "å", "0 €", "0 ’", "0 “x”", "0 😀", "\"a\"0\"a\"0\"a\"0\"a\"0\"a\"0",
+    "\"a\"0\"a\"0\"a\"0\"a\"0\"a\"0\"a\"0\"a\"0\"a\"0\"a\"0\"a\"0", "0-0-0-0-0-0-0-0-0-0-", "0 0 0 0 0 0 0 0 0 0 ",
+    "[DBNum2]0", "[DBNum3]0", "[DBNum4]0", "[>1]0;0;0;@", "[>1]0;[>2]0;0;@", "[>1]0;[>2]0;@", "yyyy;yyyy;yyyy;@",
+    "0.0E+0 0", "0.0E+0.0", "#E+#", "yyyy.0.0", "ss.0 ss.0", "0\u{7f}0", "Generals", "a/p a/p", "am/pm am/pm h",
+    "[Red]General", "[Red]@", "General;@", "[$$-409]h:mm AM/PM;@", "[$$-1010409]0", "%", "0\\😀", "[$$\"]0", "[Red ]0",
+    "0E+ 0", "0E+.0", "0E+1", "[$$a;b]0", "0;@", "0;0;@", "0;General;@", "yyyy;@", "s[h]", "ss[mm]", "[ss]s", "m[ss]",
+    "[h]h", "h;[ss]", "AM/PM[h]", "0;[<1]0;0", "[<1]0;[>5]0;0;@", "[$$-409A0409]0", "[$$-x-sysdate]0", "[$$€ -409]0", "[$$1-409]0",
+    "[Red][$$€]0", "[Red][DBNum1]0", "[>1][Red][DBNum1][$$€]0", "yyyy\"%\"", "[>1]yyyy", "[>1]General",
+]
+const REPAIRED: [str; 177] = [
+    "yyyy-mm-dd [", "[Rød]0", "\"open", "0;0;0;0;0", "0 m", "0E0", "0E+", "Standard", "\\", "0\\", "*", "0*", "_", "0_",
+    "hh:mm:ss.0000", "0:00", "0b", "0n", "[>100]0;[<5]0;[=7]0", "[Color57]0", "0 d", "0 h", "0/", "0d", "0e", "0g", "0h",
+    "0m", "0s", "0y", "yyyy-n", "B 0", "D 0", "E 0", "G 0", "H 0", "M 0", "N 0", "S 0", "Y 0", "@b", "@d", "@e", "@g",
+    "@h", "@m", "@n", "@s", "@y", "#,##0 stk", "0 km", "0 kg", "0 cm", "0 m2", "0.0 mio.", "0 USD", "DKK 0", "EUR 0.00",
+    "0 pcs", "yyyy 0", "0 yyyy", "@;0", "0;@;0", "0;0;@;0", "@;@", "General 0", "0 General", "0/0/0", "# 0/a", "yyyy1",
+    "0e+0", "0E+0E+0", "E+0", "E", "0 E", "[Red][Blue]0", "[>1]0;[>2]0;0;0", "[hm]", "[h]0", "[y]", "[d]", "[Color0]0",
+    "[ENG]0", "[~buddhist]yyyy", "[x]0", "[]0", "0[", "[Red", "AM/PM 0", "0\"", "0;0;0;0;", "0;;;;", ";;;;",
+    "0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-0-", "[DBNum5]0", "[DBNum0]0", "General 1", "General @", "@ General", "1 yyyy",
+    "h:mm 24", "[>1]0;0;0;0", "0/0 0/0", "0 / 0 / 0", "0 x/x", "x/x", "yyyy/0", "0 h\\:mm", "0:0", "h:0", "0.0:0",
+    "\"a\":0", "0E-", "E-0", "yyyy.0000", "ss.0 0", "ss,0", ".0 ss", "0\u{1}0", "GeneralGeneral", "@%", "0 _", "[ Red]0",
+    "@;0;0;0", "0E+x", "0E-a", "@.", ".@", "[=E+]0", "[>1E]0", "[>1E+]0", "h[ss]", "hh[h]", "s[ss]",
+    "[h][ss]", "h:mm:[ss]", "h\\-[h]", "[h] AM/PM", "0;0;[<1]0", "0;[<1]0;[>5]0", "0;0;0;[<1]@", "[$$--409]0", "[$$€--409]0",
+    "[$$-€]0", "[$$€-é]0",
+    "[>1][<5]0", "[>1][>1]0", "[=1][Red][<5]0", "[$$€][$$kr]0", "[$$-409][$$-406]0", "[$$€-409][$$-406]yyyy", "[$$€]0[$$kr]",
+    "[DBNum1][DBNum2]0", "[DBNum1][DBNum1]0", "[DBNum1]0[DBNum2]", "yyyy%", "%yyyy", "h%", "[h]%", "d %", "[>1]@", "@[>1]",
+    "[>1]\"x\"@", ".yyyy", ".h", ". yyyy", ".mm:ss", ".General", "\"a\".yyyy", ".\"a\"yyyy", "[colo€5]0", "[colo€]0",
+    "[colé5]0", "[colö5]0", "[€]0", "[>1]0;[<5][>7]0;0", "%@",
+]
+
+test "a format is refused when Excel would repair it, and only then" {
+    let wrong = ""
+    for code in TAKEN { if format_fault(code) is .Some(what) { wrong.push("$code is taken by Excel: $what\n") } }
+    for code in REPAIRED { if format_fault(code).is_none() { wrong.push("$code is repaired by Excel\n") } }
+    assert wrong == ""
+}
+
+fn letter(code: u32) -> str { let out = std.bytes.Bytes.new(); let _ = out.push_scalar(code); out.into_str_lossy() }
+
+test "a letter that reads like one of a date needs quotation marks" {
+    assert format_fault("0 é") == .Some("é reads like a letter of a date to it")
+    for code in ["é", "0 É", "ñ0", "yyyyđ", "0ḿ", "0ℎ", "0ⓢ", "aĚ"] { assert format_fault(code).is_some() && format_fault("0 \"$code\"").is_none() }
+    for code in ["0 å", "0 ö", "0 Ü", "0 ß", "0 č", "0 zł", "0 ж", "0 α", "0 年", "0 ₂", "0ｅ", "0\\é", "0_é"] { assert format_fault(code).is_none() }
+    // The first and the last of each run are in it, and what stands between two runs is not.
+    let runs = LIKE_A_DATE
+    for i in 0..runs.len() {
+        assert runs[i].0 <= runs[i].1 && (i == 0 || runs[i - 1].1 + 1 < runs[i].0)
+        assert is_like_a_date(letter(runs[i].0), runs) && is_like_a_date(letter(runs[i].1), runs) && !is_like_a_date(letter(runs[i].1 + 1), runs)
+    }
+}
+
+test "a format has room for as much as Excel gives it" {
+    let texts = "\"a\"0"
+    for (code, fits) in [("\"${"a".repeat(122)}\"0", true), ("\"${"a".repeat(123)}\"0", false), ("0;\"${"b".repeat(100)}\";\"${"c".repeat(100)}\"", false), (texts.repeat(16), true), (texts.repeat(17), false),
+        ("\"a\"".repeat(60), true), ("\"a\"".repeat(64), false), ("0-".repeat(16), true), ("0-".repeat(17), false), ("0_(".repeat(16), true), ("0_(".repeat(17), false), ("x".repeat(83), true), ("x".repeat(84), false),
+        ("0${"x".repeat(82)}", true), ("0${"x".repeat(83)}", false), ("0${"\\x".repeat(82)}", true), ("0${"\\x".repeat(83)}", false), ("0${"€".repeat(82)}", true), ("0${"€".repeat(83)}", false),
+        ("0${"_(".repeat(82)}", true), ("0${"_(".repeat(83)}", false), ("0${"😀".repeat(41)}", true), ("0${"😀".repeat(42)}", false), ("0${"\"a\"".repeat(61)}", true), ("0${"\"a\"".repeat(62)}", false), ("0".repeat(255), true), ("0".repeat(256), false)] {
+        assert format_fault(code).is_none() == fits
+    }
+}

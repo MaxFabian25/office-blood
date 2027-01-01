@@ -1,0 +1,10 @@
+{
+  "files": ["tests/**/*.test.ts"],
+  "run": "bun run test:files",
+  "select": "bun --no-env-file scripts/affected.ts",
+  "also": {
+    "blood": "bun run test:blood",
+    "full sizes": "bun run test:full"
+  },
+  "daily": ["full sizes"]
+}

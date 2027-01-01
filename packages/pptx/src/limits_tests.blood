@@ -1,0 +1,478 @@
+/// What a file can make its reader do again and again.
+namespace pptx_blood
+
+test "an address that many words share is counted each time" {
+    let words = ""
+    for _ in 0..100 { words.push("<a:p>${linked("r:id=\"rId2\"")}</a:p>") }
+    let address = "https://example.com/${"0123456789".replace("0", "0123456789")}"
+    let file = deck_file(Made { pages: [Page { shapes: sp("A", words), links: [("hyperlink", address.clone())] }] })
+    assert whole(file, Limits { repeated: 100 * address.len(), ..Limits {} }) == "read"
+    assert whole(file, Limits { repeated: 100 * address.len() - 1, ..Limits {} }) == "TOO_LARGE: This call would write or repeat more than ${opc.grouped(100 * address.len() - 1)} bytes, and it got as far as ppt/slides/slide1.xml. `Limits.repeated` allows more."
+}
+
+test "a chart that many frames show is read once and counted each time" {
+    let frames = ""
+    for _ in 0..50 { frames.push(chart_frame("rId2")) }
+    let file = deck_file(Made { pages: [Page { shapes: frames, links: [("chart", "ppt/charts/chart1.xml")] }], parts: [chart_part("ppt/charts/chart1.xml", "<c:barChart>${ser(0, "A", "", "1,2,3")}</c:barChart>")] })
+    assert whole(file, Limits {}) == "read"
+    assert whole(file, Limits { repeated: 5000, ..Limits {} }).starts_with("TOO_LARGE")
+}
+
+test "a chart that many slides share counts for each slide after the first, and a layout doesn't" {
+    let pages: Vec<Page> = []
+    for _ in 0..11 { pages.push(Page { shapes: chart_frame("rId2"), links: [("chart", "ppt/charts/chart1.xml")] }) }
+    let chart = chart_part("ppt/charts/chart1.xml", "<c:barChart>${ser(0, "A", "", "1,2,3")}</c:barChart>")
+    let file = deck_file(Made { pages, parts: [chart.clone()] })
+    assert whole(file, Limits { repeated: 10 * chart.xml.len(), ..Limits {} }) == "read"
+    assert whole(file, Limits { repeated: 10 * chart.xml.len() - 1, ..Limits {} }) == "TOO_LARGE: The slides of this deck stand in its list or share notes and charts so often that reading each slide would unpack more than ${opc.grouped(10 * chart.xml.len() - 1)} bytes again. `Limits.repeated` allows more."
+}
+
+test "the places of all layouts count together" {
+    let place = "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"12345678\"/><p:cNvSpPr/><p:nvPr><p:ph idx=\"1\"/></p:nvPr></p:nvSpPr></p:sp>"
+    let file = deck_file(Made { pages: [Page {}], layouts: [("1234", place.clone()), ("1234", "$place$place")] })
+    assert whole(file, Limits { repeated: 3 * 136 + 8, ..Limits {} }) == "read"
+    assert whole(file, Limits { repeated: 3 * 136 + 7, ..Limits {} }).starts_with("TOO_LARGE: This call would write or repeat more than 415 bytes, and it got as far as ppt/slideLayouts/slideLayout2.xml.")
+}
+
+test "a new shape in a place compares each of the slide with each of the layout, and that is counted" {
+    let place = "<p:sp><p:nvSpPr><p:cNvPr id=\"2\"/><p:cNvSpPr/><p:nvPr><p:ph idx=\"1\"/></p:nvPr></p:nvSpPr></p:sp>"
+    let shapes = place.replace("idx=\"1\"", "idx=\"7\"").repeat(200)
+    // How many elements the call has to be allowed, for a layout with so many places.
+    let needed: Vec<u64> = []
+    for count in [20u64, 40] {
+        let file = deck_file(Made { pages: [Page { shapes: shapes.clone() }], layouts: [("L", place.repeat(count))] })
+        let (low, high): (u64, u64) = (0, 40000)
+        while low < high {
+            let d = open_file(file)
+            let middle = (low + high) / 2
+            d.limits.elements = middle
+            let out = put(mut d, NewShape { place: .Some(d.layouts()[0].places[3].id), ..shape("X", .Text(Text.plain("x"))) })
+            assert out == "" || out.replace("With this change, nobody could read slide 1 any more. ", "").starts_with("TOO_LARGE: This call has to look through more than ${opc.grouped(middle)} elements and attributes, and it got as far as ppt/")
+            if out == "" { high = middle } else { low = middle + 1 }
+        }
+        needed.push(low)
+    }
+    // Reading twenty more places takes 180 of them, and comparing them 750.
+    assert needed[1] - needed[0] >= 900 && needed[1] - needed[0] < 1100
+}
+
+test "a small host gets smaller limits" {
+    let small = Limits.worker()
+    let usual = Limits {}
+    assert small.repeated < usual.repeated && small.chart_cells < usual.chart_cells && small.xml_bytes < usual.xml_bytes && small.relation_bytes < usual.relation_bytes && small.elements < usual.elements
+    assert small.package.file_bytes == opc.Limits.worker().file_bytes && small.package.whole_bytes < usual.package.whole_bytes && small.package.elements < usual.package.elements
+}
+
+fn with_name(length: u64) -> Vec<u8> { deck_file(Made { pages: [Page { shapes: sp("A", p("a")) }], parts: [Extra { name: "ppt/${"n".repeat(length - 4)}", content: "a/b", xml: "", from: SLIDE, kind: "a" }] }) }
+
+test "the name of a part has a limit" {
+    assert whole(with_name(1024), Limits {}) == "read"
+    assert whole(with_name(1025), Limits {}) == "TOO_LARGE: The name of a part has 1,025 bytes, ${opc.short("ppt/${"n".repeat(1021)}")}. This package takes up to 1,024."
+}
+
+test "a long folder counts for each relation that its list has room for" {
+    // A short target leads to a part with the whole name of the folder.
+    let names: u64 = 0
+    let folder = "f".repeat(900)
+    let extras = [Extra { name: "ppt/$folder/$i.xml", content: "a/xml", xml: "<a/>", from: if i == 0 { SLIDE } else { "ppt/$folder/${i - 1}.xml" }, kind: "a" } for i in 0..12]
+    let file = deck_file(Made { pages: [Page { shapes: sp("A", p("a")) }], parts: extras })
+    let package = opc.Package.open(file.clone(), opc.Limits {})?
+    for part in package.parts() { if part.extension() == "rels" { names += package.size(part)? / 26 * part.text().len() } }
+    assert whole(file, Limits { relation_bytes: names / 4, ..Limits {} }) == "read"
+    assert whole(file, Limits { relation_bytes: names / 4 - 1, ..Limits {} }).ends_with(" The folders in this file have such long names that its relations can stand for more than ${opc.grouped((names / 4 - 1) * 4)} bytes of names. `Limits.relation_bytes` allows four times as many as it has itself.")
+}
+
+test "a part and all XML together may be only so long" {
+    let file = deck_file(Made { pages: [Page { shapes: sp("A", p("a")) }, Page { shapes: sp("A", p("b".repeat(3000))) }], parts: [Extra { name: "ppt/media/drawing.svg", content: "image/svg+xml", xml: "s".repeat(100000), from: SLIDE, kind: "image" }] })
+    let package = opc.Package.open(file.clone(), opc.Limits {})?
+    let (all, relations): (u64, u64) = (0, 0)
+    // A picture is no XML that anybody here reads.
+    for part in package.parts() { if part.extension() != "svg" { all += package.size(part)? }; if part.extension() == "rels" { relations += package.size(part)? } }
+    assert whole(file, Limits { relation_bytes: relations, ..Limits {} }) == "read"
+    assert whole(file, Limits { relation_bytes: relations - 1, ..Limits {} }).ends_with(" The lists of relations in this file unpack to more than ${opc.grouped(relations - 1)} bytes, the limit for all of them.")
+    assert whole(file, Limits { xml_bytes: all, ..Limits {} }) == "read"
+    assert whole(file, Limits { xml_bytes: all - 1, ..Limits {} }).ends_with(" The XML in this file unpacks to more than ${opc.grouped(all - 1)} bytes, the limit for all of it.")
+    let long = package.size(part_of("ppt/slides/slide2.xml"))?
+    assert whole(file, Limits { package: opc.Limits { whole_bytes: long, ..opc.Limits {} }, ..Limits {} }) == "read"
+    assert whole(file, Limits { package: opc.Limits { whole_bytes: long - 1, ..opc.Limits {} }, ..Limits {} }) == "TOO_LARGE: ppt/slides/slide2.xml unpacks to ${opc.grouped(long)} bytes. The limit for reading it is ${opc.grouped(long - 1)}."
+    // A change can't make a part longer than that either.
+    let d = open_file(file)
+    d.limits.package.whole_bytes = long
+    let out = answer(mut d, .Words(0, "x".repeat(3001)))
+    assert out.starts_with("TOO_LARGE: With this change, ppt/slides/slide1.xml would have ") && out.ends_with(" bytes. `Limits.package.whole_bytes` allows ${opc.grouped(long)} for one part.") && words_on(d, 0) == "a"
+    // Nor give it more elements.
+    let d = open_file(file)
+    d.limits.package.elements = elements_of(file, SLIDE) + 5
+    assert answer(mut d, .Words(0, "1\n2\n3")) == "TOO_LARGE: With this change, ppt/slides/slide1.xml would have more than ${opc.grouped(elements_of(file, SLIDE) + 5)} elements and attributes. `Limits.package.elements` allows that many for one part."
+    assert words_on(d, 0) == "a" && answer(mut d, .Words(0, "1\n2")) == ""
+}
+
+test "one call looks through so many elements, in all parts that it reads, and what it gives back counts ten times" {
+    let made = Made { pages: [Page { shapes: "${sp("A", "<a:p><a:br/><a:r><a:t>x</a:t></a:r></a:p><a:p/>")}${table("<a:tr><a:tc/><a:tc/></a:tr>")}" }, Page { shapes: "${sp("A", p("y"))}<p:sp/>" }] }
+    let file = deck_file(made)
+    let d = open_file(file)
+    let (first, second) = (elements_of(file, SLIDE), elements_of(file, "ppt/slides/slide2.xml"))
+    // Two shapes, two paragraphs, two pieces, a row and two cells. Going from one element to the next takes a little more.
+    d.limits.elements = first + 9 * 10
+    assert reading(d, 0) == "TOO_LARGE: This call has to look through more than ${opc.grouped(first + 90)} elements and attributes, and it got as far as ppt/slides/slide1.xml. `Limits.elements` allows more."
+    d.limits.elements += 20
+    assert reading(d, 0) == "read"
+    // Filling in goes through both slides, and gives nothing back.
+    d.limits.elements = first + second
+    assert answer(mut d, .Fill("q", "z")).contains("it got as far as ppt/slides/slide2.xml")
+    d.limits.elements += 20
+    assert answer(mut d, .Fill("q", "z")) == ""
+    // What it changes is read again.
+    d.limits.elements = 2 * first + second
+    assert answer(mut d, .Fill("x", "z")).starts_with("TOO_LARGE: This call has to look through more than")
+    d.limits.elements += 20
+    assert answer(mut d, .Fill("x", "z")) == "" && words_on(d, 1) == "y|"
+}
+
+test "the elements of the notes count for the slide that shows them" {
+    let body = sp("N", p("1").repeat(5)).replace("<p:nvPr/>", "<p:nvPr><p:ph type=\"body\"/></p:nvPr>")
+    let file = deck_file(Made { pages: [Page { shapes: sp("A", p("a")), links: [("notesSlide", NOTES)] }], parts: [notes_page(body)] })
+    let all = elements_of(file, SLIDE) + elements_of(file, "ppt/notesSlides/notesSlide1.xml")
+    // A shape, a paragraph and a piece on the slide, and five of the last two in the notes.
+    let d = open_file(file)
+    d.limits.elements = all + 13 * 10
+    assert reading(d, 0).contains("it got as far as ppt/notesSlides/notesSlide1.xml")
+    d.limits.elements += 30
+    assert reading(d, 0) == "read"
+    d.limits.elements = elements_of(file, SLIDE) + 60
+    assert reading(d, 0).contains("it got as far as ppt/notesSlides/notesSlide1.xml")
+}
+
+fn elements_of(file: Vec<u8>, part: str) -> u64 { match try opc.Tree.read(part_of(part), std.bytes.of_str(part_text(file, part)), opc.Spaces.new(), opc.Limits {}) { .Ok(t) => t.count(), .Err(_) => 0 } }
+
+/// `read`, or why a slide can't be read.
+fn reading(d: Deck, slide: u64) -> str {
+    try { let _ = d.read(d.slides()[slide])?; "read" } catch { FileRefusal { code, message, .. } => "${code.name()}: $message", ChangeRefusal { code, message, .. } => "${code.name()}: $message" }
+}
+
+test "the numbers that a chart only says it has count too" {
+    let series = "<c:ser><c:val><c:numLit><c:ptCount val=\"40000\"/></c:numLit></c:val></c:ser>"
+    let frames = ""
+    let (links, parts): (Vec<(str, str)>, Vec<Extra>) = ([], [])
+    for i in 0..10 {
+        frames.push(chart_frame("rId${i + 2}"))
+        links.push(("chart", "ppt/charts/chart$i.xml"))
+        parts.push(chart_part("ppt/charts/chart$i.xml", "<c:barChart>$series</c:barChart>"))
+    }
+    let file = deck_file(Made { pages: [Page { shapes: frames, links }], parts })
+    assert whole(file, Limits { elements: 805000, ..Limits {} }) == "read"
+    assert whole(file, Limits { elements: 800000, ..Limits {} }).starts_with("TOO_LARGE: This call has to look through more than 800,000 elements")
+}
+
+test "a deck that holds little unpacked gives the same file" {
+    let pages: Vec<Page> = []
+    for i in 0..4 { pages.push(Page { shapes: sp("A", p("$i x ${"long ".repeat(200)}")) }) }
+    let file = deck_file(Made { pages })
+    let files: Vec<Vec<u8>> = []
+    // One slide has more than 1,500 bytes, and filling in writes 1,000 of them again. So with the second limit no slide stays unpacked, and
+    // with the third every other one.
+    for repeated in [67108864u64, 1100, 5000] {
+        let d = open_file(file)
+        d.limits.repeated = repeated
+        let slides = d.slides()
+        let found: u64 = 0
+        if repeated == 1100 { for slide in slides { found += d.fill(.Some(slide), "x", "y")? } } else { found = d.fill(.None, "x", "y")? }
+        assert found == 4
+        assert answer(mut d, .Next(.Some(.Fade))) == "" && answer(mut d, .Words(0, "new")) == ""
+        let copy = d.copy_slide(slides[2])?
+        d.delete_slide(slides[1])?
+        assert d.fill(.Some(copy), "y", "z")? == 1
+        let held: u64 = 0
+        for part in d.open.keys_view() { held += (d.open.lookup(part) ?? []).len() }
+        assert d.open_bytes == held && held <= repeated
+        let a = saved(move d)
+        assert titles(a.deck).starts_with("new2 y long ") && titles(a.deck).contains("2 z long ") && titles(a.deck).contains("3 y long ")
+        files.push(a.file.clone())
+    }
+    assert files[1] == files[0] && files[2] == files[0]
+}
+
+test "of the parts that wait for the end of a change, those beyond the limit are packed" {
+    let d = open_file(two_pages())
+    d.limits.repeated = 25
+    let done = Waiting { all: [], plain: 0 }
+    for slide in d.slides() { for _ in 0..2 { wait(mut d, mut done, Changed { part: slide.part, form: .Plain(b"0123456789".to_vec()), unused: [] })? } }
+    assert [c.form is .Plain(_) for c in done.all] == [true, true, false, false]
+}
+
+test "a part that waited packed takes the place of what the deck held of it" {
+    let d = open_file(deck_file(Made { pages: [Page { shapes: sp("A", p("one x")) }, Page { shapes: sp("A", p("two")) }] }))
+    d.set_text(slide_of(d, 1).shapes[0].id, "new x")?
+    // No slide is as short as that.
+    d.limits.repeated = 600
+    assert d.fill(.None, "x", "y")? == 2 && d.open_bytes == 0
+    assert words_on(d, 0) == "one y" && words_on(d, 1) == "new y" && words_on(saved(move d).deck, 1) == "new y"
+}
+
+test "what an SVG adds to each fill of one picture is counted" {
+    let blips = "<a:blip r:embed=\"rId2\"/>".repeat(50)
+    let svg = std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+    let made = with_pictures([blips])
+    // For each fill, the ID of its picture and the list with the SVG.
+    let added = "rId3".len() + "<a:extLst>${svg_xml(own_pen(open_made(made)), "rId4")}</a:extLst>".len()
+    for (limit, expected) in [(50 * added, true), (50 * added - 1, false)] {
+        let d = open_made(made)
+        d.limits.repeated = limit
+        let out = answer(mut d, .Picture(0, svg.clone()))
+        assert if expected { out == "" } else { out.starts_with("TOO_LARGE: This call would write or repeat more than") }
+    }
+}
+
+test "a cell that a call doesn't reach within its limit isn't called missing" {
+    let d = open_file(deck_file(one("")))
+    let _ = d.add_shape(d.slides()[0], shape("G", table_of(40, 1, "c")))?
+    let file = saved(move d).file
+    let first = open_file(file)
+    let cells = first_slide(first).shapes[0].id
+    // From here on, the whole slide can be read, but the way to the last row takes more.
+    let most = xml_of(first, new_budget(first.limits), part_of(SLIDE))?.t.count()
+    let tried: u64 = 0
+    loop {
+        let d = open_file(file)
+        d.limits.elements = most + tried
+        let said = try { d.set_cell(cells, 39, 0, "x")?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+        if said == "" { break }
+        assert said.starts_with("This call has to look through more than ${opc.grouped(most + tried)} elements")
+        tried += 1
+    }
+    assert tried > 2
+}
+
+test "a drawing is measured, or the call is refused" {
+    let svg = std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"10\">${"<g/>".repeat(300)}</svg>")
+    let zero = Length.emu(0) ?? fail refuse_change(.OutOfRange, .None, "", "")
+    let side = Length.emu(1000) ?? fail refuse_change(.OutOfRange, .None, "", "")
+    let (files, refused): (Vec<Vec<u8>>, u64) = ([], 0)
+    for limit in [100u64, 200, 300, 330, 400, 500, 600, 700, 900, 4000000] {
+        let d = open_file(deck_file(one("")))
+        let slide = d.slides()[0]
+        d.limits.elements = limit
+        let picture: Option<MediaId> = try { .Some(d.add_picture(svg)?) } catch { FileRefusal { message, .. } => { assert message.starts_with("This call has to look through more than"); .None }, ChangeRefusal { .. } => .None }
+        d.limits.elements = 4000000
+        let .Some(picture) = picture else { refused += 1; continue }
+        let _ = d.add_shape(slide, NewShape { name: "P", description: .Decorative, area: Area.of(zero, zero, side, side), holds: .Picture { picture } })?
+        files.push(saved(move d).file.clone())
+    }
+    assert refused > 0 && files.len() > 1 && part_text(files[0], SLIDE).contains("<a:srcRect l=\"37500\" t=\"0\" r=\"37500\" b=\"0\"/>")
+    for file in files { assert file == files[0] }
+}
+
+test "a copy that would take all relation lists past relation_bytes is refused when made, and the deck reopens" {
+    let links: Vec<(str, str)> = [("hyperlink", "https://example.com/${"a".repeat(80)}/$i") for i in 0..8]
+    let file = deck_file(Made { pages: [Page { shapes: sp("A", p("a")), links }] })
+    // Measure total relation_bytes after one copy.
+    let probe = Deck.open(file.clone(), Limits {})?
+    let _ = probe.copy_slide(probe.slides()[0])?
+    let after = probe.finish(.AsItWas)?.file
+    let p = opc.Package.open(after, opc.Limits {})?
+    let rel_bytes: u64 = 0
+    for part in p.parts() { if part.extension() == "rels" { rel_bytes += p.size(part)? } }
+    // At exact limit: 1st copy succeeds, 2nd copy is refused, and finish reopens with the same limits.
+    let at = Limits { relation_bytes: rel_bytes, ..Limits {} }
+    let d = Deck.open(file.clone(), at.clone())?
+    let _ = d.copy_slide(d.slides()[0])?
+    let second = try { let _ = d.copy_slide(d.slides()[0])?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+    assert second.contains("The lists of relations in this file unpack to more than")
+    assert d.slides().len() == 2
+    let saved_file = d.finish(.AsItWas)?.file
+    let reopened = Deck.open(saved_file, at)?
+    assert reopened.slides().len() == 2
+    // One byte below: 1st copy is refused immediately and deck reopens unchanged.
+    let under = Limits { relation_bytes: rel_bytes - 1, ..Limits {} }
+    let d2 = Deck.open(file, under.clone())?
+    let first = try { let _ = d2.copy_slide(d2.slides()[0])?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+    assert first.contains("The lists of relations in this file unpack to more than")
+    let reopened2 = Deck.open(d2.finish(.AsItWas)?.file.clone(), under)?
+    assert reopened2.slides().len() == 1
+}
+
+test "a held change past xml_bytes, all_bytes or file_bytes is refused at once, and copying past MAX_PART_NAME is refused" {
+    let file = deck_file(Made { pages: [Page { shapes: sp("A", p("a")) }] })
+    let p0 = opc.Package.open(file.clone(), opc.Limits {})?
+    let xml0: u64 = 0
+    for part in p0.parts() { if is_xml(part, p0.content_type(part)) { xml0 += p0.size(part)? } }
+    // Hold reserves xml_bytes before finish.
+    let lim = Limits { xml_bytes: xml0 + 100, ..Limits {} }
+    let d = Deck.open(file.clone(), lim.clone())?
+    let slide = d.slides()[0]
+    let shape = d.read(slide)?.shapes[0].id
+    let too_big = try { d.set_text(shape, "x".repeat(200))?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+    assert too_big.contains("The XML in this file unpacks to more than")
+    // Deck stayed untouched and finishes cleanly under the same limits.
+    let reopened = Deck.open(d.finish(.AsItWas)?.file.clone(), lim)?
+    assert words_on(reopened, 0) == "a"
+    // Copying a part with a 1,024-byte name without digits would make a 1,025-byte name (`x1.xml`), so copy_slide refuses it immediately.
+    let folder = "f".repeat(1014)
+    let long_part = "ppt/$folder/x.xml"
+    assert long_part.len() == 1024
+    let long_file = deck_file(Made { pages: [Page { shapes: sp("A", p("a")) }], parts: [Extra { name: long_part, content: "application/xml", xml: "<x/>", from: SLIDE, kind: "custom" }] })
+    let dl = Deck.open(long_file, Limits {})?
+    let copy_refused = try { let _ = dl.copy_slide(dl.slides()[0])?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+    assert copy_refused.contains("This package takes up to 1,024.")
+    let reopened_long = Deck.open(dl.finish(.AsItWas)?.file.clone(), Limits {})?
+    assert reopened_long.slides().len() == 1
+}
+
+test "a word that gets longer where slides share it doesn't take the deck past what opening it may read again" {
+    for is_twice in [false, true] {
+        let made = full_made()
+        if is_twice { made.pages[0].shapes.push(sp("X", p("{{x}}"))) } else {
+            // Both slides show the notes of the second one.
+            made.pages[0].links.push(("notesSlide", "ppt/notesSlides/notesSlide1.xml"))
+            for part in 0..made.parts.len() { made.parts[part].xml = made.parts[part].xml.replace("Say this", "{{x}}") }
+        }
+        let file = deck_file(made)
+        if is_twice {
+            // The second entry in the list names the first slide too.
+            let d = open_file(file)
+            file = with_part(file, "ppt/presentation.xml", part_text(file, "ppt/presentation.xml").replace("\"${d.slides[1].relation}\"", "\"${d.slides[0].relation}\""))
+        }
+        let long = "y".repeat(3000)
+        let free = Deck.open(file.clone(), Limits {})?
+        assert free.fill(.None, "{{x}}", long)? >= 1
+        let out = free.finish(.AsItWas)?.file
+        let (from, to): (u64, u64) = (0, 1048576)
+        while from < to { let middle = (from + to) / 2; if (try Deck.open(out.clone(), Limits { repeated: middle, ..Limits {} })).is_ok() { to = middle } else { from = middle + 1 } }
+        for (limit, is_taken) in [(from, true), (from - 1, false)] {
+            let d = Deck.open(file.clone(), Limits { repeated: limit, ..Limits {} })?
+            let done: Option<u64> = try d.fill(.None, "{{x}}", long)
+            assert done.is_some() == is_taken
+            assert whole(d.finish(.AsItWas)?.file, Limits { repeated: limit, ..Limits {} }) == "read"
+        }
+    }
+}
+
+/// One call that adds relations or parts.
+fn adding(mut d: Deck, kind: u64) -> str {
+    let link = Look { link: .Some(.Web("https://example.com/new")), ..Look {} }
+    let linked = Text { paragraphs: [Paragraph { pieces: [.Run { text: "a", look: link }] }] }
+    try {
+        let slide = d.slides()[0]
+        match kind {
+            0 => d.set_paragraphs(d.read(slide)?.shapes[0].id, linked)?,
+            1 => { let _ = d.add_shape(slide, shape("X", .Text(linked)))? },
+            2 => d.set_notes(slide, linked)?,
+            3 => { let _ = d.copy_slide(slide)? },
+            4 => { let _ = d.add_slide(NewSlide { layout: d.layouts()[0].id, shapes: [shape("X", .Text(linked.clone()))], notes: .Some(linked), transition: .Some(.Fade) })? },
+            _ => { let picture = d.add_picture(PIXEL)?; for s in d.read(slide)?.shapes { if s.holds is .Picture(_) { d.set_picture(s.id, picture)? } } },
+        }
+        ""
+    } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+}
+
+test "a call that is refused at its last step leaves the deck as it was" {
+    let made = Made { pages: [Page { shapes: "${sp("A", p("one"))}${pic("P", "<a:blip r:embed=\"rId2\"/>")}", links: [("image", "ppt/media/a.png")] }], parts: [image("ppt/media/a.png", "old"), Extra { name: "ppt/theme/theme1.xml", content: "application/vnd.openxmlformats-officedocument.theme+xml", xml: "<a:theme $NAMES/>", from: "ppt/slideMasters/slideMaster1.xml", kind: "theme" }] }
+    let file = deck_file(made)
+    for kind in 0..6u64 {
+        let (from, to): (u64, u64) = (0, 65536)
+        while from < to {
+            let middle = (from + to) / 2
+            let d = Deck.open(file.clone(), Limits {})?
+            if kind == 5 { let _ = d.add_picture(PIXEL)? }
+            d.limits.elements = middle
+            if adding(mut d, kind) == "" { to = middle } else { from = middle + 1 }
+        }
+        assert (kind, from < 65536) == (kind, true)
+        let (d, other) = (Deck.open(file.clone(), Limits {})?, Deck.open(file.clone(), Limits {})?)
+        if kind == 5 { let _ = d.add_picture(PIXEL)?; let _ = other.add_picture(PIXEL)? }
+        d.limits.elements = from - 1
+        assert (kind, adding(mut d, kind) != "") == (kind, true)
+        d.limits.elements = Limits {}.elements
+        assert (kind, std.bytes.eq(d.clone().finish(.AsItWas)?.file, other.clone().finish(.AsItWas)?.file)) == (kind, true)
+        // The same call now makes the same parts as in a deck that never refused it.
+        assert (kind, adding(mut d, kind), adding(mut other, kind)) == (kind, "", "")
+        assert (kind, first_difference(listed_whole(d.finish(.AsItWas)?.file), listed_whole(other.finish(.AsItWas)?.file))) == (kind, "")
+    }
+}
+
+test "a new slide can be read within the limit that it was made within" {
+    let theme = Extra { name: "ppt/theme/theme1.xml", content: "application/vnd.openxmlformats-officedocument.theme+xml", xml: "<a:theme $NAMES/>", from: "ppt/slideMasters/slideMaster1.xml", kind: "theme" }
+    let file = deck_file(Made { pages: [Page { shapes: sp("A", p("one")) }], parts: [theme] })
+    // Reading looks at each of these, and writing them looks at nothing.
+    let words = Text { paragraphs: [Paragraph { pieces: [.Run { text: "a", look: Look { bold: .Some(true), ..Look {} } }] } for _ in 0..200] }
+    let (from, to): (u64, u64) = (0, 1048576)
+    while from < to { let middle = (from + to) / 2; if with_slide(file, words, true, Limits { elements: middle, ..Limits {} }).is_some() { to = middle } else { from = middle + 1 } }
+    let .Some(out) = with_slide(file, words, true, Limits { elements: from, ..Limits {} }) else { assert false; return }
+    assert whole(out, Limits { elements: from, ..Limits {} }) == "read" && with_slide(file, words, true, Limits { elements: from - 1, ..Limits {} }).is_none()
+    // The first notes of a deck come with a master, which the presentation has to list.
+    assert part_text(out, "ppt/presentation.xml").contains("<p:notesMasterIdLst><p:notesMasterId r:id=")
+    // Nobody knows how short XML gets before it is packed. This slide has 11 KB and packs to less than one, so it has to be packed to see that
+    // it fits. The lists of relations count as if they couldn't be packed, and that is the rest.
+    let alone = with_slide(file, words, false, Limits {}) ?? []
+    for (room, fits) in [(alone.len() + 2000, true), (alone.len() - 1, false)] {
+        let limits = Limits {}
+        limits.package.file_bytes = room
+        assert (fits, with_slide(file, words, false, limits).is_some()) == (fits, fits)
+    }
+}
+
+test "the masters count when a change makes the presentation longer" {
+    // One layout is most of what opening the deck looks through.
+    let file = deck_file(Made { pages: [Page { shapes: sp("A", p("one")) }], layouts: [("Large", TITLE_AND_TEXT.repeat(200))] })
+    let out = with_section(file, Limits {}) ?? []
+    let (before, after) = (least_to_open(file), least_to_open(out))
+    assert before < after
+    for (elements, is_taken) in [(after, true), (after - 1, false)] { assert (elements, with_section(file, Limits { elements, ..Limits {} }).is_some()) == (elements, is_taken) }
+}
+
+fn with_section(file: Vec<u8>, limits: Limits) -> Option<Vec<u8>> {
+    try { let d = Deck.open(file.clone(), limits)?; d.start_section(d.slides()[0], "Start")?; d.finish(.AsItWas)?.file.clone() }
+}
+
+fn least_to_open(file: Vec<u8>) -> u64 {
+    let (from, to): (u64, u64) = (0, 1048576)
+    while from < to { let middle = (from + to) / 2; if (try Deck.open(file.clone(), Limits { elements: middle, ..Limits {} })).is_ok() { to = middle } else { from = middle + 1 } }
+    from
+}
+
+fn with_slide(file: Vec<u8>, words: Text, has_notes: bool, limits: Limits) -> Option<Vec<u8>> {
+    try {
+        let d = Deck.open(file.clone(), limits)?
+        let _ = d.add_slide(NewSlide { layout: d.layouts()[0].id, shapes: [shape("X", .Text(words.clone()))], notes: if has_notes { .Some(Text.plain("note")) } else { .None } })?
+        d.finish(.AsItWas)?.file.clone()
+    }
+}
+
+test "a picture whose second form doesn't fit isn't one of the deck" {
+    let file = deck_file(Made { pages: [Page { shapes: sp("A", p("one")) }] })
+    let limits = Limits {}
+    limits.package.parts = opc.Package.open(file.clone(), opc.Limits {})?.parts().len() + 2
+    let d = Deck.open(file, limits)?
+    // An SVG comes with a PNG for older programs, and there is room for one of the two beside the list of types.
+    let first: Option<MediaId> = try d.add_picture(std.bytes.of_str(DRAWN))
+    let again: Option<MediaId> = try d.add_picture(std.bytes.of_str(DRAWN))
+    let png: Option<MediaId> = try d.add_picture(PIXEL)
+    assert (first.is_some(), again.is_some(), png.is_some()) == (false, false, true)
+}
+
+/// The smallest number of elements within which the word on all slides can be filled in, and the file that comes out.
+fn least_to_fill(file: Vec<u8>, text: str, repeated: u64) -> (u64, Vec<u8>) {
+    let (from, to, out): (u64, u64, Vec<u8>) = (0, 1048576, [])
+    while from < to {
+        let middle = (from + to) / 2
+        let done: Option<Vec<u8>> = try { let d = Deck.open(file.clone(), Limits { elements: middle, repeated, ..Limits {} })?; let _ = d.fill(.None, "{{x}}", text)?; d.finish(.AsItWas)?.file.clone() }
+        if done is .Some(new) { to = middle; out = new } else { from = middle + 1 }
+    }
+    (from, out)
+}
+
+test "notes and slides that wait packed are read again before they get longer" {
+    let lines = "a\n".repeat(600)
+    // In the first deck the word is in the notes. In the second each slide is so long that the deck can't hold both of them unpacked, and the one that
+    // waits packed is the longer one.
+    let notes = full_made()
+    for part in 0..notes.parts.len() { notes.parts[part].xml = notes.parts[part].xml.replace("Say this", "{{x}}") }
+    let still = sp("Still", p("s".repeat(60000)))
+    let packed = deck_file(Made { pages: [Page { shapes: still.clone() }, Page { shapes: "$still${sp("A", p("{{x}}"))}" }, Page { shapes: "$still${sp("A", p("{{x}}"))}${sp("B", p("{{x}}"))}" }] })
+    let small: u64 = 100000
+    for (which, file, repeated) in [("notes", deck_file(notes), Limits {}.repeated), ("packed", packed, small)] {
+        let (least, out) = least_to_fill(file, lines, repeated)
+        let state = whole(out, Limits { elements: least, ..Limits {} })
+        assert "$which: $state" == "$which: read"
+    }
+}

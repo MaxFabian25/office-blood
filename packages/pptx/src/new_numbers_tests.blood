@@ -1,0 +1,306 @@
+/// New numbers in charts.
+namespace pptx_blood
+
+const CHART: str = "ppt/charts/chart1.xml"
+
+/// A slide with one chart that has no workbook.
+fn charted(plots: str) -> Made { Made { pages: [Page { shapes: chart_frame("rId2"), links: [("chart", CHART)] }], parts: [chart_part(CHART, plots)] } }
+
+fn whole_numbers(name: str, values: Vec<i64>) -> Series { Series { name: name.clone(), values: [.Some(xlsx_blood.Finite.whole(v)) for v in values] } }
+
+/// Gives the chart of the first slide other numbers, and says what was refused or what the file shows then.
+fn renumbered(made: Made, data: ChartData) -> str {
+    let d = open_made(made)
+    let chart = first_slide(d).shapes[0].id
+    let said = try { d.set_chart(chart, data)?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { code, .. } => code.name() }
+    if said != "" { return said }
+    let shown = first_slide(saved(move d).deck).shapes[0].holds
+    if shown == .Chart(.Some(data.clone())) { "" } else { "another chart" }
+}
+
+test "a chart without a workbook gets other numbers, rows and series" {
+    let bars = "<c:barChart>${ser(0, "North", "Q1,Q2", "1,2")}${ser(1, "South", "Q1,Q2", "3,4")}</c:barChart>"
+    let two: Vec<str> = ["Q1", "Q2"]
+    let three: Vec<str> = ["Q1", "Q2 & Q3", "Q4"]
+    for data in [
+        ChartData.of(two, [whole_numbers("North", [5, 6]), whole_numbers("East", [7, 8])])?,
+        ChartData.of(three, [whole_numbers("North", [5, 6, 7]), whole_numbers("South", [7, 8, 9])])?,
+        ChartData.of(["all"], [whole_numbers("North", [5])])?,
+        ChartData.of(two, [whole_numbers("a", [1, 2]), whole_numbers("b", [3, 4]), whole_numbers("c", [5, 6]), whole_numbers("d", [7, 8])])?,
+        ChartData.of(two, [Series { name: "a", values: [.None, .Some(xlsx_blood.Finite.whole(1))], fill: .Some(.Theme(.Accent2)) }])?,
+    ] { assert renumbered(charted(bars), data) == "" }
+    assert renumbered(charted(bars), ChartData.of([], [])?) == "SERIES_LENGTH"
+    assert renumbered(charted("<c:scatterChart>${ser(0, "a", "1", "2")}</c:scatterChart>"), ChartData.of(["1"], [whole_numbers("a", [1])])?) == "NOT_A_CHART"
+    assert renumbered(one(sp("A", p("w"))), ChartData.of(["1"], [whole_numbers("a", [1])])?) == "NOT_A_CHART"
+}
+
+const WORKBOOK: str = "ppt/embeddings/book1.xlsx"
+
+/// The cells of a list, as a chart names them.
+fn cited(kind: str, cells: str, list: str) -> str { points(kind, list).replace("S!A1", cells) }
+
+/// A series whose name, categories and values stand in one column each. `column` is the letter of it.
+fn cited_ser(order: u64, column: str, name: str, categories: str, values: str) -> str {
+    let last = values.split(",").len() + 1
+    "<c:ser><c:idx val=\"$order\"/><c:order val=\"$order\"/><c:tx>${cited("str", "$SHEET_NAME!$$$column$$1", name)}</c:tx><c:cat>${cited("str", "$SHEET_NAME!$$A$$2:$$A$$$last", categories)}</c:cat><c:val>${cited("num", "$SHEET_NAME!$$$column$$2:$$$column$$$last", values)}</c:val></c:ser>"
+}
+
+/// A deck whose chart has this workbook behind it.
+fn booked(plots: str, book: Vec<u8>) -> Deck {
+    let made = charted("")
+    made.parts = [
+        Extra { name: CHART.clone(), content: CHART_TYPE, xml: "<c:chartSpace $NAMES><c:chart><c:plotArea><c:layout/>$plots</c:plotArea></c:chart><c:externalData r:id=\"rId1\"/></c:chartSpace>" },
+        Extra { name: WORKBOOK.clone(), content: WORKBOOKS[0].clone(), xml: "x", from: CHART.clone(), kind: "package" },
+    ]
+    let file: Option<Vec<u8>> = try with_workbook(deck_file(made), book)
+    match try Deck.open(file ?? [], Limits {}) { .Ok(deck) => deck, .Err(refused) => { assert refused.message == ""; open_made(one("")) } }
+}
+
+fn with_workbook(move file: Vec<u8>, book: Vec<u8>) -> Vec<u8> fails { opc.Refused } {
+    let c = opc.Change.of(opc.Package.open(move file, opc.Limits {})?)
+    c.replace(part_of(WORKBOOK), book)?
+    c.finish()?
+}
+
+/// The workbook with the numbers of a chart, and the chart with them.
+fn sales() -> ChartData { ChartData { categories: ["Q1", "Q2"], series: [whole_numbers("North", [1, 2]), whole_numbers("South", [3, 4])] } }
+
+const SALES: str = "<c:barChart>NORTH SOUTH</c:barChart>"
+
+fn sales_plots() -> str { SALES.replace("NORTH", cited_ser(0, "B", "North", "Q1,Q2", "1,2")).replace("SOUTH", cited_ser(1, "C", "South", "Q1,Q2", "3,4")) }
+
+fn sales_book() -> Vec<u8> { let book: Option<Vec<u8>> = try first_workbook(Limits {}, sales(), "General"); book ?? [] }
+
+/// Every cell of the first sheet of the workbook, such as `B1=North`. A text that looks like a number gets a mark: `A2='2025`.
+fn cells_behind(file: Vec<u8>) -> str { cells_of_book(file, WORKBOOK) }
+
+fn cells_of_book(file: Vec<u8>, part: str) -> str {
+    let out: Option<str> = try list_cells(file, part)
+    out ?? "no workbook"
+}
+
+fn list_cells(file: Vec<u8>, part: str) -> str fails { opc.Refused, xlsx_blood.FileRefusal } {
+    let bytes = opc.Package.open(file.clone(), opc.Limits {})?.bytes(part_of(part))?
+    let book = xlsx_blood.Book.open(bytes, xlsx_blood.Limits {})?
+    let cells = book.cells(book.sheets()[0])?
+    let out = ""
+    while cells.next()? is .Some(cell) {
+        let formula = if cells.formula()? is .Some(f) { "{${f.text}}" } else { "" }
+        let value = match cell.value { .Some(.Number(n)) => text_of(.Some(n)) ?? "", .Some(.Text(text)) => if finite_in(text).is_some() { "'$text" } else { text.clone() }, .None => "", _ => "?" }
+        out.push("${if out.len() > 0 { " " } else { "" }}${cell.place.text()}=$formula$value")
+    }
+    for t in book.tables()? { out.push(" ${t.name} ${t.area.text()} ${std.text.join(t.columns, "|")}") }
+    out
+}
+
+/// The cells of the workbook after the change, or what was refused. The chart has to show the data and to name the cells that hold them.
+fn cells_after(plots: str, book: Vec<u8>, data: ChartData) -> str {
+    let d = booked(plots, book)
+    let chart = first_slide(d).shapes[0].id
+    let said = try { d.set_chart(chart, data)?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { message, .. } => message }
+    if said != "" { return said }
+    let after = saved(move d)
+    match first_slide(after.deck).shapes[0].holds { .Chart(.Some(shown)) => { assert data_text(shown) == data_text(data) }, _ => { assert "a chart" == "" } }
+    cells_behind(after.file)
+}
+
+test "the workbook gets the numbers of the chart" {
+    let (plots, book) = (sales_plots(), sales_book())
+    assert cells_after(plots, book, sales()) == "B1=North C1=South A2=Q1 B2=1 C2=3 A3=Q2 B3=2 C3=4"
+    assert cells_after(plots, book, ChartData.of(["Q1", "Q3"], [whole_numbers("North", [1, 5]), whole_numbers("East", [3, 7])])?) == "B1=North C1=East A2=Q1 B2=1 C2=3 A3=Q3 B3=5 C3=7"
+    assert cells_after(plots, book, ChartData.of(["Q1", "Q2", "Q3"], [whole_numbers("North", [1, 2, 8]), whole_numbers("South", [3, 4, 9])])?) == "B1=North C1=South A2=Q1 B2=1 C2=3 A3=Q2 B3=2 C3=4 A4=Q3 B4=8 C4=9"
+    assert cells_after(plots, book, ChartData.of(["Q1"], [whole_numbers("North", [1])])?) == "B1=North C1= A2=Q1 B2=1 C2= A3= B3= C3="
+    assert cells_after(plots, book, ChartData.of(["Q1", "Q2"], [whole_numbers("North", [1, 2]), whole_numbers("South", [3, 4]), whole_numbers("West", [5, 6]), whole_numbers("East", [7, 8])])?) == "B1=North C1=South D1=West E1=East A2=Q1 B2=1 C2=3 D2=5 E2=7 A3=Q2 B3=2 C3=4 D3=6 E3=8"
+}
+
+/// The workbook with some cells changed by another program, each written as `B2 5`, `B2 =1+1` or `B2 word`.
+fn book_with(cells: Vec<str>) -> Vec<u8> {
+    let out: Option<Vec<u8>> = try edited_book(sales_book(), cells)
+    out ?? []
+}
+
+fn edited_book(move file: Vec<u8>, cells: Vec<str>) -> Vec<u8> fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    let edit = xlsx_blood.Edit.of(xlsx_blood.Book.open(move file, xlsx_blood.Limits {})?)?
+    let sheet = edit.book().sheets()[0]
+    for cell in cells {
+        let space = cell.find(" ") ?? cell.len()
+        let what = cell[space + 1..].clone()
+        let .Some(place) = xlsx_blood.Place.parse(cell[0..space]) else { continue }
+        if what.starts_with("=") { edit.put(sheet, place, .Formula(xlsx_blood.NewFormula { text: what, result: .Some(.Number(xlsx_blood.Finite.whole(1))) }))? } else if finite_in(what) is .Some(n) { edit.put(sheet, place, .Number(n))? } else { edit.put(sheet, place, .Text(what))? }
+    }
+    edit.finish(xlsx_blood.EditOptions { recalculate: .Leave, ..xlsx_blood.EditOptions {} })?.file
+}
+
+/// The workbook with a table over its first three rows, whose first column is called " ", and a formula beside it.
+fn book_with_table() -> Vec<u8> {
+    let out: Option<Vec<u8>> = try tabled(book_with(["A1 Quarter", "E1 =1+1"]))
+    out ?? []
+}
+
+fn tabled(move file: Vec<u8>) -> Vec<u8> fails { opc.Refused } {
+    let c = opc.Change.of(opc.Package.open(move file, opc.Limits {})?)
+    let (sheet, table) = (part_of("xl/worksheets/sheet1.xml"), part_of("xl/tables/table1.xml"))
+    let space = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    c.add(table, "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml", "<table xmlns=\"$space\" id=\"1\" name=\"T\" displayName=\"T\" ref=\"A1:C3\"><autoFilter ref=\"A1:C3\"/><tableColumns count=\"3\"><tableColumn id=\"1\" name=\"Quarter\"/><tableColumn id=\"2\" name=\"North\"/><tableColumn id=\"3\" name=\"South\"/></tableColumns></table>", .Deflated)?
+    let id = c.relate(sheet, "table", table)?
+    let xml = as_text(c.xml(sheet)?)
+    c.replace(sheet, xml.replace("<f>1+1</f>", "<f>SUM(T[South])</f>").replace("</worksheet>", "<tableParts count=\"1\"><tablePart xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"$id\"/></tableParts></worksheet>"))?
+    c.finish()?
+}
+
+test "a table behind a chart grows, and its headers and the formulas that name them follow" {
+    let (plots, book) = (sales_plots(), book_with_table())
+    assert cells_after(plots, book, ChartData.of(["Q1", "Q2", "Q3"], [whole_numbers("North", [1, 2, 8]), whole_numbers("East", [3, 4, 9])])?) == "A1=Quarter B1=North C1=East E1={SUM(T[East])}1 A2=Q1 B2=1 C2=3 A3=Q2 B3=2 C3=4 A4=Q3 B4=8 C4=9 T A1:C4 Quarter|North|East"
+    // The two names change places at once.
+    assert cells_after(plots, book, ChartData.of(["Q1", "Q2"], [whole_numbers("South", [3, 4]), whole_numbers("North", [1, 2])])?) == "A1=Quarter B1=South C1=North E1={SUM(T[North])}1 A2=Q1 B2=3 C2=1 A3=Q2 B3=4 C3=2 T A1:C3 Quarter|South|North"
+    // The chart shows a row below the end of the table, so the next one stands below that and not in the table.
+    let longer = SALES.replace("NORTH", cited_ser(0, "B", "North", "Q1,Q2,", "1,2,")).replace("SOUTH", cited_ser(1, "C", "South", "Q1,Q2,", "3,4,"))
+    assert cells_after(longer, book, ChartData.of(["Q1", "Q2", "Q3", "Q4"], [whole_numbers("North", [1, 2, 8, 9]), whole_numbers("South", [3, 4, 5, 6])])?) == "A1=Quarter B1=North C1=South E1={SUM(T[South])}1 A2=Q1 B2=1 C2=3 A3=Q2 B3=2 C3=4 A4=Q3 B4=8 C4=5 A5=Q4 B5=9 C5=6 T A1:C3 Quarter|North|South"
+    assert cells_after(plots, book, ChartData.of(["Q1", "Q2", "Q3", "Q4"], [whole_numbers("North", [1, 2, 8, 9]), whole_numbers("South", [3, 4, 5, 6])])?).ends_with(" A4=Q3 B4=8 C4=5 A5=Q4 B5=9 C5=6 T A1:C5 Quarter|North|South")
+    // A new series stands beside the table.
+    assert cells_after(plots, book_with(["A1 Quarter"]), ChartData.of(["Q1", "Q2"], [whole_numbers("North", [1, 2]), whole_numbers("South", [3, 4]), whole_numbers("West", [5, 6])])?).ends_with("D3=6")
+    assert cells_after(plots, book, ChartData.of(["Q1", "Q2"], [whole_numbers("North", [1, 2]), whole_numbers("NORTH", [3, 4])])?) == "\"Chart\" on slide 1 can't get these numbers. A column of the table \"T\" can't be called \"NORTH\", because another one is, or has a name that Excel takes for the same."
+    assert cells_after(plots, book, ChartData.of(["Q1", "Q2"], [whole_numbers("North", [1, 2]), whole_numbers("", [3, 4])])?).contains("a header can't be empty")
+    // A series that goes leaves its header, because a table has no column without one.
+    assert cells_after(plots, book, ChartData.of(["Q1", "Q2"], [whole_numbers("North", [1, 2])])?) == "A1=Quarter B1=North C1=South E1={SUM(T[South])}1 A2=Q1 B2=1 C2= A3=Q2 B3=2 C3= T A1:C3 Quarter|North|South"
+}
+
+test "what stands in the workbook already stays" {
+    let plots = sales_plots()
+    // A formula whose result the chart keeps, and one that gets another number.
+    assert cells_after(plots, book_with(["B2 =1*1", "C2 =3"]), ChartData.of(["Q1", "Q2"], [whole_numbers("North", [1, 2]), whole_numbers("South", [5, 4])])?) == "B1=North C1=South A2=Q1 B2={1*1}1 C2=5 A3=Q2 B3=2 C3=4"
+    let more = ChartData.of(["Q1", "Q2", "Q3"], [whole_numbers("North", [1, 2, 8]), whole_numbers("South", [3, 4, 9])])?
+    assert cells_after(plots, book_with(["B4 77"]), more).ends_with("Its cell B4 has something else in it already.") && cells_after(plots, book_with(["B4 8"]), more).ends_with("B4=8 C4=9")
+    assert cells_after(plots, book_with(["D3 note"]), ChartData.of(["Q1", "Q2"], [whole_numbers("North", [1, 2]), whole_numbers("South", [3, 4]), whole_numbers("West", [5, 6])])?).ends_with("Its cell D3 has something else in it already.")
+    // Categories that are numbers in the workbook stay numbers.
+    let years = plots.replace("<c:v>Q1</c:v>", "<c:v>2025</c:v>").replace("<c:v>Q2</c:v>", "<c:v>2026</c:v>")
+    assert cells_after(years, book_with(["A2 2025", "A3 2026"]), ChartData.of(["2025", "2027"], [whole_numbers("North", [1, 2]), whole_numbers("South", [3, 4])])?).contains("A2=2025 B2=1 C2=3 A3=2027")
+}
+
+test "a chart whose series are rows gets its new cells to the right and below" {
+    let ser = "<c:ser><c:idx val=\"N\"/><c:order val=\"N\"/><c:tx>NAME</c:tx><c:cat>CATS</c:cat><c:val>VALUES</c:val></c:ser>"
+    let plots = "<c:barChart>"
+    let rows: Vec<(str, str, u32, str)> = [("0", "North", 2, "1,2"), ("1", "South", 3, "3,4")]
+    for (n, name, at, values) in rows {
+        plots.push(ser.replace("\"N\"", "\"$n\"").replace("NAME", cited("str", "$SHEET_NAME!$$A$$$at", name)).replace("CATS", cited("str", "$SHEET_NAME!$$B$$1:$$C$$1", "Q1,Q2")).replace("VALUES", cited("num", "$SHEET_NAME!$$B$$$at:$$C$$$at", values)))
+    }
+    plots.push("</c:barChart>")
+    let book: Option<Vec<u8>> = try edited_book(emptied(sales_book())?, ["B1 Q1", "C1 Q2", "A2 North", "B2 1", "C2 2", "A3 South", "B3 3", "C3 4"])
+    let data = ChartData.of(["Q1", "Q2", "Q3"], [whole_numbers("North", [1, 2, 5]), whole_numbers("South", [3, 4, 6]), whole_numbers("West", [7, 8, 9])])?
+    assert cells_after(plots, book ?? [], data) == "B1=Q1 C1=Q2 D1=Q3 A2=North B2=1 C2=2 D2=5 A3=South B3=3 C3=4 D3=6 A4=West B4=7 C4=8 D4=9"
+}
+
+test "one value beside its name is a row, and the next one stands to the right" {
+    let plots = "<c:barChart><c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:tx>${cited("str", "$SHEET_NAME!$$A$$2", "North")}</c:tx><c:cat>${cited("str", "$SHEET_NAME!$$B$$1", "Q1")}</c:cat><c:val>${cited("num", "$SHEET_NAME!$$B$$2", "1")}</c:val></c:ser></c:barChart>"
+    let book: Option<Vec<u8>> = try edited_book(emptied(sales_book())?, ["B1 Q1", "A2 North", "B2 1"])
+    assert cells_after(plots, book ?? [], ChartData.of(["Q1", "Q2"], [whole_numbers("North", [1, 2])])?) == "B1=Q1 C1=Q2 A2=North B2=1 C2=2"
+}
+
+test "the chart names its new cells, also those of a sheet whose name needs quotes" {
+    let c = opc.Change.of(opc.Package.open(sales_book(), opc.Limits {})?)
+    let main = part_of("xl/workbook.xml")
+    let xml = as_text(c.xml(main)?)
+    c.replace(main, xml.replace("name=\"$SHEET_NAME\"", "name=\"Max's sheet\""))?
+    let book = c.finish()?
+    let d = booked(sales_plots().replace("$SHEET_NAME!", "'Max''s sheet'!"), book)
+    let data = ChartData.of(["Q1", "Q2", "Q3"], [whole_numbers("North", [1, 2, 8]), whole_numbers("South", [3, 4, 9])])?
+    d.set_chart(first_slide(d).shapes[0].id, data)?
+    let file = saved(move d).file
+    assert cells_behind(file).ends_with(" A4=Q3 B4=8 C4=9")
+    let chart = part_text(file, CHART)
+    assert chart.contains(">'Max''s sheet'!$$A$$2:$$A$$4<") && chart.contains(">'Max''s sheet'!$$C$$2:$$C$$4<") && chart.contains(">'Max''s sheet'!$$C$$1<")
+}
+
+test "a chart whose cells are in another workbook than the one in the deck is refused" {
+    let data = ChartData.of(["Q1", "Q2"], [whole_numbers("North", [1, 9]), whole_numbers("South", [3, 4])])?
+    let others: Vec<(str, str)> = [("[Book1.xlsx]$SHEET_NAME!", "Book1.xlsx"), ("'[My book.xlsx]$SHEET_NAME'!", "My book.xlsx"), ("'/Users/Shared/[Book1.xlsx]$SHEET_NAME'!", "Book1.xlsx"), ("[1]$SHEET_NAME!", "1")]
+    for (before, name) in others {
+        let plots = sales_plots().replace("$SHEET_NAME!", before)
+        assert cells_after(plots, sales_book(), data) == in_another_workbook(name)
+        // Without a workbook in the deck, the numbers are in the chart alone.
+        assert renumbered(charted(plots), data) == ""
+    }
+    // This is PowerPoint's own name for the workbook in the deck.
+    let own = sales_plots().replace("$SHEET_NAME!", "'[Chart in Microsoft PowerPoint]$SHEET_NAME'!")
+    assert cells_after(own, sales_book(), data) == SALES_WITH_9
+}
+
+const SALES_WITH_9: str = "B1=North C1=South A2=Q1 B2=1 C2=3 A3=Q2 B3=9 C3=4"
+
+fn in_another_workbook(name: str) -> str { "\"Chart\" on slide 1 can't get these numbers. Some of its cells are in another workbook, \"$name\", and not in the one that the deck has for it." }
+
+test "another workbook is found in a source that the change leaves alone" {
+    let sources = ["$SHEET_NAME!$$C$$1<", "$SHEET_NAME!$$A$$2:$$A$$3<", "$SHEET_NAME!$$C$$2:$$C$$3<"]
+    // Only a value of North changes. The last formula is one that this version can't follow.
+    let data = ChartData.of(["Q1", "Q2"], [whole_numbers("North", [1, 9]), whole_numbers("South", [3, 4])])?
+    for source in sources {
+        assert sales_plots().contains(source)
+        assert cells_after(sales_plots().replace(source, "[Book1.xlsx]$source"), sales_book(), data) == in_another_workbook("Book1.xlsx")
+    }
+    let categories = sources[1]
+    for formula in ["[Book1.xlsx]$SHEET_NAME!$$A$$2:$$B$$3<", "[Book1.xlsx]!Quarters<", "($SHEET_NAME!$$A$$2,'[Book1.xlsx]My, sheet'!$$A$$3)<"] {
+        assert cells_after(sales_plots().replace(categories, formula), sales_book(), data) == in_another_workbook("Book1.xlsx")
+    }
+    // These name a column of a table, a name in the workbook itself, and both a column and a sheet.
+    for formula in ["Table1[Quarters]<", "[0]!Quarters<", "(Table1[Quarters],$SHEET_NAME!$$A$$3)<"] {
+        assert cells_after(sales_plots().replace(categories, formula), sales_book(), data) == SALES_WITH_9
+    }
+}
+
+fn cell_of_north(row: u32, value: i64) -> NewCell { NewCell { sheet: "$SHEET_NAME!", row, column: 1, content: .Number(xlsx_blood.Finite.whole(value)), line: (1, 1), is_new: false } }
+
+test "a cell that got something else is found when the workbook is read again" {
+    let book = xlsx_blood.Book.open(sales_book(), xlsx_blood.Limits {})?
+    let right: Vec<NewCell> = [cell_of_north(1, 1), cell_of_north(2, 2)]
+    let wrong: Vec<NewCell> = [cell_of_north(1, 1), cell_of_north(2, 3)]
+    assert wrong_cell(new_budget(Limits {}), book, book.sheets()[0], right)? == .None && wrong_cell(new_budget(Limits {}), book, book.sheets()[0], wrong)? == .Some("B3")
+}
+
+/// The workbook with an empty sheet.
+fn emptied(move file: Vec<u8>) -> Vec<u8> fails { opc.Refused } {
+    let c = opc.Change.of(opc.Package.open(move file, opc.Limits {})?)
+    c.replace(part_of("xl/worksheets/sheet1.xml"), "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>")?
+    c.finish()?
+}
+
+/// The XML of the chart after new numbers, or what was refused.
+fn chart_after(made: Made, data: ChartData) -> str {
+    let d = open_made(made)
+    let said = try { d.set_chart(first_slide(d).shapes[0].id, data)?; "" } catch { FileRefusal { message, .. } => message, ChangeRefusal { code, .. } => code.name() }
+    if said != "" { return said }
+    part_text(saved(move d).file, CHART)
+}
+
+test "a series keeps its look, and a new one gets that of the last without what belongs to single points" {
+    let look = "<c:spPr><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill><a:ln w=\"9\"/></c:spPr><c:invertIfNegative val=\"0\"/><c:dPt><c:idx val=\"0\"/></c:dPt><c:dLbls><c:dLbl><c:idx val=\"0\"/></c:dLbl><c:showVal val=\"1\"/></c:dLbls>"
+    let bars = "<c:barChart>${ser(0, "North", "Q1,Q2", "1,2").replace("<c:cat>", "$look<c:cat>")}<c:gapWidth val=\"7\"/></c:barChart>"
+    let two: Vec<str> = ["Q1", "Q2"]
+    let xml = chart_after(charted(bars), ChartData.of(two, [whole_numbers("North", [5, 2]), whole_numbers("South", [3, 4])])?)
+    assert xml.contains("</c:tx>$look<c:cat>") && xml.contains("<c:idx val=\"1\"/><c:order val=\"1\"/><c:tx>") && xml.contains("</c:tx><c:invertIfNegative val=\"0\"/><c:dLbls><c:showVal val=\"1\"/></c:dLbls><c:cat>") && xml.contains("</c:ser><c:gapWidth val=\"7\"/>")
+    let blue: Option<Color> = .Some(.Theme(.Accent1))
+    let colored = chart_after(charted(bars), ChartData.of(two, [Series { fill: blue, ..whole_numbers("North", [1, 2]) }])?)
+    assert colored.contains("<c:spPr><a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill><a:ln w=\"9\"/></c:spPr>")
+    // A line has its colour on the line, and one without a look gets one.
+    let lines = "<c:lineChart>${ser(0, "North", "Q1,Q2", "1,2")}</c:lineChart>"
+    assert chart_after(charted(lines), ChartData.of(two, [Series { fill: blue, ..whole_numbers("North", [1, 2]) }])?).contains("</c:tx><c:spPr><a:ln><a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill></a:ln></c:spPr><c:cat>")
+    let red = lines.replace("<c:cat>", "<c:spPr><a:ln w=\"9\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln></c:spPr><c:cat>")
+    assert chart_after(charted(red), ChartData.of(two, [Series { fill: blue, ..whole_numbers("North", [1, 2]) }])?).contains("<c:spPr><a:ln w=\"9\"><a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill></a:ln></c:spPr>")
+}
+
+test "a chart that can't get other numbers is refused, and says why" {
+    let two: Vec<str> = ["Q1", "Q2"]
+    let (first, second) = (ser(0, "North", "Q1,Q2", "1,2"), ser(1, "South", "Q1,Q2", "3,4"))
+    let both = charted("<c:barChart>$first</c:barChart><c:lineChart>$second</c:lineChart>")
+    assert chart_after(both, ChartData.of(two, [whole_numbers("North", [1, 2])])?) == "SERIES_LENGTH" && chart_after(both, ChartData.of(two, [whole_numbers("North", [1, 9]), whole_numbers("South", [3, 4])])?).contains("<c:v>9</c:v>")
+    let levels = charted("<c:barChart>${first.replace(points("str", "Q1,Q2"), "<c:multiLvlStrRef><c:f>S!A1:B2</c:f><c:multiLvlStrCache><c:ptCount val=\"2\"/><c:lvl><c:pt idx=\"0\"><c:v>Q1</c:v></c:pt><c:pt idx=\"1\"><c:v>Q2</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef>")}</c:barChart>")
+    assert chart_after(levels, ChartData.of(["Q1", "Q9"], [whole_numbers("North", [1, 2])])?) == "CHART_WORKBOOK" && chart_after(levels, ChartData.of(two, [whole_numbers("North", [1, 9])])?).contains("<c:lvl>")
+    let outside = charted("")
+    outside.parts = [Extra { name: CHART.clone(), content: CHART_TYPE, xml: "<c:chartSpace $NAMES><c:chart><c:plotArea><c:layout/><c:barChart>$first</c:barChart></c:plotArea></c:chart><c:externalData r:id=\"rId9\"/></c:chartSpace>" }]
+    assert chart_after(outside, ChartData.of(two, [whole_numbers("North", [1, 9])])?) == "CHART_WORKBOOK"
+    let shared = charted("<c:barChart>$first</c:barChart>")
+    shared.pages = [shared.pages[0].clone(), Page { shapes: chart_frame("rId2"), links: [("chart", CHART)] }]
+    assert chart_after(shared, ChartData.of(two, [whole_numbers("North", [1, 9])])?) == "USED_ELSEWHERE"
+    // PowerPoint shows an empty chart for one without a series.
+    for empty in ["<c:barChart/>", ""] { assert chart_after(charted(empty), ChartData.of(two, [whole_numbers("North", [1, 9])])?) == "CHART_WORKBOOK" }
+    assert chart_after(charted("<c:barChart>$first</c:barChart>"), ChartData.of(two, [Series { fill: .Some(.Other), ..whole_numbers("North", [1, 9]) }])?) == "ONLY_READ"
+}

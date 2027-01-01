@@ -1,0 +1,103 @@
+/// The calls for decks.
+namespace office_kernel
+
+/// The part that a program reads: every slide, and the layouts.
+fn read_deck(move file: Vec<u8>, limits: Limits) -> str fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal, TooLong } {
+    let deck = pptx_blood.Deck.open(move file, deck_limits(limits))?
+    let page = Page { most: most_answer(limits), what: "What this deck holds takes" }
+    page.put("{\"type\":\"deck\",\"layouts\":")?
+    page.put_list<Layout>([layout_out(l) for l in deck.layouts()])?
+    page.put(",\"slides\":[")?
+    let number: u32 = 0
+    for id in deck.slides() {
+        number += 1
+        if number > 1 { page.put(",")? }
+        page.put(std.json.encode<Slide>(slide_out(deck.read(id)?, number)))?
+    }
+    page.put("]}")?
+    Page.text(move page)
+}
+
+/// The bytes of pictures, one behind the other, and the length of each. It stops before a picture that no answer has room for.
+fn read_pictures(move file: Vec<u8>, ids: Vec<str>, limits: Limits) -> (Vec<u64>, Vec<u8>) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal, TooLong } {
+    let deck = pptx_blood.Deck.open(move file, deck_limits(limits))?
+    let most = most_answer(limits)
+    let sizes: Vec<u64> = []
+    let out = std.bytes.Bytes.new()
+    for id in ids {
+        let bytes = deck.picture_bytes(deck.media_id(id)?)?
+        if out.len() + bytes.len() > most { fail too_long("These pictures take", most, ", or ask for fewer of them at a time") }
+        sizes.push(bytes.len())
+        out.push_bytes(bytes)
+    }
+    (sizes, out.into_vec())
+}
+
+fn new_desk(move deck: pptx_blood.Deck) -> Desk {
+    Desk { deck, slides: std.BTreeMap.new<str, pptx_blood.SlideId>(), shapes: std.BTreeMap.new<str, pptx_blood.ShapeId>(), pictures: std.BTreeMap.new<str, pptx_blood.MediaId>() }
+}
+
+/// Makes all changes of a call, or none, because the caller gets no file when one is refused. `at` is the place of the change in hand, and
+/// `.None` before the first and behind the last one. `filled` gets, for each `fill`, how many words it filled in.
+fn change_deck(move deck: pptx_blood.Deck, names: Vec<str>, pictures: Vec<Vec<u8>>, changes: Vec<DeckChange>, kind: pptx_blood.FinishKind, mut at: Option<u64>, mut filled: Vec<u64>) -> pptx_blood.Saved fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal, Wrong } {
+    let d = new_desk(move deck)
+    for i in 0..names.len() {
+        let id = d.deck.add_picture(pictures[i])?
+        d.pictures.insert(names[i].clone(), id)
+    }
+    for i in 0..changes.len() {
+        at = .Some(i)
+        change_one(mut d, changes[i], mut filled)?
+    }
+    at = .None
+    let Desk { deck, .. } = move d
+    deck.finish(kind)?
+}
+
+fn name_slide(mut d: Desk, name: Option<str>, id: pptx_blood.SlideId) fails { Wrong } {
+    let .Some(name) = name else { return }
+    if d.slides.contains(name) { fail wrong("Two changes make a slide \"${opc.short(name)}\".") }
+    d.slides.insert(name.clone(), id)
+}
+
+fn change_one(mut d: Desk, change: DeckChange, mut filled: Vec<u64>) fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal, Wrong } {
+    match change {
+        .SetText { shape, text } => { let id = shape_in(d, shape)?; d.deck.set_text(id, text)? },
+        .SetCell { table, row, column, text } => { let id = shape_in(d, table)?; d.deck.set_cell(id, row, column, text)? },
+        .Fill { slide, word, text } => {
+            let id: Option<pptx_blood.SlideId> = if slide is .Some(slide) { .Some(slide_in(d, slide)?) } else { .None }
+            let count = d.deck.fill(id, word, text)?
+            filled.push(count)
+        },
+        .SetParagraphs { shape, text } => { let id = shape_in(d, shape)?; let words = text_in(.Some(d), text)?; d.deck.set_paragraphs(id, words)? },
+        .SetPicture { shape, picture } => { let id = shape_in(d, shape)?; let media = picture_in(d, picture)?; d.deck.set_picture(id, media)? },
+        .SetChart { shape, data } => { let id = shape_in(d, shape)?; let numbers = chart_data_in(data)?; d.deck.set_chart(id, numbers)? },
+        .AddShape { slide, shape, as_name } => {
+            let id = slide_in(d, slide)?
+            // The slide is read only when a place is named by what it is, which takes its layout.
+            let layout: Option<pptx_blood.LayoutId> = if names_place(shape) { d.deck.read(id)?.layout } else { .None }
+            let new = new_shape_in(d, layout, shape)?
+            if as_name is .Some(name) && d.shapes.contains(name) { fail wrong("Two changes make a shape \"${opc.short(name)}\".") }
+            let made = d.deck.add_shape(id, new)?
+            if as_name is .Some(name) { d.shapes.insert(name.clone(), made) }
+        },
+        .RemoveShape { shape } => { let id = shape_in(d, shape)?; d.deck.remove_shape(id)? },
+        .SetNotes { slide, text } => { let id = slide_in(d, slide)?; let words = words_in(.Some(d), text)?; d.deck.set_notes(id, words)? },
+        .SetTransition { slide, transition } => { let id = slide_in(d, slide)?; d.deck.set_transition(id, transition_in(transition))? },
+        .DeleteSlide { slide } => { let id = slide_in(d, slide)?; d.deck.delete_slide(id)? },
+        .CopySlide { slide, as_name } => { let id = slide_in(d, slide)?; let made = d.deck.copy_slide(id)?; name_slide(mut d, as_name, made)? },
+        .MoveSlide { slide, to } => {
+            let id = slide_in(d, slide)?
+            if to == 0 { fail wrong("A slide can't get the number 0, because the first is 1.") }
+            d.deck.move_slide(id, to - 1)?
+        },
+        .AddSlide { slide, as_name } => { let new = new_slide_in(d, slide)?; let made = d.deck.add_slide(new)?; name_slide(mut d, as_name, made)? },
+        .StartSection { slide, name, id } => { let at = slide_in(d, slide)?; let own = uuid_in(id)?; d.deck.start_section(at, name, own)? },
+    }
+}
+
+fn names_place(s: NewShape) -> bool {
+    if s.place is .Some(.Full(_)) { return true }
+    if s.holds is .Group { shapes } { for inside in shapes { if names_place(inside) { return true } } }
+    false
+}

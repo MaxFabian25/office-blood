@@ -1,0 +1,131 @@
+/// Files that are damaged at random. Each one has to end in an answer or a refusal, and a change that succeeds has to leave a
+/// file that can be read. `blood test --guard -k damaged` also stops at the first byte that is read outside of its memory.
+namespace opc.tests
+
+/// Changes a few bytes: one of them, a run, or a field of a header, or it cuts or repeats a piece.
+fn damaged(whole: Vec<u8>, mut dice: Dice) -> Vec<u8> {
+    let out = whole.clone()
+    for _ in 0..1 + dice.roll(3) {
+        if out.len() < 8 { return out }
+        let at = dice.roll(out.len() - 7)
+        let kind = dice.roll(9)
+        if kind == 0 { out[at] = dice.roll(256).to_u8() }
+        if kind == 1 { out[at] ^= (1u64 << dice.roll(8)).to_u8() }
+        if kind == 2 { out[at] = [0u8, 1, 0x7f, 0x80, 0xff, '<', '>', '&', '"', '/'][dice.roll(10)] }
+        if kind == 3 { for i in 0..1 + dice.roll(7) { out[at + i] = 0xff } }
+        if kind == 4 { for i in 0..1 + dice.roll(7) { out[at + i] = 0 } }
+        if kind == 5 { out.truncate(at) }
+        if kind == 6 || kind == 7 {
+            // A piece is left out, or comes twice.
+            let to = at + std.num.min(dice.roll(200), out.len() - at)
+            let rest = out.view_of()[to..out.len()].to_vec()
+            let piece = out.view_of()[at..to].to_vec()
+            out.truncate(if kind == 6 { at } else { to })
+            if kind == 7 { out.push_bytes(piece) }
+            out.push_bytes(rest)
+        }
+        if kind == 8 {
+            // A field of a header, which is where a wrong number does the most harm.
+            let mark: [u8] = [LOCAL_HEAD, ENTRY_HEAD, END_HEAD][dice.roll(3)]
+            let head = std.bytes.find(out, dice.roll(out.len()), out.len(), mark)
+            let field = head + 4 + dice.roll(42)
+            if field < out.len() { out[field] = [0u8, 1, 0x7f, 0xff, dice.roll(256).to_u8()][dice.roll(5)] }
+        }
+    }
+    out
+}
+
+/// Asks for everything that a file can give, and changes it. Only a file that doesn't open is refused here.
+fn use_all(file: Vec<u8>) fails { opc.Refused } {
+    let package = opc.Package.open(file.clone(), opc.Limits {})?
+    let names = package.parts()
+    names.push(opc.PartName.root())
+    let spaces = opc.Spaces.new()
+    let sheet = spaces.add(SHEET)
+    for name in names {
+        // One part can be damaged and the others whole, so a refusal of one is no reason to stop.
+        let _: Option<()> = try use_part(package, name, spaces, sheet)
+    }
+    let same = opc.Change.of(open(file.clone())?).finish()?
+    assert std.bytes.eq(same, file)
+    let _: Option<u64> = try changed(file.clone())
+}
+
+fn use_part(package: opc.Package, name: opc.PartName, spaces: opc.Spaces, sheet: opc.Space) fails { opc.Refused } {
+    let relations = package.relations(name)?
+    for r in relations.all() { let _: Option<opc.PartName> = try relations.part(r) }
+    let _ = package.content_type(name)
+    let packed = package.packed(name)?
+    assert packed.size() == package.size(name)?
+    let cursor = package.cursor(name, spaces)?
+    let text = std.bytes.Bytes.new()
+    loop {
+        match cursor.next()? {
+            .Open { space, .. } => {
+                let _ = cursor.attribute("r")
+                let _ = cursor.attribute_in(sheet, "id")
+                if space == sheet && cursor.name_is("skipped") { cursor.skip()? }
+            },
+            .Text { .. } => { text.clear(); cursor.text(mut text) },
+            .Close { .. } => {},
+            .End => break,
+        }
+    }
+    // What a cursor gets to the end of, the other ways of reading give too.
+    assert package.bytes(name)?.len() == package.size(name)?
+    let _ = package.xml(name)?
+}
+
+fn changed(move file: Vec<u8>) -> u64 fails { opc.Refused } {
+    let change = opc.Change.of(opc.Package.open(move file, opc.Limits {})?)
+    let main = change.before().main_part()?
+    let names = change.before().parts()
+    let new = named("new/part.xml")
+    change.add(new, "application/new+xml", b"<new/>", .Deflated)?
+    let _ = change.relate(main, "image", new)?
+    for name in names {
+        if name == main { change.replace(main, b"<main/>")?; continue }
+        let _: Option<()> = try change.remove(name)
+        break
+    }
+    let after = match try opc.Package.open(change.finish()?, opc.Limits {}) {
+        .Ok(package) => package,
+        .Err(refused) => { assert refused.message() == "a file that opens"; return 0 },
+    }
+    after.parts().len()
+}
+
+/// The files that get damaged: one as other programs write it, one that this package writes, and one with XML in every encoding.
+fn victims() -> Vec<Vec<u8>> fails { opc.Refused } {
+    let encodings: Vec<Item> = [
+        Item { data: utf16("\u{feff}<a xmlns=\"$SHEET\">blåbær 😀<b r=\"1\"/></a>", true), stored: true, ..item("xl/a.xml", "") },
+        Item { data: b"<?xml version='1.0' encoding='ISO-8859-1'?><a>bl\xe5b\xe6r</a>".to_vec(), ..item("xl/b.xml", "") },
+        Item { sizes: .BareWide, ..item("xl/c.xml", "<x:a xmlns:x=\"$SHEET\" x:id=\"1\"><x:skipped><![CDATA[a]]></x:skipped>&amp;&#65;<!-- c --></x:a>") },
+    ]
+    [archive_with(full_book(), true, "a comment"), new_book(false)?, archive_with(book(move encodings), false, "")]
+}
+
+test "damaged files end in an answer or a refusal" {
+    let dice = Dice { state: 20 }
+    let files = victims()?
+    let (opened, refused): (u64, u64) = (0, 0)
+    for i in 0..1200 {
+        match try use_all(damaged(files[i % files.len()], mut dice)) { .Ok(_) => opened += 1, .Err(_) => refused += 1 }
+    }
+    // Both happen often enough that the damage reaches every step.
+    assert opened > 100 && refused > 600
+}
+
+test "damaged XML inside a file that is whole ends in an answer or a refusal" {
+    let dice = Dice { state: 21 }
+    let (opened, refused): (u64, u64) = (0, 0)
+    let sources = [std.bytes.of_str(TYPES), std.bytes.of_str(relations("${relation("rId1", "officeDocument", "xl/workbook.xml")}${relation("rId2", "a", "../b%20c.xml#x")}")), std.bytes.of_str("<x:a xmlns:x=\"$SHEET\"><x:b r=\"1\" x:id=\"&lt;\">text &amp; <![CDATA[more]]><!-- c --><?p i?></x:b></x:a>")]
+    for i in 0..1500 {
+        let which = i % 3
+        let xml = damaged(sources[which], mut dice)
+        let items = book([])
+        items[which].data = xml
+        match try use_all(archive_with(items, false, "")) { .Ok(_) => opened += 1, .Err(_) => refused += 1 }
+    }
+    assert opened > 1000 && refused > 100
+}

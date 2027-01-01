@@ -1,0 +1,173 @@
+/// What a file has twice, or only half. Excel was asked about each: it opens a file as it is, repairs it, or doesn't open it.
+namespace xlsx_blood
+
+fn two_styles() -> Extra { styles("<numFmts><numFmt numFmtId=\"164\" formatCode=\"0.0\"/><numFmt numFmtId=\"164\" formatCode=\"0.00\"/></numFmts><cellXfs><xf/><xf numFmtId=\"164\"/></cellXfs>") }
+
+/// `B2` has the formula of `A1`, which a second formula with its number would change.
+const LEADERS: str = "<row r=\"1\"><c r=\"A1\"><f t=\"shared\" ref=\"A1:B2\" si=\"0\">B2+1</f><v>1</v></c></row><row r=\"2\"><c r=\"B2\"><f t=\"shared\" si=\"0\"/><v>1</v></c></row><row r=\"5\"><c r=\"B5\"><f t=\"shared\" ref=\"B5:B6\" si=\"0\">D5*2</f><v>1</v></c></row>"
+
+test "two shared formulas with one number are refused, read or changed" {
+    let why = "BAD_VALUE: Cell B5 of \"Data\" starts the shared formula 0, which A1 has started already. Excel would repair this file."
+    assert cells_of(one_sheet(LEADERS)) == "A1={B2+1}1 B2={C3+1}1 $why"
+    for step in ["number A1 7", "number B5 7", "number Z9 7"] { assert rows_after(LEADERS, [step.clone()]) == why }
+}
+
+test "a shared formula without its first cell, or outside of its area, is refused" {
+    let first = "BAD_VALUE: Cell A1 of \"Data\""
+    let follower = "<c><f t=\"shared\" si=\"0\"/></c>"
+    let leader = "<c><f t=\"shared\" ref=\"B1:B9\" si=\"0\">C1</f></c>"
+    assert cells_of(row_of(follower)) == "$first shares the formula of a cell that doesn't come before it."
+    assert cells_of(row_of("$follower$leader")) == "$first shares the formula of a cell that doesn't come before it."
+    assert cells_of(row_of("<c/>$leader$follower")) == "A1= B1={C1} BAD_VALUE: Cell C1 of \"Data\" shares the formula of B1, which isn't for this cell."
+    assert cells_of(row_of("<c/><c><f t=\"shared\" si=\"0\">C1</f></c>$follower")) == "A1= B1={C1} BAD_VALUE: Cell C1 of \"Data\" shares the formula of B1, which isn't for this cell."
+}
+
+test "a shared formula goes on only where it is clear which cells have it" {
+    let clear = ". Open the file in Excel and save it, which repairs that."
+    // A2 comes before the first cell of its formula, and a number of eleven digits is none.
+    let early = "<row r=\"1\"><c r=\"A1\"><f t=\"shared\" si=\"0\"/></c><c r=\"B1\"><f t=\"shared\" ref=\"A1:C1\" si=\"0\">D1</f></c><c r=\"C1\"><f t=\"shared\" si=\"0\"/></c></row>"
+    assert rows_after(early, ["number B1 5"]) == "BAD_VALUE: Cell B1 of \"Data\" starts a shared formula, and Excel can't tell which cells share it$clear"
+    let large = "<row r=\"1\"><c r=\"A1\"><f t=\"shared\" ref=\"A1:A2\" si=\"99999999999\">D1</f></c></row><row r=\"2\"><c r=\"A2\"><f t=\"shared\" si=\"99999999999\"/></c></row>"
+    assert rows_after(large, ["number A1 5"]) == "BAD_VALUE: Cell A1 of \"Data\" starts a shared formula, and Excel can't tell which cells share it$clear"
+    let outside = "<row r=\"1\"><c r=\"A1\"><f t=\"shared\" ref=\"A1:A9\" si=\"0\">D1</f></c><c r=\"B1\"><f t=\"shared\" si=\"0\"/></c></row>"
+    assert rows_after(outside, ["number A1 5"]) == "BAD_VALUE: Cell B1 of \"Data\" shares the formula of A1, which isn't for this cell$clear"
+    // Other changes leave all of them as they are.
+    assert rows_after(early, ["number D9 1"]) == "$early<row r=\"9\"><c r=\"D9\"><v>1</v></c></row>"
+}
+
+test "two formulas that fill the same cells are refused before a change" {
+    let two = "<row r=\"1\"><c r=\"A1\"><f t=\"array\" ref=\"A1:B3\">D1:E3</f></c></row><row r=\"3\"><c r=\"B3\"><f t=\"array\" ref=\"B3:B4\">D1:D2</f></c></row>"
+    assert rows_after(two, ["number Z9 1"]) == "BAD_VALUE: Cell B3 of \"Data\" has a formula for B3:B4, and the one in A1 fills some of the same cells. Excel would repair this file."
+    assert rows_after("<row r=\"1\"><c r=\"B1\"><f t=\"array\" ref=\"A1:B3\">D1:E3</f></c></row>", ["number Z9 1"]) == "BAD_VALUE: Cell B1 of \"Data\" has a formula for A1:B3, which starts elsewhere. Excel would repair this file."
+    // One below the other, and one beside the other.
+    let apart = "<row r=\"1\"><c r=\"A1\"><f t=\"array\" ref=\"A1:B2\">D1:E3</f></c><c r=\"C1\"><f t=\"array\" ref=\"C1:C4\">D1:E3</f></c></row><row r=\"3\"><c r=\"A3\"><f t=\"array\" ref=\"A3:B3\">D1:D2</f></c></row>"
+    assert rows_after(apart, ["number Z9 1"]) == "$apart<row r=\"9\"><c r=\"Z9\"><v>1</v></c></row>"
+}
+
+/// The last row and the last column of a filled area belong to it, and the ones behind them don't.
+test "each corner of what a formula fills is guarded" {
+    let rows = "<row r=\"2\"><c r=\"B2\"><f t=\"array\" ref=\"B2:C4\">E2:F4</f></c></row>"
+    for place in ["C2", "B3", "C3", "B4", "C4"] { assert rows_after(rows, ["number $place 1"]).starts_with("FILLED_BY_FORMULA: Data!$place ") }
+    for place in ["A2", "D2", "A4", "D4", "B1", "C1", "B5", "C5"] { assert rows_after(rows, ["number $place 1"]).contains("<c r=\"$place\"><v>1</v></c>") }
+}
+
+/// Two sheets that lead to one part, as `sheets` makes them.
+fn twins() -> Made { Made { more: "<sheet name=\"Twin\" sheetId=\"9\" r:id=\"rId1\"/>", ..one_sheet("<row r=\"1\"><c r=\"A1\"><v>1</v></c></row>") } }
+
+test "two sheets with the same cells are read, and neither is changed alone" {
+    let book = open_made(twins())
+    let names = [title(book, sheet) for sheet in book.sheets()]
+    assert names[0] == "Data"
+    assert refusal_of(twins(), Limits {}) == ""
+    let why = "SHARED_SHEET: \"NAME\" can't be changed alone, because \"Data\" and \"Twin\" are the same cells of the file. Make a copy of the sheet in Excel first."
+    assert part_after(twins(), ["number A1 5"], SHEET) == why.replace("NAME", "Data") && part_after(twins(), ["on Twin", "number A1 5"], SHEET) == why.replace("NAME", "Twin")
+    assert part_after(twins(), ["sheet New", "number A1 5"], "xl/worksheets/sheet10.xml").contains("<c r=\"A1\"><v>5</v></c>")
+    // Two relations can lead to one part as well, and one can lead nowhere.
+    let m = with(twins(), Extra { from: BOOK, kind: "worksheet", name: SHEET, content: "", xml: "" })
+    m.more = "<sheet name=\"Twin\" sheetId=\"9\" r:id=\"rId2\"/>"
+    assert part_after(m, ["number A1 5"], SHEET) == why.replace("NAME", "Data")
+    m.more = "<sheet name=\"Twin\" sheetId=\"9\" r:id=\"rId9\"/>"
+    assert part_after(m, ["number A1 5"], SHEET).starts_with("<worksheet")
+}
+
+test "of two sheets, tables or names with one name, no one is chosen by chance" {
+    let two = Made { sheets: [("Data", "<row/>"), ("DATA", "<row/>")] }
+    assert sheet_refusal(open_made(two), "data") == "NO_SHEET: This workbook has two sheets \"data\". Excel would repair this file."
+    assert part_after(two, ["formula A1 Data!A1"], SHEET) == "BAD_FORMULA: Excel can't read the formula for Data!A1, because it names the sheet \"Data\", and this workbook has two of that name."
+    let tables = with(with(one_sheet("<row/>"), table_part(1, 1, "T", "A1:A3", ["x"], "")), table_part(1, 2, "t", "C1:C3", ["x"], ""))
+    let opened = open_made(tables)
+    match try opened.table("T") { .Ok(_) => assert false, .Err(r) => assert r.code == .NoTable && r.message == "This workbook has two tables \"T\". Excel would repair this file." }
+    for formula in ["SUM(T[x])", "T", "T.[a]"] { assert part_after(tables, ["formula F1 $formula"], SHEET) == "BAD_FORMULA: Excel can't read the formula for Data!F1, because it names the table \"${if formula == "T.[a]" { "T" } else { "T" }}\", and this workbook has two of that name." }
+    // Excel tells these two apart by nothing, and repairs a table with both.
+    let columns = with(one_sheet("<row/>"), table_part(1, 1, "T", "A1:C3", ["Maße", "Qty", "Masse"], ""))
+    for name in ["Maße", "MASSE"] { assert part_after(columns, ["formula F1 SUM(T[$name])"], SHEET) == "BAD_FORMULA: Excel can't read the formula for Data!F1, because it names the column \"$name\", and the table \"T\" has two of that name." }
+    assert part_after(columns, ["formula F1 SUM(T[Qty])"], SHEET).contains("<f>SUM(T[Qty])</f>")
+    // Excel goes by the last of two names.
+    let names = open_made(Made { after: "<definedNames><definedName name=\"Rate\">1</definedName><definedName name=\"rate\">2</definedName><definedName name=\"Rate\" localSheetId=\"0\">3</definedName></definedNames>", ..one_sheet("<row/>") })
+    assert names.names().len() == 2 && names.names()[0].formula == "2" && names.names()[1].formula == "3"
+}
+
+fn name_for(sheet: str) -> Made { Made { after: "<definedNames><definedName name=\"Rate\" localSheetId=\"$sheet\">1</definedName></definedNames>", ..one_sheet("<row/>") } }
+
+test "a name for a sheet that isn't there is refused" {
+    assert refusal_of(name_for("0"), Limits {}) == "" && refusal_of(name_for("1"), Limits {}) == "BAD_VALUE: The name \"Rate\" is only for sheet 2 of the workbook, which has 1. Excel would repair this file."
+}
+
+test "a list, a part or a number that comes twice" {
+    // Excel doesn't open the first, repairs the second and third, and goes by the last number format.
+    assert cells_of(one_sheet("<sheetData><row><c/></row></sheetData><sheetData/>")) == "A1= DAMAGED_XML: xl/worksheets/sheet1.xml is damaged at byte 115: it has two lists called <sheetData>."
+    let second = Extra { from: BOOK, kind: "styles", name: "xl/styles2.xml", content: "${SHEET_TYPE}styles+xml", xml: "<styleSheet xmlns=\"$MAIN\"/>" }
+    assert refusal_of(with(with(one_sheet("<row/>"), two_styles()), move second), Limits {}) == "DAMAGED_XML: The workbook has both xl/styles.xml and xl/styles2.xml for one thing, its styles. Excel would repair this file."
+    let names = "<definedNames><definedName name=\"a\">1</definedName></definedNames>"
+    assert refusal_of(Made { after: "$names$names", ..one_sheet("<row/>") }, Limits {}).ends_with("it has two lists called <definedNames>.")
+    assert code_of(open_made(with(one_sheet("<row/>"), two_styles())), 1) == "0.00"
+    // The styles are only read in full for a change.
+    assert part_after(with(one_sheet("<row/>"), styles("<fonts/><fills/><fonts/>")), ["bold A1"], "xl/styles.xml").ends_with("it has two lists called <fonts>.")
+    let marks = Extra { from: BOOK, kind: "sheetMetadata", name: "xl/metadata.xml", content: "${SHEET_TYPE}sheetMetadata+xml", xml: "<metadata xmlns=\"$MAIN\"><metadataTypes/><futureMetadata name=\"A\"/><futureMetadata name=\"B\"/><cellMetadata/><cellMetadata/></metadata>" }
+    assert refusal_of(with(one_sheet("<row/>"), move marks), Limits {}).ends_with("it has two lists called <cellMetadata>.")
+    // Two with the name of something that this package reads. Nothing is kept of the others, whose names a file can make up.
+    let details = Extra { from: BOOK, kind: "sheetMetadata", name: "xl/metadata.xml", content: "${SHEET_TYPE}sheetMetadata+xml", xml: "<metadata xmlns=\"$MAIN\"><futureMetadata name=\"A\"/><futureMetadata name=\"A\"/><futureMetadata name=\"XLDAPR\"/><futureMetadata name=\"XLDAPR\"/></metadata>" }
+    assert refusal_of(with(one_sheet("<row/>"), move details), Limits {}).ends_with("it has two lists called <futureMetadata name=\"XLDAPR\">.")
+}
+
+test "every list that comes once is known" {
+    for name in ONCE {
+        let seen: Vec<bool> = []
+        once(mut seen, name, opc.PartName.root(), 0)?
+        assert match try once(mut seen, name, opc.PartName.root(), 0) { .Ok(_) => "", .Err(r) => r.code.name() } == "DAMAGED_XML"
+    }
+    let seen: Vec<bool> = []
+    for i in 0..100 { once(mut seen, "made up $i", opc.PartName.root(), 0)? }
+    assert seen.len() == ONCE.len()
+}
+
+test "a table belongs to one sheet and has a name for each column" {
+    let shared = with(Made { sheets: [("Data", "<row/>"), ("Other", "<row/>")] }, table_part(1, 1, "T", "A1:B3", ["x", "y"], ""))
+    shared.parts.push(Extra { from: "xl/worksheets/sheet2.xml", kind: "table", name: "xl/tables/table1.xml", content: "", xml: "" })
+    let opened = open_made(shared)
+    match try opened.tables() { .Ok(_) => assert false, .Err(r) => assert r.message == "xl/tables/table1.xml is damaged at byte 0: it is a table of both \"Data\" and \"Other\"." }
+    for x in [(1u64, "the table names 1 column and covers A1:B3"), (3, "the table has more columns than A1:B3")] {
+        let m = with(one_sheet("<row/>"), table_part(1, 1, "T", "A1:B3", ["x", "y", "z"][0..x.0].to_vec(), ""))
+        let opened = open_made(m)
+        match try opened.tables() { .Ok(_) => assert false, .Err(r) => assert r.code == .DamagedXml && r.message.ends_with("${x.1}.") }
+    }
+}
+
+test "a table that its sheet doesn't list can't grow" {
+    let m = with(one_sheet("<row r=\"1\"><c r=\"A1\" t=\"str\"><v>x</v></c></row>"), table_part(1, 1, "T", "A1:A2", ["x"], ""))
+    assert part_after(m, ["append T 5"], SHEET) == "NO_ROOM: The table \"T\" can't grow, because Excel doesn't show it: its sheet doesn't list it among its tables."
+    assert part_after(m, ["number B1 5"], SHEET).contains("<c r=\"B1\"><v>5</v></c>")
+}
+
+test "of two widths for one column, the last counts" {
+    let m = with(one_sheet("<cols><col min=\"1\" max=\"9\" style=\"1\"/><col min=\"2\" max=\"2\" style=\"2\"/></cols><sheetData/>"), styles("<cellXfs count=\"3\"><xf/><xf/><xf/></cellXfs>"))
+    assert rows_in(part_after(m, ["number B1 1", "number C1 1"], SHEET)) == "<row r=\"1\"><c r=\"B1\" s=\"2\"><v>1</v></c><c r=\"C1\" s=\"1\"><v>1</v></c></row>"
+}
+
+test "a sheet or a cell of one workbook is refused by another" {
+    let (one, other) = (open_made(one_sheet("<row><c><v>1</v></c></row>")), open_made(one_sheet("<row><c><v>2</v></c></row>")))
+    let sheet = one.sheets()[0]
+    let why = "OTHER_WORKBOOK: This sheet belongs to another workbook. Ask this one for its own sheets."
+    assert title(one, sheet) == "Data" && title(other, sheet) == why
+    match try other.cells(sheet) { .Ok(_) => assert false, .Err(r) => assert r.code == .OtherWorkbook }
+    match try other.visible(sheet) { .Ok(_) => assert false, .Err(r) => assert r.code == .OtherWorkbook }
+    match try one.cells(sheet) {
+        .Ok(cells) => if (try cells.next()) is .Ok(.Some(cell)) {
+            assert (try one.dated(cell)) == .Ok(.None)
+            for r in [try other.dated(cell)] { match r { .Ok(_) => assert false, .Err(r) => assert r.message == "This cell or style belongs to another workbook. The same number means another style here." } }
+            match try other.format(cell.style) { .Ok(_) => assert false, .Err(r) => assert r.code == .OtherWorkbook }
+        },
+        .Err(_) => assert false,
+    }
+    let e: Option<Edit> = try Edit.of(open_made(one_sheet("<row/>")))
+    let e = e ?? { assert false; editor(one_sheet("<row/>")) }
+    assert refused(try e.put(sheet, at("A1"), .Bool(true))) == "OTHER_WORKBOOK: This sheet belongs to another workbook. Ask `Edit.book` for the sheets of this one."
+    assert refused(try e.clear(sheet, at("A1"))).starts_with("OTHER_WORKBOOK") && refused(try e.restyle(sheet, at("A1"), Style {})).starts_with("OTHER_WORKBOOK")
+}
+
+test "a character that no file can hold is in no name and no format" {
+    let why = "it has a character that no file can hold"
+    assert part_after(one_sheet("<row/>"), ["sheet a\u{ffff}b"], SHEET) == "BAD_NAME: A sheet can't be called \"a\u{ffff}b\", because $why."
+    assert (style_fault(Style { format: .Some("0\u{1}"), ..Style {} }) ?? "") == "Excel can't read the number format 0?, because $why. Words stand in quotation marks, as in 0 \"km\"."
+    assert style_fault(Style { font: .Some("a\u{fffe}"), ..Style {} }).is_some() && style_fault(Style { font: .Some("a\tb"), ..Style {} }).is_some() && style_fault(Style { font: .Some("Årial"), ..Style {} }).is_none()
+}

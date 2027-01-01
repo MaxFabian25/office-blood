@@ -1,0 +1,225 @@
+/// The workbook behind a chart.
+namespace pptx_blood
+
+/// Where the workbook of a chart is.
+priv enum Book { Without, Elsewhere, Part(u32) }
+
+priv const WORKBOOKS: [str; 2] = ["${TYPES}spreadsheetml.sheet", "application/vnd.ms-excel.sheet.macroenabled.12"]
+
+priv fn workbook_of(d: Deck, t: PartXml, chart: u32) -> Book {
+    let k = d.known
+    let .Some(data) = t.child(t.root(), k.c, "externalData") else { return .Without }
+    let relations: Option<opc.Relations> = try relations_of(d, name_of(d, chart))
+    let .Some(relations) = relations else { return .Elsewhere }
+    let .Some(r) = relations.by_id(t.attribute(data, k.r, "id") ?? "") else { return .Elsewhere }
+    let .Part(name) = r.target else { return .Elsewhere }
+    let .Some(part) = find_part(d, name) else { return .Elsewhere }
+    if is_among(WORKBOOKS, std.text.ascii_lower_str(d.change.content_type(name) ?? "")) { .Part(part) } else { .Elsewhere }
+}
+
+priv enum NewBook { Same, New(Vec<u8>), Refused(str) }
+
+/// Puts the new numbers into the workbook. A cell that has its value already isn't written, so its formula stays.
+priv fn new_workbook(d: Deck, b: Budget, move file: Vec<u8>, cells: Vec<NewCell>) -> NewBook {
+    try { edit_workbook(d, b, move file, cells)? } catch {
+        xlsx_blood.FileRefusal { message, .. } => .Refused(message),
+        xlsx_blood.ChangeRefusal { message, .. } => .Refused(message),
+    }
+}
+
+/// What a workbook may cost comes from the limits of the deck, because its caller knows only those.
+priv fn limits_of_book(l: Limits) -> xlsx_blood.Limits {
+    xlsx_blood.Limits { package: opc.Limits { part_bytes: l.package.whole_bytes, all_bytes: l.xml_bytes, ..l.package }, cells: l.elements, memory: l.repeated, work: l.elements.saturating_mul(STEPS) }
+}
+
+priv fn edit_workbook(d: Deck, b: Budget, move file: Vec<u8>, cells: Vec<NewCell>) -> NewBook fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    let book = xlsx_blood.Book.open(move file, limits_of_book(d.limits))?
+    // Sheet by sheet and row by row, as the workbook has its cells.
+    let order: Vec<(str, u32, u32, u64)> = [(cells[i].sheet.clone(), cells[i].row, cells[i].column, i) for i in 0..cells.len()]
+    order.sort()
+    let is_changed = false
+    // The headers of tables come first. Formulas name them, and those get the new names too.
+    let names = new_headers(b, book, cells)?
+    if names.len() > 0 {
+        let xlsx_blood.Edited { file: renamed, .. } = book.rename_columns(names, xlsx_blood.EditOptions {})?
+        book = xlsx_blood.Book.open(move renamed, limits_of_book(d.limits))?
+        is_changed = true
+    }
+    let edit = xlsx_blood.Edit.of(move book)?
+    let groups: Vec<(str, Vec<NewCell>)> = []
+    let from: u64 = 0
+    while from < order.len() {
+        let to = from + 1
+        while to < order.len() && order[to].0 == order[from].0 { to += 1 }
+        groups.push((sheet_name(order[from].0) ?? "", [cells[x.3].clone() for x in order[from..to]]))
+        from = to
+    }
+    for (name, cells) in groups { let sheet = edit.book().sheet(name)?; if change_sheet(b, mut edit, sheet, cells, mut is_changed)? is .Some(why) { return .Refused(why) } }
+    if !is_changed { return .Same }
+    let file = edit.finish(xlsx_blood.EditOptions {})?.file
+    // The chart is read again after the change, and so is its workbook, because nobody would notice that they differ.
+    let after = xlsx_blood.Book.open(file.clone(), limits_of_book(d.limits))?
+    for (name, cells) in groups { if wrong_cell(b, after, after.sheet(name)?, cells)? is .Some(cell) { return .Refused("Its cell $cell would get something else.") } }
+    .New(file)
+}
+
+/// The first cell of the new workbook that doesn't hold what it should.
+priv fn wrong_cell(b: Budget, book: xlsx_blood.Book, sheet: xlsx_blood.SheetId, cells: Vec<NewCell>) -> Option<str> fails { xlsx_blood.FileRefusal } {
+    let there = values_there(book, sheet, cells)?
+    let tables = tables_of(b, book, sheet)?
+    for i in 0..cells.len() {
+        let now = there[i]
+        if !is_same(now ?? .None, cells[i].content) && !(cells[i].content == .Nothing && is_header(b, tables, cells[i])) { return .Some(name_of_cell(cells[i])) }
+    }
+    .None
+}
+
+priv fn tables_of(b: Budget, book: xlsx_blood.Book, sheet: xlsx_blood.SheetId) -> Vec<xlsx_blood.Table> fails { xlsx_blood.FileRefusal } {
+    let all = book.tables()?
+    if b.walk(all.len) { [t.clone() for t in all if t.sheet == sheet] } else { [] }
+}
+
+/// The columns of tables that get another name, because the name of a series or of the categories is their header.
+priv fn new_headers(b: Budget, book: xlsx_blood.Book, cells: Vec<NewCell>) -> Vec<xlsx_blood.Rename> fails { xlsx_blood.FileRefusal } {
+    let out: Vec<xlsx_blood.Rename> = []
+    let tables = book.tables()?
+    if tables.is_empty() { return out }
+    // A workbook can have thousands of tables, so the sheet of each cell is looked up once and not for every table.
+    let sheets: Vec<xlsx_blood.SheetId> = []
+    for i in 0..cells.len() { sheets.push(if i > 0 && cells[i].sheet == cells[i - 1].sheet { sheets[i - 1] } else { book.sheet(sheet_name(cells[i].sheet) ?? "")? }) }
+    for t in tables {
+        if !t.has_header { continue }
+        let (first, last, names): (xlsx_blood.Place, xlsx_blood.Place, Vec<Option<str>>) = (t.area.first(), t.area.last(), [])
+        if !b.walk(cells.len()) { break }
+        for i in 0..cells.len() {
+            let cell = cells[i]
+            if sheets[i] != t.sheet || cell.row != first.row() || cell.column < first.column() || cell.column > last.column() { continue }
+            let new = match cell.content { .Text(text) => text.clone(), .Number(_) | .Nothing => continue }
+            let at = (cell.column - first.column()).to_u64()
+            if names.is_empty() { if !b.walk(t.columns.len()) { return out }; names = [.None for _ in t.columns] }
+            // Two series can have their names from one cell.
+            if new == t.columns[at] || names[at] == .Some(new.clone()) { continue }
+            names[at] = .Some(new.clone())
+            out.push(xlsx_blood.Rename { table: t.name.clone(), column: t.columns[at].clone(), name: new })
+        }
+    }
+    out
+}
+
+/// Changes the cells of one sheet, which come in the order of the rows, and says what stands in the way.
+priv fn change_sheet(b: Budget, mut edit: xlsx_blood.Edit, sheet: xlsx_blood.SheetId, cells: Vec<NewCell>, mut is_changed: bool) -> Option<str> fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    let there = values_there(edit.book(), sheet, cells)?
+    let tables = tables_of(b, edit.book(), sheet)?
+    // Rows behind the end of a table make it longer, as in Excel. All cells of one row come together.
+    let open: Option<(u64, u32)> = .None
+    let row: Vec<Option<xlsx_blood.Content>> = []
+    // Where the next row of each table goes. A chart can name cells below its table, and what comes behind those isn't in the table either.
+    let next: Vec<u32> = [t.area.last().row() + 1 for t in tables]
+    for i in 0..cells.len() {
+        let cell = cells[i]
+        if i > 0 && cells[i - 1].row == cell.row && cells[i - 1].column == cell.column {
+            if cells[i - 1].content != cell.content { return .Some("Two of its series stand in the cell ${name_of_cell(cell)}.") }
+            continue
+        }
+        // A series that goes leaves its header, because a table has no column without one.
+        if cell.content == .Nothing && is_header(b, tables, cell) { continue }
+        let old = there[i]
+        if cell.is_new && old is .Some(value) && !is_same(value, cell.content) { return .Some("Its cell ${name_of_cell(cell)} has something else in it already.") }
+        let content = content_for(cell.content, old)
+        if table_that_grows(b, tables, cell) is .Some(table) && (open == .Some((table, cell.row)) || cell.row == next[table]) {
+            if open != .Some((table, cell.row)) {
+                next[table] += 1
+                if open is .Some(last) { edit.append(tables[last.0].name, row)? }
+                open = .Some((table, cell.row))
+                row = Vec.filled<Option<xlsx_blood.Content>>(tables[table].columns.len(), .None)
+            }
+            row[(cell.column - tables[table].area.first().column()).to_u64()] = content
+            is_changed = true
+            continue
+        }
+        if is_same(old ?? .None, cell.content) { continue }
+        let .Some(at) = xlsx_blood.Place.at(cell.row, cell.column) else { return .Some("The sheet ends before the last of these numbers.") }
+        is_changed = true
+        if content is .Some(content) { edit.put(sheet, at, content)? } else { edit.clear(sheet, at)? }
+    }
+    if open is .Some(last) { edit.append(tables[last.0].name, row)? }
+    .None
+}
+
+/// What each of the cells holds now: nothing at all, or a value, which a formula can lack.
+priv fn values_there(book: xlsx_blood.Book, sheet: xlsx_blood.SheetId, cells: Vec<NewCell>) -> Vec<Option<Option<xlsx_blood.Value>>> fails { xlsx_blood.FileRefusal } {
+    let out = Vec.filled<Option<Option<xlsx_blood.Value>>>(cells.len(), .None)
+    let all = book.cells(sheet)?
+    let next: u64 = 0
+    while all.next()? is .Some(cell) {
+        let place = (cell.place.row(), cell.place.column())
+        while next < cells.len() && (cells[next].row, cells[next].column) < place { next += 1 }
+        let at = next
+        while at < cells.len() && (cells[at].row, cells[at].column) == place { if cell.value.is_some() || cell.has_formula { out[at] = .Some(cell.value.clone()) }; at += 1 }
+        if next == cells.len() { break }
+    }
+    out
+}
+
+priv fn name_of_cell(c: NewCell) -> str { if xlsx_blood.Place.at(c.row, c.column) is .Some(p) { p.text() } else { "" } }
+
+priv fn is_same(old: Option<xlsx_blood.Value>, new: NewContent) -> bool {
+    match new {
+        .Nothing => old.is_none(),
+        .Number(n) => old == .Some(.Number(n)),
+        // A year can stand in the sheet as a number.
+        .Text(text) => old == .Some(.Text(text.clone())) || old is .Some(.Number(n)) && finite_in(text) == .Some(n),
+    }
+}
+
+/// A name that is a number goes in as one where the cell had a number, such as a date.
+priv fn content_for(new: NewContent, old: Option<Option<xlsx_blood.Value>>) -> Option<xlsx_blood.Content> {
+    match new {
+        .Nothing => .None,
+        .Number(n) => .Some(.Number(n)),
+        .Text(text) => if old is .Some(.Some(.Number(_))) && finite_in(text) is .Some(n) { .Some(.Number(n)) } else { .Some(.Text(text.clone())) },
+    }
+}
+
+priv fn is_header(b: Budget, tables: Vec<xlsx_blood.Table>, cell: NewCell) -> bool {
+    let .Some(at) = xlsx_blood.Place.at(cell.row, cell.column) else { return false }
+    if !b.walk(tables.len()) { return false }
+    for t in tables { if t.has_header && cell.row == t.area.first().row() && t.area.contains(at) { return true } }
+    false
+}
+
+/// The table that a cell makes longer: its row or column of numbers starts in the table, and the cell is behind the last row.
+priv fn table_that_grows(b: Budget, tables: Vec<xlsx_blood.Table>, cell: NewCell) -> Option<u64> {
+    if !cell.is_new || cell.line.1 != cell.column || !b.walk(1 + tables.len()) { return .None }
+    let start = xlsx_blood.Place.at(cell.line.0, cell.line.1)?
+    for i in 0..tables.len() { if cell.row > tables[i].area.last().row() && tables[i].area.contains(start) { return .Some(i) } }
+    .None
+}
+
+// ---- A workbook for a new chart
+
+/// A workbook with the names of the series in its first row, the categories in its first column and the values beside them.
+priv fn first_workbook(l: Limits, data: ChartData, format: str) -> Vec<u8> fails { opc.Refused, xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    let c = opc.Change.fresh_within(limits_of_book(l).package)
+    let (.Some(main), .Some(sheet)) = (opc.PartName.parse("xl/workbook.xml"), opc.PartName.parse("xl/worksheets/sheet1.xml")) else { return [] }
+    let space = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    c.add(main, "${TYPES}spreadsheetml.sheet.main+xml", b"", .Stored)?
+    let _ = c.relate(opc.PartName.root(), "officeDocument", main)?
+    c.add(sheet, "${TYPES}spreadsheetml.worksheet+xml", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"$space\"><sheetData/></worksheet>", .Deflated)?
+    let id = c.relate(main, "worksheet", sheet)?
+    c.replace(main, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<workbook xmlns=\"$space\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"$SHEET_NAME\" sheetId=\"1\" r:id=\"$id\"/></sheets></workbook>")?
+    let edit = xlsx_blood.Edit.of(xlsx_blood.Book.open(c.finish()?, limits_of_book(l))?)?
+    let first = edit.book().sheets()[0]
+    for i in 0..data.categories.len() { if xlsx_blood.Place.at(i.to_u32() + 1, 0) is .Some(at) { edit.put(first, at, .Text(data.categories[i].clone()))? } }
+    for i in 0..data.series.len() {
+        let column = i.to_u32() + 1
+        if xlsx_blood.Place.at(0, column) is .Some(at) { edit.put(first, at, .Text(data.series[i].name.clone()))? }
+        for r in 0..data.series[i].values.len() { if data.series[i].values[r] is .Some(n) && xlsx_blood.Place.at(r.to_u32() + 1, column) is .Some(at) {
+            edit.put(first, at, .Number(n))?
+            if format != "General" { edit.restyle(first, at, xlsx_blood.Style { format: .Some(format.clone()), ..xlsx_blood.Style {} })? }
+        } }
+    }
+    edit.finish(xlsx_blood.EditOptions { recalculate: .Leave, ..xlsx_blood.EditOptions {} })?.file
+}
+
+priv const SHEET_NAME: str = "Data"

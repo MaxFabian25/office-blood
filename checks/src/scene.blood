@@ -1,0 +1,332 @@
+/// Makes the golden decks from their scenes, for a comparison byte for byte: `checks scene FOLDER SCENE...` writes 0.pptx,
+/// 1.pptx and so on. What only the program that made them knew stays here: the names and tags of its shapes, and how it makes its IDs.
+namespace checks.scene
+
+@derive(std.Json) struct Scene { lineage: str, export_id: str, committed_at: str, width: i64, height: i64, theme: Theme, language: str = "en-GB", sections: Vec<Section> }
+@derive(std.Json) struct Theme { title_font: str, body_font: str, foreground: Vec<u8>, background: Vec<u8>, accent: Vec<u8> }
+@derive(std.Json) struct Section { id: str, name: str, slides: Vec<Slide> }
+@derive(std.Json) struct Slide { id: str, layout: str, title: Frame, number: Option<Frame> = .None, source: Option<Frame> = .None, tracker: Vec<Part>, parts: Vec<Part>, notes: Vec<str> }
+@derive(std.Json) struct Frame { rect: Rect, text: Words }
+@derive(std.Json) struct Rect { x: i64, y: i64, w: i64, h: i64 }
+@derive(std.Json) struct Words { runs: Runs, insets: Vec<i64>, policy: Policy, anchor: Anchor }
+@derive(std.Json) enum Runs { Uniform { style: Style, paragraphs: Vec<Lines> }, Mixed { end: Style, paragraphs: Vec<Spans> } }
+@derive(std.Json) struct Lines { lines: Vec<str>, align: Align }
+@derive(std.Json) struct Spans { runs: Vec<Span>, align: Align, lines: Option<Vec<Vec<Span>>> = .None }
+@derive(std.Json) struct Span { text: str, style: Style }
+@derive(std.Json) struct Style { face: Face, points_hundredths: u32, color: Option<Vec<u8>>, bold: bool, italic: bool, language: str }
+@derive(std.Json) struct Face { family: str }
+@derive(std.Json) enum Policy { Planned, Native, PlannedShrink { line_spacing: u32 }, Shrink { font_scale: u32, line_spacing_reduction: u32 } }
+@derive(std.Json) enum Align { Left, Centre, Right }
+@derive(std.Json) enum Anchor { Top, Middle, Bottom }
+@derive(std.Json) struct Part { id: str, role: str, rect: Rect, description: Option<str>, decorative: bool, content: Content }
+enum Content { Text(Words), Shape(Shape), StyledShape(Styled), Line(Line), StyledLine(StyledLine), Group(Vec<Part>), Picture(Picture), Table(Table), Chart(Chart), ChartWithScale { chart: Chart, scale: Scale }, Transformed { turn: Turn, content: Vec<Content> } }
+@derive(std.Json) struct Shape { preset: Preset, fill: Vec<u8> }
+@derive(std.Json) struct Styled { preset: Preset, fill: Option<Vec<u8>>, stroke: Option<Stroke>, text: Option<Words> }
+@derive(std.Json) struct Line { color: Vec<u8>, weight: i64, flip_vertical: bool }
+@derive(std.Json) struct StyledLine { stroke: Stroke, flip_vertical: bool }
+@derive(std.Json) struct Picture { bytes: Vec<u8>, crop: Vec<u32> }
+@derive(std.Json) struct Table { columns: Vec<Column>, rows: Vec<Row>, header_rows: u64 }
+@derive(std.Json) struct Turn { rotation: i64, flip_horizontal: bool, flip_vertical: bool }
+
+/// A scene writes `{"Text": {…}}`, and the standard library reads that form only for a variant with named fields.
+impl std.Json for Content {
+    fn to_json(_: Content, mut _: [u8], mut _: u64) {}
+    fn from_json(bytes: [u8], mut at: u64) -> Content fails { std.json.Bad } { Content.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _: u64) -> Content fails { std.json.Bad } {
+        // `raw` gives the value without the space before it.
+        while at < bytes.len && (bytes[at] == ' ' || bytes[at] == '\n' || bytes[at] == '\r' || bytes[at] == '\t') { at += 1 }
+        let c = std.json.Cursor.new(bytes[at..bytes.len])
+        let out = content_at(c)?
+        at += c.raw()?.len
+        out
+    }
+    fn absent() -> Content fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "Content", found: .Missing } }
+}
+
+fn content_at(c: std.json.Cursor) -> Content fails { std.json.Bad } {
+    if c.opt_field("Text")? is .Some(x) { return .Text(x.decode<Words>()?) }
+    if c.opt_field("Shape")? is .Some(x) { return .Shape(x.decode<Shape>()?) }
+    if c.opt_field("StyledShape")? is .Some(x) { return .StyledShape(x.decode<Styled>()?) }
+    if c.opt_field("Line")? is .Some(x) { return .Line(x.decode<Line>()?) }
+    if c.opt_field("StyledLine")? is .Some(x) { return .StyledLine(x.decode<StyledLine>()?) }
+    if c.opt_field("Group")? is .Some(x) { return .Group(x.decode<Vec<Part>>()?) }
+    if c.opt_field("Picture")? is .Some(x) { return .Picture(x.decode<Picture>()?) }
+    if c.opt_field("Table")? is .Some(x) { return .Table(x.decode<Table>()?) }
+    if c.opt_field("Chart")? is .Some(x) { return .Chart(x.decode<Chart>()?) }
+    if c.opt_field("ChartWithScale")? is .Some(x) {
+        let wrapped = x.decode<ChartScaled>()?
+        return .ChartWithScale { chart: wrapped.chart, scale: wrapped.scale }
+    }
+    let turned = c.field("Transformed")?
+    .Transformed { turn: turned.decode<Turn>()?, content: [content_at(turned.field("content")?)?] }
+}
+
+@derive(std.Json) enum Preset { Rectangle, RoundedRectangle, Ellipse, Triangle, Diamond }
+@derive(std.Json) struct Stroke { color: Vec<u8>, weight: i64, dash: Dash }
+@derive(std.Json) enum Dash { Solid, Dash, Dot, DashDot }
+@derive(std.Json) struct Column { id: str, width: i64 }
+@derive(std.Json) struct Row { id: str, height: i64, cells: Vec<Words> }
+@derive(std.Json) enum ChartDirection { Column, Bar, StackedColumn, StackedBar }
+@derive(std.Json) struct ChartSeries { id: str, label: str, fill: Vec<u8> }
+@derive(std.Json) struct ChartRow { id: str, category: str, values: Vec<f64> }
+@derive(std.Json) struct Chart { direction: ChartDirection, series: Vec<ChartSeries>, rows: Vec<ChartRow>, number_format: str }
+@derive(std.Json) struct Scale { min: Option<f64> = .None, max: Option<f64> = .None, step: Option<f64> = .None }
+@derive(std.Json) struct ChartScaled { chart: Chart, scale: Scale }
+
+/// A number that pptx-blood doesn't take.
+struct Unfit { what: str }
+
+fn length(n: i64) -> pptx_blood.Length fails { Unfit } { pptx_blood.Length.emu(n) ?? fail Unfit { what: "length $n" } }
+fn finite(n: f64) -> xlsx_blood.Finite fails { Unfit } { xlsx_blood.Finite.of(n) ?? fail Unfit { what: "number $n" } }
+fn percent(n: u32) -> pptx_blood.Percent fails { Unfit } { pptx_blood.Percent.of(n.to_f64() / 1000.0) ?? fail Unfit { what: "percent $n" } }
+fn area(r: Rect) -> pptx_blood.Area fails { Unfit } { pptx_blood.Area.of(length(r.x)?, length(r.y)?, length(r.w)?, length(r.h)?) ?? fail Unfit { what: "area" } }
+fn rgb(c: Vec<u8>) -> pptx_blood.Rgb { pptx_blood.Rgb { red: c[0], green: c[1], blue: c[2] } }
+fn color(c: Vec<u8>) -> pptx_blood.Color { .Rgb { red: c[0], green: c[1], blue: c[2] } }
+
+/// The fifth kind of ID, which is made from the ID of the project and a name.
+fn id_of(lineage: str, name: str) -> std.Uuid {
+    let space: Option<std.Uuid> = try std.Uuid.parse(lineage)
+    let bytes = std.bytes.Bytes.new()
+    let whole = space ?? std.Uuid.nil()
+    for half in [whole.hi, whole.lo] { for i in 0..8 { bytes.push_byte((half >> (56 - 8 * i.to_u32()) & 255).to_u8()) } }
+    bytes.push_str(name)
+    let digest = std.crypto.sha1(bytes.view_of())
+    let (hi, lo): (u64, u64) = (0, 0)
+    for i in 0..8 { hi = hi << 8 | digest[i].to_u64(); lo = lo << 8 | digest[i + 8].to_u64() }
+    std.Uuid { hi: hi & 0xffffffffffff0fff | 0x5000, lo: lo & 0x3fffffffffffffff | 0x8000000000000000 }
+}
+
+fn part_id(s: Scene, slide: Slide, part: str) -> std.Uuid { id_of(s.lineage, "part/${slide.id.len()}/${slide.id}/$part") }
+
+/// IDs for the columns or the rows of a table, in their order.
+fn track_ids(names: Vec<str>) -> Vec<Option<u32>> {
+    let sorted = names.clone()
+    sorted.sort()
+    let taken = Map.new<str, u32>()
+    let used: Set<u32> = Set.new<u32>()
+    for name in sorted {
+        let d = std.crypto.sha256(name)
+        let n = d[0].to_u32() << 24 | d[1].to_u32() << 16 | d[2].to_u32() << 8 | d[3].to_u32()
+        while n == 0 || used.contains(n) { n = if n == 0xffffffff { 1 } else { n + 1 } }
+        let _ = used.insert(n)
+        taken.insert(name.clone(), n)
+    }
+    let out: Vec<Option<u32>> = []
+    for name in names { out.push(.Some(taken.lookup(name) ?? 0)) }
+    out
+}
+
+fn look(s: Style, plain: pptx_blood.Color) -> pptx_blood.Look {
+    pptx_blood.Look {
+        size: pptx_blood.FontSize.points(s.points_hundredths.to_f64() / 100.0), bold: .Some(s.bold), italic: if s.italic { .Some(true) } else { .None },
+        color: .Some(if s.color is .Some(c) { color(c) } else { plain }), font: .Some(s.face.family.clone()), language: .Some(s.language.clone()), kerning: .Some(.Off),
+    }
+}
+
+/// `plain` is the colour of letters without one. With a `field`, the text is the number of the slide.
+fn words(w: Words, plain: pptx_blood.Color, field: Option<std.Uuid>) -> pptx_blood.Text fails { Unfit } {
+    let out = pptx_blood.Text { paragraphs: [] }
+    match w.runs {
+        .Uniform { style, paragraphs } => for p in paragraphs {
+            let new = paragraph(p.align, w.policy, look(style, plain))?
+            if field.is_some() { new.pieces.push(.SlideNumber { look: look(style, plain), id: field }) } else {
+                for i in 0..p.lines.len() {
+                    if i > 0 { new.pieces.push(.Break { look: look(style, plain) }) }
+                    new.pieces.push(.Run { text: p.lines[i].clone(), look: look(style, plain) })
+                }
+            }
+            out.paragraphs.push(new)
+        },
+        .Mixed { end, paragraphs } => for p in paragraphs {
+            let new = paragraph(p.align, w.policy, look(end, plain))?
+            let lines = p.lines ?? [p.runs.clone()]
+            for i in 0..lines.len() {
+                if i > 0 { let last = lines[i - 1].len(); new.pieces.push(.Break { look: look(if last > 0 { lines[i - 1][last - 1].style } else { end }, plain) }) }
+                for run in lines[i] { new.pieces.push(.Run { text: run.text.clone(), look: look(run.style, plain) }) }
+            }
+            out.paragraphs.push(new)
+        },
+    }
+    out.frame = pptx_blood.Frame {
+        left: .Some(length(w.insets[0])?), top: .Some(length(w.insets[1])?), right: .Some(length(w.insets[2])?), bottom: .Some(length(w.insets[3])?),
+        anchor: .Some(match w.anchor { .Top => .Top, .Middle => .Middle, .Bottom => .Bottom }), wraps: .Some(w.policy is .Native | .Shrink { .. }),
+        fit: .Some(if w.policy is .Shrink { font_scale, line_spacing_reduction } { .Shrink { letters: percent(font_scale)?, closer: percent(line_spacing_reduction)? } } else { .Overflow }),
+    }
+    out
+}
+
+fn paragraph(align: Align, policy: Policy, move end: pptx_blood.Look) -> pptx_blood.Paragraph fails { Unfit } {
+    let zero = length(0)?
+    let line = percent(match policy { .PlannedShrink { line_spacing } => line_spacing, _ => 100000 })?
+    pptx_blood.Paragraph {
+        pieces: [], align: .Some(match align { .Left => .Left, .Centre => .Center, .Right => .Right }), left: .Some(zero), right: .Some(zero), first_line: .Some(zero),
+        line_spacing: .Some(.Lines(line)), before: .Some(.Exact(zero)), after: .Some(.Exact(zero)), end: .Some(end),
+    }
+}
+
+const DARK: pptx_blood.Color = .Theme(.Text1)
+
+fn stroke(s: Stroke) -> pptx_blood.Stroke fails { Unfit } {
+    pptx_blood.Stroke { color: color(s.color), width: length(s.weight)?, dash: .Some(match s.dash { .Solid => .Solid, .Dash => .Dash, .Dot => .Dot, .DashDot => .DashDot }) }
+}
+
+fn preset(p: Preset) -> pptx_blood.Preset { match p { .Rectangle => .Rectangle, .RoundedRectangle => .RoundedRectangle, .Ellipse => .Ellipse, .Triangle => .Triangle, .Diamond => .Diamond } }
+
+fn chart_of(s: Scene, ch: Chart, explicit: Option<Scale>) -> pptx_blood.NewChart fails { Unfit, pptx_blood.ChangeRefusal } {
+    let kind: pptx_blood.ChartKind = match ch.direction {
+        .Column => .Columns(.Beside),
+        .Bar => .Bars(.Beside),
+        .StackedColumn => .Columns(.Stacked),
+        .StackedBar => .Bars(.Stacked),
+    }
+    let categories = [r.category.clone() for r in ch.rows]
+    let series: Vec<pptx_blood.Series> = []
+    for i in 0..ch.series.len() {
+        let values: Vec<Option<xlsx_blood.Finite>> = []
+        for r in ch.rows { values.push(.Some(finite(r.values[i])?)) }
+        series.push(pptx_blood.Series { name: ch.series[i].label.clone(), values, fill: .Some(color(ch.series[i].fill)) })
+    }
+    let scale = match explicit {
+        .Some(sc) => pptx_blood.AxisScale {
+            min: if sc.min is .Some(v) { .Some(finite(v)?) } else { .None },
+            max: if sc.max is .Some(v) { .Some(finite(v)?) } else { .None },
+            step: if sc.step is .Some(v) { .Some(finite(v)?) } else { .None },
+        },
+        .None => {
+            let (any_neg, any_pos) = (false, false)
+            for r in ch.rows { for v in r.values { if v < 0.0 { any_neg = true }; if v > 0.0 { any_pos = true } } }
+            if !any_neg { pptx_blood.AxisScale { min: xlsx_blood.Finite.of(0.0) } } else if !any_pos { pptx_blood.AxisScale { max: xlsx_blood.Finite.of(0.0) } } else { pptx_blood.AxisScale {} }
+        },
+    }
+    pptx_blood.NewChart {
+        kind, data: pptx_blood.ChartData.of(categories, series)?, format: ch.number_format.clone(),
+        legend: if ch.series.len() > 1 { .Some(.Below) } else { .None }, size: pptx_blood.FontSize.points(11.0), scale,
+        color: .Some(color(s.theme.foreground)), font: .Some(s.theme.body_font.clone()), gridlines: .Some(.Rgb { red: 214, green: 222, blue: 226 }),
+    }
+}
+
+fn tags(s: Scene, key: str, value: str) -> Vec<(str, str)> { [("SDK_DOC", s.lineage.clone()), (key.clone(), value.clone()), ("SDK_EXPORT", s.export_id.clone())] }
+
+fn frame(s: Scene, slide: Slide, role: str, f: Frame, field: Option<std.Uuid>, place: Option<pptx_blood.PlaceId>) -> pptx_blood.NewShape fails { Unfit } {
+    let id = "${slide.id}/frame/$role"
+    pptx_blood.NewShape { name: "$role · $id", description: .Itself, area: .Some(area(f.rect)?), holds: .Text(words(f.text, DARK, field)?), place, tags: tags(s, "SDK_PART", id), id: .Some(part_id(s, slide, id)) }
+}
+
+fn part(mut d: pptx_blood.Deck, s: Scene, slide: Slide, p: Part) -> pptx_blood.NewShape fails { Unfit, pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let description: pptx_blood.Description = if p.decorative { .Decorative } else if p.description is .Some(words) { .Says(words.clone()) } else { .Itself }
+    let out = pptx_blood.NewShape { name: "${p.role} · ${p.id}", description, area: .Some(area(p.rect)?), holds: .Group([]), tags: tags(s, "SDK_PART", p.id), id: .Some(part_id(s, slide, p.id)) }
+    fill(mut d, s, slide, p.content, mut out)?
+    out
+}
+
+fn fill(mut d: pptx_blood.Deck, s: Scene, slide: Slide, c: Content, mut out: pptx_blood.NewShape) fails { Unfit, pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    out.holds = match c {
+        .Text(w) => .Text(words(w, DARK, .None)?),
+        .Shape(x) => .Preset { preset: preset(x.preset), fill: .Some(color(x.fill)) },
+        .StyledShape(x) => .Preset {
+            preset: preset(x.preset), fill: if x.fill is .Some(c) { .Some(color(c)) } else { .None }, line: if x.stroke is .Some(l) { .Some(stroke(l)?) } else { .None },
+            text: if x.text is .Some(w) { .Some(words(w, DARK, .None)?) } else { .None },
+        },
+        .Line(x) => { if x.flip_vertical { out.is_upside_down = !out.is_upside_down }; .Line(pptx_blood.Stroke { color: color(x.color), width: length(x.weight)? }) },
+        .StyledLine(x) => { if x.flip_vertical { out.is_upside_down = !out.is_upside_down }; .Line(stroke(x.stroke)?) },
+        .Group(parts) => { let inside: Vec<pptx_blood.NewShape> = []; for x in parts { inside.push(part(mut d, s, slide, x)?) }; .Group(inside) },
+        .Picture(x) => .Picture { picture: d.add_picture(x.bytes)?, crop: .Some(pptx_blood.Crop { left: percent(x.crop[0])?, top: percent(x.crop[1])?, right: percent(x.crop[2])?, bottom: percent(x.crop[3])? }) },
+        .Table(Table { columns, rows, header_rows }) => {
+            let (column_ids, row_ids) = (track_ids([c.id.clone() for c in columns]), track_ids([r.id.clone() for r in rows]))
+            let new_columns: Vec<pptx_blood.Column> = []
+            for i in 0..columns.len() { new_columns.push(pptx_blood.Column { width: length(columns[i].width)?, id: column_ids[i] }) }
+            let new_rows: Vec<pptx_blood.Row> = []
+            for i in 0..rows.len() {
+                let (fill, plain) = if i < header_rows { (color(s.theme.accent), color(s.theme.background)) } else { (color(s.theme.background), DARK) }
+                let cells: Vec<pptx_blood.Cell> = []
+                for w in rows[i].cells { cells.push(pptx_blood.Cell { text: words(w, plain, .None)?, fill: .Some(fill) }) }
+                new_rows.push(pptx_blood.Row { cells, height: length(rows[i].height)?, id: row_ids[i] })
+            }
+            .Table(pptx_blood.Table.of(new_columns, new_rows, header_rows == 1)?)
+        },
+        .Chart(ch) => .Chart(chart_of(s, ch, .None)?),
+        .ChartWithScale { chart: ch, scale } => .Chart(chart_of(s, ch, .Some(scale))?),
+        .Transformed { turn, content } => {
+            let rot = turn.rotation % 21600000
+            if rot < 0 { rot += 21600000 }
+            out.angle = pptx_blood.Angle.degrees(rot.to_f64() / 60000.0)
+            out.is_mirrored = turn.flip_horizontal
+            out.is_upside_down = turn.flip_vertical
+            fill(mut d, s, slide, content[0], mut out)?
+            return
+        },
+    }
+}
+
+/// The layouts that the slides name, in the order of their names, with the places that the last slide of each has.
+fn layouts(slides: Vec<Slide>) -> Vec<(str, Rect, Option<Rect>)> {
+    let out: Vec<(str, Rect, Option<Rect>)> = []
+    let names = [s.layout.clone() for s in slides]
+    names.sort()
+    for i in 0..names.len() {
+        if i > 0 && names[i] == names[i - 1] { continue }
+        let (title, number): (Option<Rect>, Option<Rect>) = (.None, .None)
+        for s in slides { if s.layout == names[i] { title = .Some(s.title.rect.clone()); if s.number is .Some(n) { number = .Some(n.rect.clone()) } } }
+        if title is .Some(title) { out.push((names[i].clone(), title, number)) }
+    }
+    out
+}
+
+fn deck_of(s: Scene) -> Vec<u8> fails { Unfit, pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let slides: Vec<Slide> = []
+    for section in s.sections { for slide in section.slides { slides.push(slide.clone()) } }
+    let new_layouts: Vec<pptx_blood.NewLayout> = []
+    for l in layouts(slides) {
+        let places: Vec<pptx_blood.NewPlace> = [pptx_blood.NewPlace { kind: .Title, area: area(l.1)? }]
+        if l.2 is .Some(rect) { places.push(pptx_blood.NewPlace { kind: .SlideNumber, area: area(rect)? }) }
+        new_layouts.push(pptx_blood.NewLayout { name: l.0.clone(), places })
+    }
+    let time: Option<std.time.Timestamp> = try std.time.parse_rfc3339(s.committed_at)
+    let has_notes = false
+    for slide in slides { if slide.notes.len() > 0 { has_notes = true } }
+    let d = pptx_blood.Deck.blank(pptx_blood.DeckLook {
+        name: "deck-maker", width: length(s.width)?, height: length(s.height)?, title_font: s.theme.title_font.clone(), body_font: s.theme.body_font.clone(), layouts: new_layouts, has_notes, packing: .Stored,
+        colors: pptx_blood.ThemeColors {
+            text1: rgb(s.theme.foreground), background1: rgb(s.theme.background), text2: rgb([51, 67, 78]), background2: rgb([225, 235, 235]), link: rgb([36, 84, 154]), followed_link: rgb([115, 63, 135]),
+            accents: pptx_blood.Accents { one: rgb(s.theme.accent), two: rgb([218, 130, 65]), three: rgb([51, 107, 146]), four: rgb([125, 72, 125]), five: rgb([116, 132, 39]), six: rgb([162, 63, 69]) },
+        },
+        about: pptx_blood.About { creator: "deck-maker", program: "deck-maker", time: time ?? fail Unfit { what: "time ${s.committed_at}" } },
+    })?
+    let known = d.layouts()
+    for section in s.sections {
+        for i in 0..section.slides.len() {
+            let slide = section.slides[i]
+            let layout = known[0].clone()
+            for l in known { if l.name == slide.layout { layout = l.clone() } }
+            let new = pptx_blood.NewSlide { layout: layout.id, tags: tags(s, "SDK_SLIDE", slide.id) }
+            new.shapes.push(frame(s, slide, "title", slide.title, .None, .Some(layout.places[0].id))?)
+            for p in slide.tracker { new.shapes.push(part(mut d, s, slide, p)?) }
+            for p in slide.parts { new.shapes.push(part(mut d, s, slide, p)?) }
+            if slide.source is .Some(f) { new.shapes.push(frame(s, slide, "source", f, .None, .None)?) }
+            if slide.number is .Some(f) { new.shapes.push(frame(s, slide, "number", f, .Some(part_id(s, slide, "slide-number-field")), .Some(layout.places[1].id))?) }
+            if slide.notes.len() > 0 {
+                let style = Style { face: Face { family: s.theme.body_font.clone() }, points_hundredths: 1200, color: .None, bold: false, italic: false, language: s.language.clone() }
+                let lines: Vec<Lines> = [Lines { lines: note.replace("\r\n", "\n").split("\n"), align: .Left } for note in slide.notes]
+                new.notes = .Some(words(Words { runs: .Uniform { style, paragraphs: lines }, insets: [0, 0, 0, 0], policy: .Planned, anchor: .Top }, DARK, .None)?)
+            }
+            let id = d.add_slide(new)?
+            if i == 0 { d.start_section(id, section.name, .Some(id_of(s.lineage, "section/${section.id}")))? }
+        }
+    }
+    d.finish(.AsItWas)?.file.clone()
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for i in 1..args.len() {
+        let scene = match try std.json.decode_bytes<Scene>(std.sys.Fs.read(args[i])?) { .Ok(s) => s, .Err(e) => { std.sys.Stdio.eprintln("${args[i]}: ${e.format()}"); return 1 } }
+        let wrong = ""
+        let file: Vec<u8> = try { deck_of(scene)? } catch {
+            Unfit { what } => { wrong = what; [] },
+            pptx_blood.FileRefusal { message, .. } => { wrong = message; [] },
+            pptx_blood.ChangeRefusal { message, .. } => { wrong = message; [] },
+        }
+        if wrong.len() > 0 { std.sys.Stdio.eprintln("${args[i]}: $wrong"); return 1 }
+        checks.pptx.save("${args[0]}/${i - 1}.pptx", file)?
+    }
+    0
+}

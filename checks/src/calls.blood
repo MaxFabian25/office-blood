@@ -1,0 +1,66 @@
+/// Repeats each call of the Excel package on one workbook that is open, as a program does with each row that it has.
+namespace checks.calls
+
+/// How often a program makes each call.
+pub const TIMES: u32 = 1000
+
+/// What `call` can do.
+pub const KINDS: Vec<str> = ["a sheet", "no sheet", "a table", "no table", "what the workbook says", "numbers", "texts", "a sheet in a formula", "a table in a formula", "a name in a formula", "nothing known in a formula", "styles", "blanks", "one cell again", "rows", "rows that are too long", "sheets", "one sheet again"]
+
+/// A workbook that is being changed, and what it calls its last sheet, its last table and its last name.
+pub struct Opened { edit: xlsx_blood.Edit, sheet: xlsx_blood.SheetId, named: str, table: str, column: str, name: str, too_long: Vec<Option<xlsx_blood.Content>> }
+
+/// The workbook, or why it can't be opened or changed.
+pub fn open(move file: Vec<u8>, limits: xlsx_blood.Limits) -> Result<Opened, str> {
+    try { .Ok(start(move file, limits)?) } catch {
+        xlsx_blood.FileRefusal { code, message, .. } => .Err("${code.name()}: $message"),
+        xlsx_blood.ChangeRefusal { code, message, .. } => .Err("${code.name()}: $message"),
+    }
+}
+
+fn start(move file: Vec<u8>, limits: xlsx_blood.Limits) -> Opened fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    let edit = xlsx_blood.Edit.of(xlsx_blood.Book.open(move file, limits)?)?
+    let sheets = edit.book().sheets()
+    // A workbook with nothing but charts gets a sheet.
+    let sheet = if sheets.len() > 0 { sheets[sheets.len() - 1] } else { edit.add_sheet("One")? }
+    let (named, table, column, name): (str, str, str, str) = (edit.book().sheet_name(sheet)?.to_owned(), "None", "None", "None")
+    let tables: Option<Vec<(str, str)>> = try tables_of(edit.book())
+    if tables is .Some(tables) && tables.len() > 0 { let last = tables[tables.len() - 1].clone(); table = last.0; column = last.1 }
+    let names = edit.book().names()
+    if names.len > 0 { name = names[names.len - 1].name.clone() }
+    Opened { edit, sheet, named, table, column, name, too_long: [.None for _ in 0..16385] }
+}
+
+fn tables_of(b: xlsx_blood.Book) -> Vec<(str, str)> fails { xlsx_blood.FileRefusal } { [(t.name.clone(), if t.columns.len() > 0 { t.columns[0].clone() } else { "" }) for t in b.tables()?] }
+
+/// Makes one call for the time `n`, and says whether the package did it. A program may go on after a refusal too.
+pub fn call(mut o: Opened, kind: u64, n: u32) -> bool {
+    try { make(mut o, kind, n)?; true } catch { xlsx_blood.FileRefusal { .. } => false, xlsx_blood.ChangeRefusal { .. } => false }
+}
+
+fn make(mut o: Opened, kind: u64, n: u32) fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } {
+    // Below everything that the file has, one column for each kind.
+    let letter = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[kind..kind + 1]
+    let place = xlsx_blood.Place.parse("J$letter${900000 + n}") ?? return
+    match KINDS[kind] {
+        "a sheet" => { let _ = o.edit.book().sheet(o.named)? },
+        "no sheet" => { let _ = o.edit.book().sheet("Nobody")? },
+        "a table" => { let _ = o.edit.book().table(o.table)?.area },
+        "no table" => { let _ = o.edit.book().table("Nobody")?.area },
+        "what the workbook says" => { let b = o.edit.book(); let _ = b.sheet_name(o.sheet)?.len() + b.names().len + b.tables()?.len; let _ = b.visible(o.sheet)?; let _ = b.date_system() },
+        "numbers" => o.edit.put(o.sheet, place, .Number(xlsx_blood.Finite.whole(5)))?,
+        "texts" => o.edit.put(o.sheet, place, .Text("five"))?,
+        "a sheet in a formula" => o.edit.put(o.sheet, place, .Formula(xlsx_blood.NewFormula { text: "'${o.named.replace("'", "''")}'!A1" }))?,
+        "a table in a formula" => o.edit.put(o.sheet, place, .Formula(xlsx_blood.NewFormula { text: "SUM(${o.table}[${o.column}])" }))?,
+        "a name in a formula" => o.edit.put(o.sheet, place, .Formula(xlsx_blood.NewFormula { text: o.name.clone() }))?,
+        "nothing known in a formula" => o.edit.put(o.sheet, place, .Formula(xlsx_blood.NewFormula { text: "Nobody+Nobody[Qty]+Nobody!A1" }))?,
+        "styles" => o.edit.restyle(o.sheet, place, xlsx_blood.Style { bold: .Some(true), ..xlsx_blood.Style {} })?,
+        "blanks" => o.edit.clear(o.sheet, place)?,
+        "one cell again" => o.edit.put(o.sheet, xlsx_blood.Place.parse("JZ900000") ?? place, .Bool(true))?,
+        "rows" => o.edit.append(o.table, [.Some(.Number(xlsx_blood.Finite.whole(n.to_i64())))])?,
+        "rows that are too long" => o.edit.append(o.table, o.too_long)?,
+        "sheets" => { let _ = o.edit.add_sheet("Added $n")? },
+        "one sheet again" => { let _ = o.edit.add_sheet(o.named)? },
+        _ => {},
+    }
+}

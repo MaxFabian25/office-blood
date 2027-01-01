@@ -1,0 +1,586 @@
+/// What a new workbook is made of while it is written: a stream of XML for each sheet and one for the texts that they share.
+namespace xlsx_blood
+
+/// The XML of a part that is still being written. It is packed piece by piece, and a short part only at its end.
+priv struct Stream { xml: std.bytes.Bytes, packer: Option<opc.Packer>, packing: opc.Packing, packed: u64 }
+
+/// So many bytes are kept before they are packed. A packer needs a megabyte of its own, which a workbook with many short sheets
+/// shouldn't take for each of them.
+priv const PIECE_BYTES: u64 = 65536
+
+priv fn new_stream(packing: opc.Packing, start: str) -> Stream {
+    let xml = std.bytes.Bytes.new()
+    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+    xml.push_str(start)
+    Stream { xml, packer: .None, packing, packed: 0 }
+}
+
+/// Packs what is there once it is long enough.
+priv fn pack_piece(mut s: Stream) {
+    if s.xml.len() < PIECE_BYTES { return }
+    let packer = std.mem.take(mut s.packer) ?? opc.Packer.new(s.packing)
+    packer.write(s.xml.view_of())
+    s.packed += s.xml.len()
+    s.xml.clear()
+    s.packer = .Some(packer)
+}
+
+priv fn finish_stream(move s: Stream) -> opc.Packed {
+    let Stream { xml, packer, packing, .. } = move s
+    let packer = packer ?? opc.Packer.new(packing)
+    packer.write(xml.view_of())
+    packer.finish()
+}
+
+// ---- The texts that cells share
+
+/// Each text once, in the order in which the cells came to them. Only a hash of each stays in memory. It is made so that nobody can
+/// find two texts with the same one.
+///
+/// A text that doesn't find a place in the table is written again, which Excel doesn't mind. So neither many texts nor texts that
+/// were chosen for it make this slow or large.
+priv struct NewTexts { out: Stream, count: u32, keys: Vec<u64>, numbers: Vec<u32>, used: u64 }
+
+/// How many places are tried for a text, and how many places there can be. The table then takes 20 MB.
+priv const TRIES: u64 = 64
+priv const MOST_PLACES: u64 = 1048576
+
+priv const MAIN_SPACE: str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+priv fn new_texts(packing: opc.Packing) -> NewTexts {
+    NewTexts { out: new_stream(packing, "<sst xmlns=\"$MAIN_SPACE\">"), count: 0, keys: Vec.filled<u64>(512, 0), numbers: Vec.filled<u32>(256, 0), used: 0 }
+}
+
+/// The number of a text.
+priv fn share_text(mut t: NewTexts, text: [u8]) -> u32 {
+    let hash = std.hash.blake3(text)
+    let (first, second) = (std.bytes.load_u64_le(hash, 0), std.bytes.load_u64_le(hash, 8))
+    let place = find_text(t, first, second)
+    if place is .Some(at) { if t.numbers[at] > 0 { return t.numbers[at] - 1 } }
+    t.count += 1
+    t.out.xml.push_str("<si><t xml:space=\"preserve\">")
+    push_text(mut t.out.xml, text)
+    t.out.xml.push_str("</t></si>")
+    pack_piece(mut t.out)
+    if place is .Some(at) { note_text(mut t, at, first, second, t.count); t.used += 1 }
+    if t.used * 3 > t.numbers.len() * 2 && t.numbers.len() < MOST_PLACES { grow(mut t) }
+    t.count - 1
+}
+
+/// The place of a text in the table, or the free one for it. `.None` when all that are tried hold others.
+@overflow(wrap)
+priv fn find_text(t: NewTexts, first: u64, second: u64) -> Option<u64> {
+    let mask = t.numbers.len() - 1
+    for i in 0..TRIES {
+        let at = (first + i) & mask
+        if t.numbers[at] == 0 || (t.keys[2 * at] == first && t.keys[2 * at + 1] == second) { return .Some(at) }
+    }
+    .None
+}
+
+priv fn note_text(mut t: NewTexts, at: u64, first: u64, second: u64, number: u32) {
+    t.keys[2 * at] = first
+    t.keys[2 * at + 1] = second
+    t.numbers[at] = number
+}
+
+priv fn grow(mut t: NewTexts) {
+    let old = std.mem.take(mut t.keys)
+    let numbers = std.mem.take(mut t.numbers)
+    t.keys = Vec.filled<u64>(2 * old.len(), 0)
+    t.numbers = Vec.filled<u32>(2 * numbers.len(), 0)
+    t.used = 0
+    for i in 0..numbers.len() {
+        if numbers[i] == 0 { continue }
+        if find_text(t, old[2 * i], old[2 * i + 1]) is .Some(at) { note_text(mut t, at, old[2 * i], old[2 * i + 1], numbers[i]); t.used += 1 }
+    }
+}
+
+// ---- A sheet
+
+priv struct Page {
+    out: Stream
+    /// The style of each column, as a place in `Writer.asked` counted from 1, or 0.
+    columns: Vec<u32>
+    /// The first cell that can still be written, as `index_of` counts, and the row for `Writer.add_row`.
+    free: u64
+    next_row: u32
+    /// The row that is open, counted from 1, or 0.
+    row: u32
+    /// All merged areas, and the places in that list of those that the rows haven't come to yet, with the first cell of each.
+    merges: Vec<Area>
+    merged: std.BinaryHeap<std.Reverse<(u64, u64)>>
+    /// Those that the rows have come to, from top to bottom for each piece of `pieces_of`, and where the list of a piece is.
+    covers: Vec<Vec<Area>>
+    known: Map<u32, u64>
+    links: Vec<Link>
+    linked: Map<u64, bool>
+}
+
+/// A link has an address or a place inside the workbook.
+priv struct Link { place: Place, address: str, inside: str, tip: Option<str> }
+
+/// A table, with its sheet and its next row.
+@derive(Copy)
+priv struct NewTable { page: u64, next: u32 }
+
+priv fn new_page(packing: opc.Packing, move columns: Vec<u32>) -> Page {
+    Page {
+        out: new_stream(packing, "<worksheet xmlns=\"$MAIN_SPACE\" xmlns:r=\"${relation_namespace(MAIN_SPACE)}\">"), columns, free: 0, next_row: 0, row: 0,
+        merges: [], merged: std.BinaryHeap.new<std.Reverse<(u64, u64)>>(), covers: [], known: Map.new<u32, u64>(), links: [], linked: Map.new<u64, bool>(),
+    }
+}
+
+/// Writes what comes before the rows. `numbers` are the styles of the columns in the file.
+priv fn push_head(mut out: std.bytes.Bytes, layout: Layout, numbers: Vec<u32>) {
+    if layout.freeze is .Some(at) && at != (Place { row: 0, column: 0 }) {
+        out.push_str("<sheetViews><sheetView workbookViewId=\"0\"><pane")
+        if at.column > 0 { out.push_str(" xSplit=\"${at.column}\"") }
+        if at.row > 0 { out.push_str(" ySplit=\"${at.row}\"") }
+        let corner = if at.row == 0 { "topRight" } else if at.column == 0 { "bottomLeft" } else { "bottomRight" }
+        out.push_str(" topLeftCell=\"${at.text()}\" activePane=\"$corner\" state=\"frozen\"/></sheetView></sheetViews>")
+    }
+    let is_open = false
+    for i in 0..numbers.len() {
+        let width = layout.columns[i].width
+        if width.is_none() && numbers[i] == 0 { continue }
+        if !is_open { out.push_str("<cols>"); is_open = true }
+        // Excel adds five pixels to the digits, of seven each. It hides a column that has a style and no width.
+        let written = if width is .Some(n) { "$n.7109375\" customWidth=\"1" } else { "9.140625" }
+        out.push_str("<col min=\"${i + 1}\" max=\"${i + 1}\" width=\"$written\"")
+        if numbers[i] > 0 { out.push_str(" style=\"${numbers[i]}\"") }
+        out.push_str("/>")
+    }
+    if is_open { out.push_str("</cols>") }
+    out.push_str("<sheetData>")
+}
+
+/// A workbook without anything in it, ready for changes.
+priv fn empty_edit() -> (Edit, Stylesheet) fails { opc.Refused, FileRefusal, ChangeRefusal } {
+    let main = opc.PartName.parse(WORKBOOK) ?? opc.PartName.root()
+    let change = opc.Change.fresh()
+    change.add(main, "${SPREADSHEET}sheet.main+xml", "<workbook xmlns=\"$MAIN_SPACE\"/>", .Stored)?
+    let _ = change.relate(opc.PartName.root(), "officeDocument", main)?
+    // What the program itself writes needs no limits.
+    let edit = Edit.of(Book.open(change.finish()?, Limits { memory: NOWHERE, work: NOWHERE, ..Limits {} })?)?
+    let styles = read_stylesheet(edit.book, known_spaces(), edit.left)?
+    (edit, styles)
+}
+
+priv const WORKBOOK: str = "xl/workbook.xml"
+
+// ---- IDs
+
+/// An ID says what it stands for, so that another writer can tell when it means something else there.
+priv fn mark_of_name(name: str) -> u32 { (std.hash.xxh64(name, 1) & 0xffffffff).to_u32() }
+priv fn mark_of_style(style: Style) -> u32 { (std.hash.xxh64("$style", 2) & 0xffffffff).to_u32() }
+
+priv fn page_of(w: Writer, sheet: SheetId) -> u64 fails { ChangeRefusal } {
+    let i = sheet.id.to_u64()
+    if i >= w.pages.len() || mark_of_name(w.edit.book.sheets[i].name) != sheet.book { fail refuse_change(.OtherWorkbook, "", .None, "This sheet belongs to another workbook. `Writer.add_sheet` gives the ID of each one here.") }
+    i
+}
+
+priv fn place_of_style(w: Writer, style: StyleId) -> u32 fails { ChangeRefusal } {
+    if style.id.to_u64() >= w.asked.len() || w.asked[style.id.to_u64()].mark != style.book { fail refuse_change(.OtherWorkbook, "", .None, "This style belongs to another workbook. `Writer.style` gives the ID of each one here.") }
+    style.id
+}
+
+// ---- Rows and cells
+
+priv fn no_more_rows(w: Writer, i: u64) -> ChangeRefusal { let name = w.edit.book.sheets[i].name; refuse_change(.NoRoom, name, .None, "\"${opc.short(name)}\" is full. Excel has ${opc.grouped(ROWS.to_u64())} rows.") }
+
+/// Refuses a cell that comes too late. The cells behind it are packed already.
+priv fn check_free(w: Writer, i: u64, place: Place) fails { ChangeRefusal } {
+    let (free, index) = (w.pages[i].free, index_of(place))
+    if index >= free { return }
+    let name = w.edit.book.sheets[i].name
+    if index + 1 == free { fail refuse_change(.Twice, name, .Some(place), "${place_in(name, place)} is written twice. Decide on one of the two.") }
+    let last = place_at(free - 1)
+    fail refuse_change(.OutOfOrder, name, .Some(place), "${place_in(name, place)} comes after ${last.text()}, which is written already. Write the cells of a sheet row by row, and in a row from left to right.")
+}
+
+priv fn place_at(index: u64) -> Place { Place { row: (index / 16384).to_u32(), column: (index % 16384).to_u32() } }
+
+/// Writes a row from `first` on, all of it or nothing. The row is free.
+priv fn write_row(mut w: Writer, i: u64, first: Place, row: Vec<Option<Content>>, look: Look) fails { ChangeRefusal } {
+    let looks: Vec<u32> = match look {
+        .Plain => [],
+        .All(style) => { let at = place_of_style(w, style)? + 1; [at for _ in row] },
+        .Each(styles) => [if style is .Some(style) { place_of_style(w, style)? + 1 } else { 0 } for style in styles],
+    }
+    // A refused row leaves nothing in the file, so all is checked before the first text goes into it.
+    let ready: Vec<Option<Ready>> = [ready_for(mut w, i, Place { column: first.column + k.to_u32(), ..first }, row[k])? for k in 0..row.len()]
+    let (cells, texts): (u64, u64) = (0, 0)
+    for k in 0..row.len() { let most = most_bytes(row[k], ready[k]); cells += most.0; texts += most.1 }
+    check_room(w, i, cells, texts)?
+    let styles: Vec<Option<u32>> = [style_for(mut w, i, Place { column: first.column + k.to_u32(), ..first }, row[k], ready[k], if k < looks.len() { looks[k] } else { 0 })? for k in 0..row.len()]
+    for k in 0..row.len() { if styles[k] is .Some(style) { write_cell(mut w, i, Place { column: first.column + k.to_u32(), ..first }, row[k], ready[k], style) } }
+    pack_piece(mut w.pages[i].out)
+}
+
+/// Checks what goes into a cell and gives it the form of the file. A text and a number need none.
+priv fn ready_for(mut w: Writer, i: u64, place: Place, content: Option<Content>) -> Option<Ready> fails { ChangeRefusal } {
+    let .Some(content) = content else { return .None }
+    check_hidden(mut w, i, place)?
+    match content {
+        .Text(text) => { check_text(w.edit.book.sheets[i].name, place, "The text for", text)?; .None },
+        .Number(_) => .None,
+        _ => .Some(prepare(w.edit, id_of(w.edit.book, i), place, content)?),
+    }
+}
+
+/// The most bytes that a part can unpack to, less some for the tags at its end. A file that isn't built for more has 32 bits for it.
+priv const MOST_UNPACKED: u64 = 4294966272
+
+/// How many bytes a cell can take in its sheet and in the list of texts. `ready` is what `ready_for` made of its content. A byte
+/// takes at most seven, as `_x0007_` for a control sign. The tags of a cell and its row take less than 192, and those of a text less
+/// than 64.
+priv fn most_bytes(content: Option<Content>, ready: Option<Ready>) -> (u64, u64) {
+    if content is .Some(.Text(text)) { return (192, 64 + 7 * text.len()) }
+    let .Some(.Formula { stored, result, .. }) = ready else { return (192, 0) }
+    let shown = if result is .Some(.Text(text)) { text.len() } else { 0 }
+    (192 + 7 * (stored.len() + shown), 0)
+}
+
+/// Refuses cells that could make their sheet or the texts of the workbook too long for a file. Close to that length, it also refuses
+/// some that would fit.
+priv fn check_room(w: Writer, i: u64, cells: u64, texts: u64) fails { ChangeRefusal } {
+    check_length(w.pages[i].out, w.edit.book.sheets[i].name, cells)?
+    if texts > 0 && unpacked(w.texts.out) + texts > MOST_UNPACKED {
+        fail refuse_change(.NoRoom, "", .None, "The workbook has no room for more texts. All of them together would take more than 4 GB before they are packed. Put the rest into another workbook.")
+    }
+}
+
+priv fn unpacked(s: Stream) -> u64 { s.packed + s.xml.len() }
+
+priv fn check_length(out: Stream, sheet: str, more: u64) fails { ChangeRefusal } {
+    if unpacked(out) + more > MOST_UNPACKED {
+        fail refuse_change(.NoRoom, sheet, .None, "\"${opc.short(sheet)}\" is full. It would take more than 4 GB before it is packed, the most that a file has room for in one sheet. Put the rest on another sheet.")
+    }
+}
+
+/// The style in the file for a cell, or `.None` for one that isn't written, because it is blank and looks as its column says.
+priv fn style_for(mut w: Writer, i: u64, place: Place, content: Option<Content>, ready: Option<Ready>, look: u32) -> Option<u32> fails { ChangeRefusal } {
+    if content.is_none() && look == 0 { return .None }
+    let column = if place.column.to_u64() < w.pages[i].columns.len() { w.pages[i].columns[place.column.to_u64()] } else { 0 }
+    .Some(final_style(mut w, i, place, column, look, if ready is .Some(.Moment { has_time, .. }) { if has_time { 2 } else { 1 } } else { 0 })?)
+}
+
+/// Writes a cell that was checked. `ready` is what `ready_for` made of its content.
+priv fn write_cell(mut w: Writer, i: u64, place: Place, content: Option<Content>, ready: Option<Ready>, style: u32) {
+    let text: Option<u32> = if content is .Some(.Text(text)) { .Some(share_text(mut w.texts, text)) } else { .None }
+    start_cell(mut w.pages[i], place, style)
+    if ready is .Some(ready) {
+        if ready is .Formula { fills, .. } { w.has_formula = true; if fills { w.spills = true } }
+        push_ready(mut w.pages[i].out.xml, "", place, ready, 1)
+    } else if text is .Some(number) {
+        w.pages[i].out.xml.push_str(" t=\"s\"><v>")
+        w.pages[i].out.xml.push_u64(number.to_u64())
+        w.pages[i].out.xml.push_str("</v></c>")
+    } else if content is .Some(.Number(n)) {
+        w.pages[i].out.xml.push_str("><v>")
+        push_number(mut w.pages[i].out.xml, n)
+        w.pages[i].out.xml.push_str("</v></c>")
+    } else { w.pages[i].out.xml.push_str("/>") }
+}
+
+/// Opens the row of a cell and writes the start of its tag. What comes next is an attribute or the end of the tag.
+priv fn start_cell(mut p: Page, place: Place, style: u32) {
+    if p.row != place.row + 1 {
+        if p.row > 0 { p.out.xml.push_str("</row>") }
+        p.out.xml.push_str("<row r=\"")
+        p.out.xml.push_u64(place.row.to_u64() + 1)
+        p.out.xml.push_str("\">")
+        p.row = place.row + 1
+    }
+    p.out.xml.push_str("<c r=\"")
+    push_place(mut p.out.xml, place)
+    p.out.xml.push_byte('"')
+    if style > 0 { p.out.xml.push_str(" s=\""); p.out.xml.push_u64(style.to_u64()); p.out.xml.push_byte('"') }
+    p.free = index_of(place) + 1
+}
+
+/// The number in the file for the style of a cell, which goes on top of that of its column. `date` is 1 for a day and 2 for a day
+/// with a time, which get a format when the styles name none that shows one.
+priv fn final_style(mut w: Writer, i: u64, place: Place, column: u32, look: u32, date: u64) -> u32 fails { ChangeRefusal } {
+    if column == 0 && look == 0 && date == 0 { return 0 }
+    let key = (column.to_u64() << 32 | look.to_u64() << 2) | date
+    if w.finals.lookup(key) is .Some(number) { return number }
+    let name = w.edit.book.sheets[i].name.clone()
+    let base = if column > 0 { derived(mut w, 0, w.asked[column.to_u64() - 1].style.clone(), place_in(name, place))? } else { 0 }
+    let change = if look > 0 { w.asked[look.to_u64() - 1].style.clone() } else { Style {} }
+    if date > 0 {
+        let shown = if look > 0 && w.asked[look.to_u64() - 1].shows is .Some(shown) { shown } else if column > 0 && w.asked[column.to_u64() - 1].shows is .Some(shown) { shown } else { Shows.Number }
+        if shown == .Number { change.format = .Some(if date == 2 { "yyyy-mm-dd hh:mm:ss" } else { "yyyy-mm-dd" }) }
+    }
+    let number = if change == (Style {}) { base } else { derived(mut w, base, change, place_in(name, place))? }
+    w.finals.insert(key, number)
+    number
+}
+
+/// The style in the file that `base` becomes with a change. `who` needs it, in the words of a refusal.
+priv fn derived(mut w: Writer, base: u32, change: Style, who: str) -> u32 fails { ChangeRefusal } {
+    let found = try { derive(mut w.styles, base, change)? } catch { FileRefusal { message, .. } => fail refuse_change(.TooManyStyles, "", .None, message) }
+    match found { .Ok(number) => number, .Err(what) => fail refuse_change(.TooManyStyles, "", .None, "$who would need $what.") }
+}
+
+/// The style of a column in the file. `style` is a place in `Writer.asked` counted from 1, or 0.
+priv fn column_number(mut w: Writer, sheet: str, style: u32) -> u32 fails { ChangeRefusal } {
+    if style == 0 { 0 } else { derived(mut w, 0, w.asked[style.to_u64() - 1].style.clone(), "A column of \"${opc.short(sheet)}\"")? }
+}
+
+// ---- Merged areas
+
+/// Refuses something in a cell that is hidden in a merged area.
+priv fn check_hidden(mut w: Writer, i: u64, place: Place) fails { ChangeRefusal } {
+    if w.pages[i].merges.len() == 0 { return }
+    reach(mut w.pages[i], place.row)
+    let (alone, wide) = (place.column, COLUMNS + place.column / WIDE)
+    for piece in [alone, wide] {
+        let .Some(list) = w.pages[i].known.lookup(piece) else { continue }
+        let at = first_down_to(w.pages[i].covers[list], place.row)
+        if at == w.pages[i].covers[list].len() { continue }
+        let area = w.pages[i].covers[list][at]
+        let name = w.edit.book.sheets[i].name
+        if area.contains(place) && area.first != place { fail refuse_change(.InsideMerge, name, .Some(place), "${place_in(name, place)} is hidden in the merged area ${area.text()}, which shows only ${area.first.text()}. Put the value there.") }
+    }
+}
+
+/// Notes the merged areas that start down to a row.
+priv fn reach(mut p: Page, row: u32) {
+    while p.merged.peek_cloned() is .Some(std.Reverse { value: (_, number) }) {
+        let area = p.merges[number]
+        if area.first.row > row { return }
+        for piece in pieces_of(area) {
+            let list = p.known.lookup(piece) ?? p.covers.len()
+            if list == p.covers.len() { p.covers.push([]); p.known.insert(piece, list) }
+            // Nobody asks for the rows above the next cell again.
+            let gone = first_down_to(p.covers[list], place_at(p.free).row)
+            if gone > 64 && gone * 2 > p.covers[list].len() { p.covers[list].drop_front(gone) }
+            let at = first_down_to(p.covers[list], area.first.row)
+            let _ = try p.covers[list].insert(at, area)
+        }
+        let _ = p.merged.pop()
+    }
+}
+
+/// So many columns in a row, from a multiple of it on, count as one piece.
+priv const WIDE: u32 = 128
+
+/// The columns of an area as few pieces: a number of its own for each column, and one behind `COLUMNS` for `WIDE` of them. So a merged
+/// area as wide as the sheet stands in 128 lists and not in 16,384.
+priv fn pieces_of(area: Area) -> Vec<u32> {
+    let (out, column): (Vec<u32>, u32) = ([], area.first.column)
+    while column <= area.last.column {
+        if column % WIDE == 0 && column + WIDE <= area.last.column + 1 { out.push(COLUMNS + column / WIDE); column += WIDE } else { out.push(column); column += 1 }
+    }
+    out
+}
+
+/// The first of these areas that reaches down to a row, or behind it. They stand from top to bottom, and no two share a cell.
+priv fn first_down_to(areas: Vec<Area>, row: u32) -> u64 {
+    let (low, high): (u64, u64) = (0, areas.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if areas[middle].last.row < row { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+// ---- Tables
+
+priv fn set_last_row(mut w: Writer, t: u64, row: u32) {
+    w.edit.words.areas[t].last.row = row
+    w.edit.book.tables.list[t].area.last.row = row
+}
+
+/// The most links that Excel reads in one sheet.
+priv const MAX_LINKS: u64 = 65530
+
+// ---- The file
+
+/// Writes the workbook. One without sheets gets an empty `Sheet1`, because Excel opens none without a sheet.
+///
+/// Excel calculates every formula when it opens the file. A program that doesn't calculate shows a formula only with the `result`
+/// that you gave it.
+///
+/// ```blood
+/// fn save(move writer: xlsx_blood.Writer) -> Vec<u8> fails { xlsx_blood.FileRefusal, xlsx_blood.ChangeRefusal } { writer.finish()? }
+/// ```
+pub fn Writer.finish(move w: Writer) -> Vec<u8> fails { FileRefusal, ChangeRefusal } {
+    if w.pages.len() == 0 { let _ = w.add_sheet("Sheet1", Layout {})? }
+    try { finish_new(move w)? } catch { FileRefusal { code, part, at, message } => fail FileRefusal { code, part, at, message }, ChangeRefusal { code, sheet, place, message } => fail ChangeRefusal { code, sheet, place, message }, refused => fail from_base(refused) }
+}
+
+priv fn finish_new(move w: Writer) -> Vec<u8> fails { opc.Refused, FileRefusal, ChangeRefusal } {
+    let Writer { edit, packing, styles, pages, tables, texts, has_formula, spills, .. } = move w
+    let known = edit.book.tables.list
+    let own: Vec<Vec<u64>> = [[] for _ in pages]
+    for t in 0..tables.len() { own[tables[t].page].push(t) }
+    let main = opc.PartName.parse(WORKBOOK) ?? opc.PartName.root()
+    let change = opc.Change.fresh()
+    // A part has to be there before it can have relations, and its XML names their IDs.
+    change.add(main, "${SPREADSHEET}sheet.main+xml", "", packing)?
+    let _ = change.relate(opc.PartName.root(), "officeDocument", main)?
+    let list = ""
+    let number: u64 = 0
+    for page in move pages {
+        let name = edit.book.sheets[number].name
+        check_apart(edit, number, page.merges, own[number])?
+        let part = part_like(main, "xl/worksheets/sheet${number + 1}.xml")
+        let id = change.relate(main, "worksheet", part)?
+        list.push("<sheet name=\"${opc.escape_attribute(with_escapes(name))}\" sheetId=\"${number + 1}\" r:id=\"$id\"/>")
+        change.add(part, "${SPREADSHEET}worksheet+xml", "", packing)?
+        let tail = std.bytes.Bytes.new()
+        tail.push_str(if page.row > 0 { "</row></sheetData>" } else { "</sheetData>" })
+        if page.merges.len() > 0 {
+            tail.push_str("<mergeCells count=\"${page.merges.len()}\">")
+            for area in page.merges { tail.push_str("<mergeCell ref=\"${area.text()}\"/>") }
+            tail.push_str("</mergeCells>")
+        }
+        push_links(mut tail, mut change, part, page.links)?
+        if own[number].len() > 0 {
+            tail.push_str("<tableParts count=\"${own[number].len()}\">")
+            for t in own[number] {
+                let table = part_like(main, "xl/tables/table${t + 1}.xml")
+                change.add(table, "${SPREADSHEET}table+xml", new_table_xml(known[t], t + 1), packing)?
+                tail.push_str("<tablePart r:id=\"${change.relate(part, "table", table)?}\"/>")
+            }
+            tail.push_str("</tableParts>")
+        }
+        tail.push_str("</worksheet>")
+        let Page { out, .. } = move page
+        out.xml.push_bytes(tail.view_of())
+        check_length(out, name, 0)?
+        change.replace_packed(part, finish_stream(move out))?
+        number += 1
+    }
+    if stylesheet_xml(styles) is .Some(xml) { new_part(mut change, main, "styles", xml, packing)? }
+    if texts.count > 0 {
+        let NewTexts { out, .. } = move texts
+        out.xml.push_str("</sst>")
+        let part = part_like(main, "xl/sharedStrings.xml")
+        change.add_packed(part, "${SPREADSHEET}sharedStrings+xml", finish_stream(move out))?
+        let _ = change.relate(main, "sharedStrings", part)?
+    }
+    if spills { if read_marks(edit.book, known_spaces())?.xml is .Some(xml) { new_part(mut change, main, "sheetMetadata", xml, packing)? } }
+    let calculation = if has_formula { "<calcPr fullCalcOnLoad=\"1\"/>" } else { "" }
+    change.replace(main, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<workbook xmlns=\"$MAIN_SPACE\" xmlns:r=\"${relation_namespace(MAIN_SPACE)}\"><bookViews><workbookView/></bookViews><sheets>$list</sheets>$calculation</workbook>")?
+    change.finish()?
+}
+
+/// Adds a part that the workbook points at, such as its styles.
+priv fn new_part(mut change: opc.Change, main: opc.PartName, kind: str, xml: [u8], packing: opc.Packing) fails { opc.Refused } {
+    let part = part_like(main, if kind == "sheetMetadata" { "xl/metadata.xml" } else { "xl/$kind.xml" })
+    change.add(part, "${SPREADSHEET}$kind+xml", xml, packing)?
+    let _ = change.relate(main, kind, part)?
+}
+
+priv fn push_links(mut out: std.bytes.Bytes, mut change: opc.Change, part: opc.PartName, links: Vec<Link>) fails { opc.Refused } {
+    if links.len() == 0 { return }
+    out.push_str("<hyperlinks>")
+    for l in links {
+        out.push_str("<hyperlink ref=\"${l.place.text()}\"")
+        if l.address.len() > 0 { out.push_str(" r:id=\"${change.relate_outside(part, "hyperlink", l.address)?}\"") }
+        if l.inside.len() > 0 { out.push_str(" location=\"${opc.escape_attribute(with_escapes(l.inside))}\"") }
+        if l.tip is .Some(tip) { out.push_str(" tooltip=\"${opc.escape_attribute(with_escapes(tip))}\"") }
+        out.push_str("/>")
+    }
+    out.push_str("</hyperlinks>")
+}
+
+/// Refuses a merged area that shares a cell with another one or with a table. Tables that share one are refused when they are added.
+priv fn check_apart(e: Edit, sheet: u64, merges: Vec<Area>, tables: Vec<u64>) fails { ChangeRefusal } {
+    if merges.len() == 0 { return }
+    let all: Vec<(Area, Option<u64>)> = [(area, .None) for area in merges]
+    for t in tables { all.push((e.words.areas[t], .Some(t))) }
+    all.sort_by_key { x => index_of(x.0.first) }
+    // The last area so far in each column, counted from 1. Whatever comes later starts below the first row of that one or beside it.
+    let above: Vec<u32> = []
+    for i in 0..all.len() {
+        let (area, table) = all[i]
+        while above.len() <= area.last.column.to_u64() { above.push(0) }
+        for k in area.first.column.to_u64()..area.last.column.to_u64() + 1 {
+            if above[k] > 0 {
+                let (other, held) = all[above[k].to_u64() - 1]
+                if other.last.row >= area.first.row { fail they_meet(e, sheet, if table.is_some() { other } else { area }, if table.is_some() { table } else { held }, other, area) }
+            }
+            above[k] = i.to_u32() + 1
+        }
+    }
+}
+
+/// Says that a merged area stands in a table, or that two of them share a cell.
+priv fn they_meet(e: Edit, sheet: u64, merged: Area, table: Option<u64>, first: Area, second: Area) -> ChangeRefusal {
+    let name = e.book.sheets[sheet].name.clone()
+    let what = if table is .Some(t) { "The merged area ${place_in(name, merged.first)}:${merged.last.text()} is in the table \"${opc.short(e.book.tables.list[t].name)}\", and Excel allows none there." } else { "The merged areas ${first.text()} and ${second.text()} of \"${opc.short(name)}\" share a cell. Excel would repair this file." }
+    refuse_change(.Overlaps, name, .Some(merged.first), what)
+}
+
+priv fn new_table_xml(t: Table, number: u64) -> str {
+    let (name, area) = (opc.escape_attribute(with_escapes(t.name)), t.area.text())
+    let columns = ""
+    for i in 0..t.columns.len() { columns.push("<tableColumn id=\"${i + 1}\" name=\"${column_in_table(t.columns[i])}\"/>") }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<table xmlns=\"$MAIN_SPACE\" id=\"$number\" name=\"$name\" displayName=\"$name\" ref=\"$area\" totalsRowShown=\"0\"><autoFilter ref=\"$area\"/><tableColumns count=\"${t.columns.len()}\">$columns</tableColumns><tableStyleInfo name=\"TableStyleMedium2\" showFirstColumn=\"0\" showLastColumn=\"0\" showRowStripes=\"1\" showColumnStripes=\"0\"/></table>"
+}
+
+// ---- Names and addresses that Excel can't read
+
+/// What Excel has against the name of a table, as the end of a sentence, or `.None`.
+priv fn bad_table_name(name: str) -> Option<str> {
+    if name.len() == 0 { return .Some("a name needs a letter") }
+    if length_in_excel(name) > MAX_NAME { return .Some("Excel allows $MAX_NAME characters") }
+    if Place.parse(name).is_some() || is_row_column(name) || starts_like_row(name) { return .Some("that is how a cell is called") }
+    if is_truth(name) { return .Some("that is a value") }
+    if starts(name, "_xl") || is_same(name, "_xl") { return .Some("Excel keeps the names with _xl for itself") }
+    let unread = unread_in(name)
+    let is_first = true
+    for c in name.chars() {
+        let is_sign = c < 0x80 && !(is_word(c.to_u8()) && c != '$')
+        if is_first && (is_sign || c == '.' || c == '?' || (c >= '0' && c <= '9') || unread == .Some(c)) { return .Some("a name starts with a letter or _") }
+        if is_sign || unread == .Some(c) {
+            let sign = std.bytes.Bytes.new()
+            let _ = sign.push_scalar(c)
+            return .Some(if c == ' ' { "Excel doesn't allow a space in a name. Take a _ instead" } else { "Excel doesn't allow \"${sign.into_str_lossy()}\" in a name" })
+        }
+        is_first = false
+    }
+    .None
+}
+
+/// What Excel has against the name of a column of a table.
+priv fn bad_column_name(name: str) -> Option<str> {
+    if name.len() == 0 { return .Some("a name needs a letter") }
+    if length_in_excel(name) > MAX_NAME { return .Some("Excel allows $MAX_NAME characters") }
+    if is_unwritable(name) { return .Some(UNWRITABLE) }
+    .None
+}
+
+/// The name of a column as the part of its table has it, where a line break is `_x000a_` and a tab is `_x0009_`.
+priv fn column_in_table(name: str) -> str { opc.escape_attribute(with_escapes(name).replace("\n", "_x000a_").replace("\t", "_x0009_")) }
+
+/// What Excel has against an address outside of the workbook.
+priv fn bad_address(address: str) -> Option<str> {
+    if address.trim().len() == 0 { return .Some("it is empty") }
+    if length_in_excel(address) > MAX_ADDRESS { return .Some("it has ${opc.grouped(length_in_excel(address))} characters, and Excel allows ${opc.grouped(MAX_ADDRESS)}") }
+    if is_unwritable(address) || has_break(address) { return .Some("it has a character in it that no address can have") }
+    // Excel repairs a file with such an address, and takes nearly everything else for one.
+    let start = address.find("://") ?? address.len()
+    if start < address.len() {
+        for i in start + 3..address.len() {
+            let b = address.byte(i)
+            if b == '/' || b == '?' || b == '#' { break }
+            if b == ' ' { return .Some("a computer can't have a space in its name") }
+        }
+    }
+    .None
+}
+priv const MAX_ADDRESS: u64 = 2079
+
+/// What Excel has against the tip of a link.
+priv fn bad_tip(tip: str) -> Option<str> {
+    if length_in_excel(tip) > 255 { return .Some("it has ${opc.grouped(length_in_excel(tip))} characters, and Excel allows 255") }
+    if is_unwritable(tip) { return .Some(UNWRITABLE) }
+    .None
+}

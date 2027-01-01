@@ -1,0 +1,92 @@
+namespace opc.tests
+
+/// A new file that holds these packed bytes as `a.bin`.
+fn file_with(move packed: opc.Packed) -> Vec<u8> fails { opc.Refused } {
+    let change = opc.Change.fresh()
+    change.add_packed(named("a.bin"), "a/b", packed)?
+    change.finish()?
+}
+
+/// What `std` unpacks from `a.bin`, whose record is the second one in such a file.
+fn by_std(file: Vec<u8>) -> Vec<u8> {
+    let at = at_nth(file, LOCAL_HEAD, 1)
+    let length = std.bytes.load_u32_le(file, at + 18).to_u64()
+    let size = std.bytes.load_u32_le(file, at + 22).to_u64()
+    match try std.compress.deflate.inflate(file.view_of()[at + 35..at + 35 + length], std.compress.deflate.Options { max_out: size, ..std.compress.deflate.Options {} }) { .Ok(data) => data, .Err(_) => [] }
+}
+
+test "what was packed unpacks to the same" {
+    let dice = Dice { state: 11 }
+    for length in [0u64, 1, 2, 3, 4, 5, 257, 258, 259, 262, 1000, 32768, 65535, 65536, 131072, 131073, 262144, 425984, 425985, 900000] {
+        for kind in 0..4 {
+            // XML-like text, bytes with rare values, bytes of one value, and bytes that nothing makes shorter.
+            let data = if kind == 0 { std.bytes.of_str(long_xml(length)) } else if kind == 1 { skewed(mut dice, length) } else if kind == 2 { Vec.filled<u8>(length, 7) } else { [dice.roll(256).to_u8() for _ in 0..length] }
+            let packed = opc.pack(data, .Deflated)
+            assert packed.size() == data.len()
+            // Stored blocks add 5 bytes each, and nothing gets longer than that.
+            assert packed.len() <= data.len() + 5 * (data.len() / 32768 + 1) + 5
+            if kind == 2 && length > 1000 { assert packed.len() < length / 200 }
+            let file = file_with(packed)?
+            assert std.bytes.eq(by_std(file), data)
+            assert std.bytes.eq(open(file)?.bytes(named("a.bin"))?, data)
+        }
+    }
+}
+
+test "a block that is open when the buffer moves on keeps its start" {
+    let dice = Dice { state: 13 }
+    let xml = std.bytes.of_str(long_xml(500000))
+    // The noise in front moves the ends of the blocks, and the one behind is stored from its first byte.
+    for n in 0..8 {
+        let data: Vec<u8> = [dice.roll(256).to_u8() for _ in 0..n * 9000]
+        data.push_bytes(xml.view_of()[0..300000 + n * 12000])
+        for _ in 0..200000 { data.push(dice.roll(256).to_u8()) }
+        assert std.bytes.eq(by_std(file_with(opc.pack(data, .Deflated))?), data)
+    }
+}
+
+test "bytes of which some are very rare get codes that aren't too long" {
+    let dice = Dice { state: 12 }
+    for _ in 0..500 {
+        // Each step makes small values more common, and from the third one on the shortest codes would be too long for the rarest.
+        let steps = 1 + dice.roll(6)
+        let data: Vec<u8> = []
+        for _ in 0..500 + dice.roll(6000) {
+            let most: u64 = 256
+            for _ in 0..steps { most = 1 + dice.roll(most) }
+            data.push((most - 1).to_u8())
+        }
+        assert std.bytes.eq(by_std(file_with(opc.pack(data, .Deflated))?), data)
+    }
+}
+
+test "XML gets about as small as another packer makes it" {
+    let xml = std.bytes.of_str(long_xml(900000))
+    assert opc.pack(xml, .Deflated).len() < std.compress.deflate.deflate_level(xml, 3).len() * 110 / 100
+}
+
+test "where the pieces end changes nothing" {
+    let dice = Dice { state: 5 }
+    let xml = std.bytes.of_str(long_xml(1100000))
+    let wanted = file_with(opc.pack(xml, .Deflated))?
+    for most in [100u64, 5000, 500000] {
+        let packer = opc.Packer.new(.Deflated)
+        let from: u64 = 0
+        while from < xml.len() {
+            let n = std.num.min(dice.roll(most), xml.len() - from)
+            packer.write(xml.view_of()[from..from + n])
+            from += n
+        }
+        assert std.bytes.eq(file_with(packer.finish())?, wanted)
+    }
+}
+
+test "stored bytes stay as they are" {
+    let packer = opc.Packer.new(.Stored)
+    packer.write(b"one ")
+    packer.write(b"")
+    packer.write(b"two")
+    let packed = packer.finish()
+    assert packed.len() == 7 && packed.size() == 7
+    assert std.bytes.eq(open(file_with(packed)?)?.bytes(named("a.bin"))?, b"one two")
+}

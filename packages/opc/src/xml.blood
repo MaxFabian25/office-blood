@@ -1,0 +1,722 @@
+/// Goes through the XML of a part. `pkg/xml` finds the tags and texts, and this adds what it leaves to its caller:
+/// namespaces, matching tags, encodings, and the place of each piece in the part.
+namespace opc
+
+/// One of the namespaces that a caller asked for with `Spaces.add`.
+@derive(Copy, Eq, Show)
+pub struct Space { priv id: u16 }
+
+/// Every namespace that nobody asked for, and none at all.
+///
+/// ```blood
+/// let spaces = opc.Spaces.new()
+/// assert spaces.add("urn:mine") != opc.Space.other()
+/// ```
+pub fn Space.other() -> Space { Space { id: 0 } }
+
+/// The namespace of `xml:space` and `xml:lang`, which every file has without saying so.
+///
+/// ```blood
+/// assert opc.Space.xml() != opc.Space.other()
+/// ```
+pub fn Space.xml() -> Space { Space { id: 65535 } }
+
+/// The namespaces that a caller looks for.
+///
+/// ```blood
+/// let spaces = opc.Spaces.new()
+/// let sheet = spaces.add("http://schemas.openxmlformats.org/spreadsheetml/2006/main")
+/// let relations = spaces.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships")
+/// assert sheet != relations
+/// ```
+pub struct Spaces { priv uris: Vec<(str, str)> }
+
+/// An empty list. A `Cursor` with it finds elements by their name alone.
+///
+/// ```blood
+/// let spaces = opc.Spaces.new()
+/// let word = spaces.add("http://schemas.openxmlformats.org/wordprocessingml/2006/main")
+/// assert word == word
+/// ```
+pub fn Spaces.new() -> Spaces { Spaces { uris: [] } }
+
+/// Adds a namespace. The standard has two forms with different names, transitional and strict. Give the transitional one,
+/// which starts with `http://schemas.openxmlformats.org/`, and elements of both get the same `Space`.
+///
+/// ```blood
+/// let spaces = opc.Spaces.new()
+/// let main = spaces.add("http://schemas.openxmlformats.org/drawingml/2006/main")
+/// assert spaces.add("http://schemas.openxmlformats.org/drawingml/2006/main") == main
+/// ```
+pub fn Spaces.add(mut s: Spaces, uri: str) -> Space {
+    for i in 0..s.uris.len() { if s.uris[i].0 == uri { return Space { id: (i + 1).to_u16() } } }
+    s.uris.push((uri.clone(), strict_form(uri)))
+    Space { id: s.uris.len().to_u16() }
+}
+
+priv fn space_of(s: Spaces, uri: [u8]) -> Space {
+    for i in 0..s.uris.len() { if std.bytes.eq(uri, s.uris[i].0) || std.bytes.eq(uri, s.uris[i].1) { return Space { id: (i + 1).to_u16() } } }
+    Space.other()
+}
+
+priv const TRANSITIONAL: str = "http://schemas.openxmlformats.org/"
+priv const STRICT: str = "http://purl.oclc.org/ooxml/"
+
+/// The strict name of a transitional namespace or relation, or the same name when it has none.
+priv fn strict_form(uri: str) -> str {
+    if !uri.starts_with(TRANSITIONAL) { return uri.clone() }
+    let year = uri.find("/2006/") ?? return uri.clone()
+    if year < TRANSITIONAL.len() || uri[TRANSITIONAL.len()..year] == "package" { return uri.clone() }
+    let rest = uri[year + 6..uri.len()].clone().replace("extended-properties", "extendedProperties").replace("custom-properties", "customProperties")
+    "${STRICT}${uri[TRANSITIONAL.len()..year]}/$rest"
+}
+
+/// What `Cursor.next` found. `from` and `to` are its first byte and the one after its last, in the part as `Package.xml`
+/// gives it.
+@derive(Copy, Eq, Show)
+pub enum Step {
+    /// A start tag. `Cursor.name`, `Cursor.attribute` and `Cursor.attributes` read it. With `empty` it is `<c/>`, and the
+    /// next step closes it.
+    Open { space: Space, from: u64, to: u64, empty: bool }
+    /// Text between two tags. One text can come in several steps, for example around a comment.
+    Text { from: u64, to: u64 }
+    /// An end tag. `Cursor.name` has its name. After an empty tag, `from` and `to` are both the end of that tag.
+    Close { space: Space, from: u64, to: u64 }
+    /// The part ended, every element was closed, and its checksum was right.
+    End
+}
+
+/// An element that is open.
+@derive(Copy)
+priv struct Tag { name: u64, space: Space, bindings: u64 }
+
+/// A prefix that stands for a namespace, as long as the element that says so is open. `before` is the one of an element around it for the
+/// same prefix, counted from 1, or 0.
+@derive(Copy)
+priv struct Binding { from: u64, to: u64, key: u64, space: Space, before: u16 }
+
+/// The first seven bytes of a prefix and its length in one number, which tells most prefixes apart at once.
+@inline
+priv fn key_of(prefix: [u8]) -> u64 {
+    let key: u64 = 0
+    for i in 0..std.num.min(prefix.len, 7) { key = key << 8 | prefix[i].to_u64() }
+    key << 8 | std.num.min(prefix.len, 255)
+}
+
+/// More prefixes at once than any file needs.
+priv const MAX_BINDINGS: u64 = 256
+/// More bytes in the names and prefixes of open elements than any file needs: 1 MB.
+priv const MAX_NAMES: u64 = 1048576
+
+/// Goes through the XML of one part while it unpacks, a step at a time. Besides the packed bytes it holds one tag or text at a
+/// time, the names of the open elements, and less than 1 MB for itself.
+///
+/// `Package.cursor` makes one. The checksum of a part is known only at its end, so don't act on what you read before `Step.End`.
+///
+/// ```blood
+/// fn count_rows(sheet: opc.Package, part: opc.PartName) -> u64 fails { opc.Refused } {
+///     let spaces = opc.Spaces.new()
+///     let main = spaces.add("http://schemas.openxmlformats.org/spreadsheetml/2006/main")
+///     let cursor = sheet.cursor(part, spaces)?
+///     let rows: u64 = 0
+///     loop {
+///         match cursor.next()? {
+///             .Open { space, .. } => if space == main && cursor.name_is("row") { rows += 1 },
+///             .Text { .. } | .Close { .. } => {},
+///             .End => return rows,
+///         }
+///     }
+/// }
+/// ```
+pub struct Cursor {
+    priv part: str
+    priv input: Vec<u8>
+    priv source: Unpacker
+    priv decoder: Decoder
+    priv scan: xml.Scanner
+    priv spaces: Spaces
+    priv depth: u64
+    priv open: Vec<Tag>
+    /// The names of the open elements, one after the other.
+    priv names: std.bytes.Bytes
+    priv bindings: Vec<Binding>
+    /// The binding that counts for each prefix, counted from 1, in the order of the keys and then of the prefixes. A search by halves costs
+    /// the same whatever the prefixes are, and a file could choose hundreds that share a place in a table of checksums.
+    priv latest: Vec<u16>
+    /// The one that counts for names without a prefix, or 0.
+    priv by_default: u16
+    priv prefixes: std.bytes.Bytes
+    /// The latest tag or text.
+    priv token: xml.Token
+    priv has_root: bool
+    /// The latest tag was an empty one, and its close comes next.
+    priv closing: bool
+    /// A step was refused, so where the cursor stands is unknown.
+    priv lost: bool
+}
+
+priv fn new_cursor(part: str, r: Record, move input: Vec<u8>, spaces: Spaces, limits: Limits) -> Cursor {
+    Cursor {
+        part: part.clone(), input, source: new_unpacker(part, r), decoder: new_decoder(),
+        scan: xml.Scanner.with_options(xml.Options { max_token_bytes: limits.token_bytes, ..xml.Options {} }),
+        spaces: spaces.clone(), depth: limits.depth, open: [], names: std.bytes.Bytes.new(), bindings: [], latest: [], by_default: 0, prefixes: std.bytes.Bytes.new(),
+        token: xml.Token { kind: .Comment, start: 0, end: 0, name_start: 0, name_end: 0, prefix_end: 0, local_start: 0, body_start: 0, body_end: 0, attr_count: 0 },
+        has_root: false, closing: false, lost: false,
+    }
+}
+
+/// Goes to the next tag or text. Comments and processing instructions are passed over. It refuses XML that isn't well
+/// formed, a DOCTYPE, and what goes past the limits. After a refusal, every further call is refused too.
+///
+/// ```blood
+/// fn first_element(package: opc.Package, part: opc.PartName) -> str fails { opc.Refused, std.Malformed } {
+///     let cursor = package.cursor(part, opc.Spaces.new())?
+///     let step = cursor.next()?
+///     assert step is .Open { .. }
+///     std.bytes.to_str(cursor.name())?
+/// }
+/// ```
+pub fn Cursor.next(mut c: Cursor) -> Step fails { Refused } {
+    // Each step is put together in one place here, and nothing passes it on. Every copy of it would make the processor wait,
+    // and a large sheet has 20 million of them.
+    if c.lost { fail bad_xml(c.part, place(c), "reading went on after a refusal") }
+    if c.closing {
+        c.closing = false
+        let at = place(c)
+        return .Close { space: pop_tag(mut c), from: at, to: at }
+    }
+    c.lost = true
+    loop {
+        let step = try { c.scan.next()? } catch { error => fail bad_scan(c, error) }
+        match step {
+            .Token { token } => {
+                let to = place(c)
+                let from = to - (token.end - token.start)
+                c.token = token
+                match token.kind {
+                    .StartTag | .EmptyTag => {
+                        let space = open_tag(mut c, from)?
+                        c.lost = false
+                        return .Open { space, from, to, empty: c.closing }
+                    },
+                    .EndTag => {
+                        check_close(c, from)?
+                        c.lost = false
+                        return .Close { space: pop_tag(mut c), from, to }
+                    },
+                    .Text => {
+                        let text = token.content(c.scan.buffer())
+                        if c.open.len() > 0 {
+                            check_references(c.part, text, from)?
+                            c.lost = false
+                            return .Text { from, to }
+                        }
+                        if std.bytes.trim_ascii(text).len > 0 { fail bad_xml(c.part, from, "there is text outside of the first element") }
+                    },
+                    .Cdata => {
+                        if c.open.len() == 0 { fail bad_xml(c.part, from, "there is text outside of the first element") }
+                        c.lost = false
+                        return .Text { from, to }
+                    },
+                    .Declaration => fail refuse(.Doctype, c.part, from, "${short(c.part)} holds a DOCTYPE, which Office refuses too."),
+                    .Pi => {
+                        // The scanner refuses `<?XML` and any declaration that isn't at the start.
+                        if std.bytes.eq(token.qualified(c.scan.buffer()), b"xml") && !is_declaration(c.scan.buffer()[token.start..token.end]) {
+                            fail bad_xml(c.part, from, "its XML declaration isn't well formed")
+                        }
+                    },
+                    .Comment => {},
+                }
+            },
+            .NeedMore => {
+                if next_piece(mut c.source, c.input)? {
+                    let piece = piece_of(c.source, c.input)
+                    let marked = c.decoder.form == .Unknown
+                    decode_piece(mut c.decoder, c.part, piece)?
+                    let text = decoded(c.decoder, piece)
+                    c.scan.push(if marked { text[c.decoder.mark..text.len] } else { text })
+                } else {
+                    if !is_complete(c.decoder) { fail bad_xml(c.part, place(c), "it ends inside a character") }
+                    c.scan.finish()
+                }
+            },
+            .Eof => {
+                if c.open.len() > 0 {
+                    let tag = c.open[c.open.len() - 1]
+                    fail bad_xml(c.part, place(c), "it ends before <${short(as_text(c.names.view_range(tag.name, c.names.len())))}> is closed")
+                }
+                if !c.has_root { fail bad_xml(c.part, place(c), "it holds no element") }
+                c.lost = false
+                return .End
+            },
+        }
+    }
+}
+
+/// `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`, where the last two can be missing. Excel refuses any other one,
+/// also for XML 1.1.
+priv fn is_declaration(all: [u8]) -> bool {
+    let at = "<?xml".len()
+    // How many of the three names are behind us.
+    let passed: u64 = 0
+    while at + 2 < all.len {
+        let start = at
+        while std.bytes.is_space(all[at]) { at += 1 }
+        if at + 2 == all.len { break }
+        let equals = std.bytes.find_byte(all, at, all.len, '=')
+        if at == start || equals == all.len { return false }
+        let name = std.bytes.trim_ascii(all[at..equals])
+        at = equals + 1
+        while std.bytes.is_space(all[at]) { at += 1 }
+        let quote = all[at]
+        let end = std.bytes.find_byte(all, at + 1, all.len, quote)
+        if (quote != '"' && quote != '\'') || end == all.len { return false }
+        let value = all[at + 1..end]
+        if passed == 0 && std.bytes.eq(name, b"version") && std.bytes.eq(value, b"1.0") { passed = 1 }
+        else if passed == 1 && std.bytes.eq(name, b"encoding") { passed = 2 }
+        else if (passed == 1 || passed == 2) && std.bytes.eq(name, b"standalone") && (std.bytes.eq(value, b"yes") || std.bytes.eq(value, b"no")) { passed = 3 }
+        else { return false }
+        at = end + 1
+    }
+    passed > 0
+}
+
+/// The place after the latest token.
+@inline
+priv fn place(c: Cursor) -> u64 { c.scan.offset() + c.decoder.mark }
+
+priv fn bad_scan(c: Cursor, error: xml.Error) -> Refused {
+    let mark = c.decoder.mark
+    match error {
+        .Malformed { at, fault } => bad_xml(c.part, at + mark, match fault {
+            .MissingName => "a tag has no name",
+            .BadName => "a name has a character that XML doesn't allow there",
+            .MissingEquals => "an attribute has no value",
+            .MissingQuote => "the value of an attribute has no quotation marks",
+            .BadAttribute => "an attribute is there twice or isn't separated from the one before",
+            .BadMarkup => "< isn't followed by a tag",
+            .InvalidComment => "a comment has -- in it",
+            .InvalidPi => "a processing instruction or an XML declaration isn't well formed, or a declaration isn't at the start",
+            .UnexpectedCdataEnd => "there is a ]]> in a text",
+            .InvalidUtf8 => "it isn't in UTF-8",
+            .InvalidChar => "it has a character that XML doesn't allow",
+        }),
+        .Truncated { at } => bad_xml(c.part, at + mark, "it ends in the middle of a tag"),
+        .TooLarge { at, cap } => refuse(.TooLarge, c.part, at + mark, "${short(c.part)} has a tag or a text of more than ${grouped(cap)} bytes, the limit for one."),
+        .TooManyAttributes { at, cap } => refuse(.TooLarge, c.part, at + mark, "${short(c.part)} has a tag with more than ${grouped(cap)} attributes."),
+        .WrongState { at } => bad_xml(c.part, at + mark, "reading went on after a refusal"),
+    }
+}
+
+/// Notes the element that the latest token opens, and gives its namespace.
+@inline
+priv fn open_tag(mut c: Cursor, from: u64) -> Space fails { Refused } {
+    let token = c.token
+    let buf = c.scan.buffer()
+    if c.open.len() == 0 {
+        if c.has_root { fail bad_xml(c.part, from, "there is a second element behind the first one") }
+        c.has_root = true
+    }
+    if c.open.len() >= c.depth { fail refuse(.TooLarge, c.part, from, "${short(c.part)} has more than ${c.depth} elements inside each other.") }
+    let bindings = c.bindings.len()
+    if token.attr_count > 0 {
+        let inside = buf[token.name_end..token.end]
+        check_references(c.part, inside, from + (token.name_end - token.start))?
+        // Few tags name a namespace, and this finds out faster than going through the attributes.
+        if std.bytes.find_byte(inside, 0, inside.len, 'x') < inside.len && std.bytes.find(inside, 0, inside.len, b"xmlns") < inside.len { bind_prefixes(mut c, token, from)? }
+    }
+    if token.local_start > token.name_start { check_name(c.part, token.qualified(buf), from)? }
+    let space = match find_binding(c, buf[token.name_start..token.prefix_end]) {
+        .Some(space) => space,
+        .None => fail bad_xml(c.part, from, "the prefix ${short(as_text(buf[token.name_start..token.prefix_end]))} stands for no namespace"),
+    }
+    // An attribute with a prefix is rare, and this finds out faster than going through the attributes.
+    if token.attr_count > 0 && std.bytes.find_byte(buf, token.name_end, token.end, ':') < token.end { check_prefixes(c, token, from)? }
+    let name = c.names.len()
+    if name + (token.name_end - token.name_start) + c.prefixes.len() > MAX_NAMES { fail refuse(.TooLarge, c.part, from, "The open elements of ${short(c.part)} have names of more than ${grouped(MAX_NAMES)} bytes together.") }
+    c.names.push_bytes(buf[token.name_start..token.name_end])
+    c.open.push(Tag { name, space, bindings })
+    c.closing = token.kind is .EmptyTag
+    space
+}
+
+/// Notes the prefixes that a tag gives a meaning.
+@cold
+priv fn bind_prefixes(mut c: Cursor, token: xml.Token, from: u64) fails { Refused } {
+    let buf = c.scan.buffer()
+    let it = token.attrs(buf)
+    while it.next(buf) is .Some(a) {
+        let named = std.bytes.eq(a.prefix(buf), b"xmlns")
+        if !named && !std.bytes.eq(a.qualified(buf), b"xmlns") { continue }
+        let uri = std.bytes.of_str(attribute_text(a.raw_value(buf)))
+        if named && uri.len() == 0 { fail bad_xml(c.part, from, "a prefix stands for an empty namespace") }
+        if c.bindings.len() >= MAX_BINDINGS { fail refuse(.TooLarge, c.part, from, "${short(c.part)} has more than $MAX_BINDINGS prefixes for namespaces at once.") }
+        let start = c.prefixes.len()
+        if named { c.prefixes.push_bytes(a.local(buf)) }
+        let space = space_of(c.spaces, uri)
+        let new = c.bindings.len().to_u16() + 1
+        let before = c.by_default
+        if named {
+            let (at, is_there) = find_prefix(c, c.prefixes.view_range(start, c.prefixes.len()))
+            before = if is_there { c.latest[at] } else { 0 }
+            if is_there { c.latest[at] = new } else { let _ = try c.latest.insert_copy(at, new) }
+        } else { c.by_default = new }
+        c.bindings.push(Binding { from: start, to: c.prefixes.len(), key: key_of(c.prefixes.view_range(start, c.prefixes.len())), space, before })
+    }
+}
+
+/// Lets what counted before the latest binding count again.
+@cold
+priv fn unbind_prefix(mut c: Cursor) {
+    let last = c.bindings.len() - 1
+    let b = c.bindings[last]
+    if b.from == b.to { c.by_default = b.before } else {
+        let (at, _) = find_prefix(c, c.prefixes.view_range(b.from, b.to))
+        if b.before > 0 { c.latest[at] = b.before } else { let _ = try c.latest.remove_copy(at) }
+    }
+    c.bindings.truncate(last)
+    c.prefixes.truncate(b.from)
+}
+
+/// Where a prefix is in `latest`, or where it would be, and whether it is there.
+@inline
+priv fn find_prefix(c: Cursor, prefix: [u8]) -> (u64, bool) {
+    let key = key_of(prefix)
+    let low: u64 = 0
+    let high = c.latest.len()
+    while low < high {
+        let middle = (low + high) / 2
+        let b = c.bindings[c.latest[middle].to_u64() - 1]
+        if b.key == key && prefix.len <= 7 { return (middle, true) }
+        let order = if b.key != key { b.key.cmp(key) } else { std.bytes.cmp(c.prefixes.view_range(b.from, b.to), prefix) }
+        match order { .Equal => return (middle, true), .Less => low = middle + 1, .Greater => high = middle }
+    }
+    (low, false)
+}
+
+/// Refuses a name such as `:a`, `a:` or `a:b:c`. No other reader takes one, so nobody else would see what this one sees.
+priv fn check_name(part: str, name: [u8], from: u64) fails { Refused } {
+    let colon = std.bytes.find_byte(name, 0, name.len, ':')
+    if colon == name.len || (colon > 0 && colon + 1 < name.len && std.bytes.find_byte(name, colon + 1, name.len, ':') == name.len) { return }
+    fail bad_xml(part, from, "${short(as_text(name))} isn't a name with one prefix")
+}
+
+/// Refuses an attribute whose prefix stands for nothing, as Excel does.
+priv fn check_prefixes(c: Cursor, token: xml.Token, from: u64) fails { Refused } {
+    let buf = c.scan.buffer()
+    let it = token.attrs(buf)
+    while it.next(buf) is .Some(a) {
+        check_name(c.part, a.qualified(buf), from)?
+        let prefix = a.prefix(buf)
+        if prefix.len == 0 || std.bytes.eq(prefix, b"xmlns") || find_binding(c, prefix).is_some() { continue }
+        fail bad_xml(c.part, from, "the prefix ${short(as_text(prefix))} stands for no namespace")
+    }
+}
+
+/// What a prefix stands for here. Without one, an element is in no namespace unless a tag around it says so.
+@inline
+priv fn find_binding(c: Cursor, prefix: [u8]) -> Option<Space> {
+    if prefix.len == 0 { return .Some(if c.by_default > 0 { c.bindings[c.by_default.to_u64() - 1].space } else { Space.other() }) }
+    let (at, is_there) = find_prefix(c, prefix)
+    if is_there { return .Some(c.bindings[c.latest[at].to_u64() - 1].space) }
+    if std.bytes.eq(prefix, b"xml") { .Some(Space.xml()) } else { .None }
+}
+
+@inline
+priv fn check_close(c: Cursor, from: u64) fails { Refused } {
+    let name = c.token.qualified(c.scan.buffer())
+    if c.open.len() == 0 { fail bad_xml(c.part, from, "</${short(as_text(name))}> closes nothing") }
+    let open = c.names.view_range(c.open[c.open.len() - 1].name, c.names.len())
+    if !std.bytes.eq(open, name) { fail bad_xml(c.part, from, "</${short(as_text(name))}> closes <${short(as_text(open))}>") }
+}
+
+/// Forgets the element that was opened last, and gives its namespace.
+@inline
+priv fn pop_tag(mut c: Cursor) -> Space {
+    let last = c.open.len() - 1
+    let tag = c.open[last]
+    c.open.truncate(last)
+    c.names.truncate(tag.name)
+    while c.bindings.len() > tag.bindings { unbind_prefix(mut c) }
+    tag.space
+}
+
+/// Refuses `&` when no character stands behind it, because `Cursor.text` could then only guess.
+@inline
+priv fn check_references(part: str, s: [u8], from: u64) fails { Refused } {
+    let at = std.bytes.find_byte(s, 0, s.len, '&')
+    if at < s.len { check_each_reference(part, s, at, from)? }
+}
+
+priv fn check_each_reference(part: str, s: [u8], first: u64, from: u64) fails { Refused } {
+    let at = first
+    while at < s.len {
+        let end = std.bytes.find_byte(s, at, std.num.min(s.len, at + 12), ';')
+        if !is_reference(s[at + 1..std.num.max(at + 1, std.num.min(end, s.len))]) || end >= s.len || s[end] != ';' {
+            fail bad_xml(part, from + at, "& isn't followed by the name of a character")
+        }
+        at = std.bytes.find_byte(s, end, s.len, '&')
+    }
+}
+
+/// `amp`, `#38` or `#x26`: what can stand between `&` and `;`.
+priv fn is_reference(s: [u8]) -> bool {
+    if s.len < 2 || s[0] != '#' {
+        return std.bytes.eq(s, b"amp") || std.bytes.eq(s, b"lt") || std.bytes.eq(s, b"gt") || std.bytes.eq(s, b"quot") || std.bytes.eq(s, b"apos")
+    }
+    let hex = s[1] == 'x'
+    let digits = if hex { s[2..s.len] } else { s[1..s.len] }
+    if digits.len == 0 { return false }
+    // At most ten digits come here, so the number fits.
+    let c: u64 = 0
+    for i in 0..digits.len {
+        let .Some(d) = std.enc.hex_nibble(digits[i]) else { return false }
+        if !hex && d > 9 { return false }
+        c = c * (if hex { 16 } else { 10 }) + d.to_u64()
+    }
+    c == 9 || c == 10 || c == 13 || (c >= 0x20 && c < 0xd800) || (c >= 0xe000 && c < 0xfffe) || (c >= 0x10000 && c <= 0x10ffff)
+}
+
+/// The value of an attribute as XML defines it: line ends and tabs count as spaces, unless they are written as `&#10;`.
+priv fn attribute_text(raw: [u8]) -> str {
+    let is_plain = true
+    for i in 0..raw.len { if raw[i] == '&' || raw[i] == 9 || raw[i] == 10 || raw[i] == 13 { is_plain = false; break } }
+    if is_plain { return as_text(raw) }
+    let plain = std.bytes.Bytes.with_capacity(raw.len)
+    for i in 0..raw.len {
+        let b = raw[i]
+        if b == 10 && i > 0 && raw[i - 1] == 13 { continue }
+        plain.push_byte(if b == 9 || b == 10 || b == 13 { 32 } else { b })
+    }
+    let out = std.bytes.Bytes.with_capacity(raw.len)
+    xml.decode_into(plain.view_of(), mut out)
+    out.into_str_lossy()
+}
+
+/// The name of the latest tag without its prefix.
+///
+/// ```blood
+/// fn is_paragraph(cursor: opc.Cursor) -> bool { std.bytes.eq(cursor.name(), b"p") }
+/// ```
+@inline
+pub fn Cursor.name(c: Cursor) -> [u8] { c.token.local(c.scan.buffer()) }
+
+/// Whether the latest tag has this name, whatever its prefix. Compare the `space` of the step too.
+///
+/// ```blood
+/// fn is_cell(cursor: opc.Cursor, step: opc.Step, main: opc.Space) -> bool {
+///     step is .Open { space, .. } && space == main && cursor.name_is("c")
+/// }
+/// ```
+@inline
+pub fn Cursor.name_is(c: Cursor, name: str) -> bool { std.bytes.eq(c.name(), name) }
+
+/// The value of an attribute without a prefix, such as `r` in `<c r="B7">`. Attributes in a namespace, such as `r:id`, are
+/// found with `Cursor.attribute_in`.
+///
+/// ```blood
+/// fn sheet_name(cursor: opc.Cursor) -> str { cursor.attribute("name") ?? "" }
+/// ```
+pub fn Cursor.attribute(c: Cursor, name: str) -> Option<str> {
+    let buf = c.scan.buffer()
+    if c.token.attr_qualified(buf, name) is .Some(a) { .Some(attribute_text(a.raw_value(buf))) } else { .None }
+}
+
+/// The value of an attribute in a namespace, such as `r:id`, whatever prefix the file uses.
+///
+/// ```blood
+/// fn relation_id(cursor: opc.Cursor, relations: opc.Space) -> Option<str> { cursor.attribute_in(relations, "id") }
+/// ```
+pub fn Cursor.attribute_in(c: Cursor, space: Space, name: str) -> Option<str> {
+    let it = c.attributes()
+    while it.next() is .Some(a) { if a.space() == space && std.bytes.eq(a.name(), name) { return .Some(a.value()) } }
+    .None
+}
+
+/// The prefix of the latest tag, such as `x` in `<x:row>`, or nothing. An element that is put beside it needs the same one.
+///
+/// ```blood
+/// fn next_row(cursor: opc.Cursor) -> str {
+///     let prefix = std.text.from_utf8_lossy(cursor.prefix())
+///     if prefix.len() == 0 { "<row/>" } else { "<$prefix:row/>" }
+/// }
+/// ```
+pub fn Cursor.prefix(c: Cursor) -> [u8] { c.token.prefix(c.scan.buffer()) }
+
+/// The prefix that stands for a namespace at the latest tag, for XML that is put inside it. `""` means that elements without a
+/// prefix are in it, and attributes can't be. When the file has a prefix too, this gives that one, because both can use it.
+/// `.None` when nothing stands for the namespace here, and always for `Space.other()`.
+///
+/// ```blood
+/// fn link(cursor: opc.Cursor, relations: opc.Space, id: str) -> str {
+///     let prefix = cursor.prefix_for(relations) ?? ""
+///     if prefix.len() > 0 { "<hyperlink $prefix:id=\"$id\"/>" }
+///     else { "<hyperlink xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"$id\"/>" }
+/// }
+/// ```
+pub fn Cursor.prefix_for(c: Cursor, space: Space) -> Option<str> {
+    if space == Space.other() { return .None }
+    let i = c.bindings.len()
+    while i > 0 {
+        i -= 1
+        let b = c.bindings[i]
+        let prefix = c.prefixes.view_range(b.from, b.to)
+        // A tag further inside can give the same prefix to another namespace.
+        if b.space == space && prefix.len > 0 && find_binding(c, prefix) is .Some(now) && now == space { return .Some(as_text(prefix)) }
+    }
+    if space == Space.xml() { return .Some("xml") }
+    if find_binding(c, b"") is .Some(now) && now == space { .Some("") } else { .None }
+}
+
+/// The attributes of the latest tag, one after the other. This is the fast way when a tag comes millions of times. The cursor
+/// can't go on before the last use of them, and the compiler sees to that.
+///
+/// ```blood
+/// fn style_of_cell(cursor: opc.Cursor) -> str {
+///     let attributes = cursor.attributes()
+///     while attributes.next() is .Some(a) {
+///         if a.is_plain() && std.bytes.eq(a.name(), b"s") { return a.value() }
+///     }
+///     "0"
+/// }
+/// ```
+@derive(Copy)
+pub struct Attributes { priv cursor: view Cursor, priv it: xml.Attributes }
+
+/// One attribute of the latest tag.
+@derive(Copy)
+pub struct Attribute { priv cursor: view Cursor, priv at: xml.Attribute }
+
+/// Starts at the first attribute of the latest tag.
+///
+/// ```blood
+/// fn count_attributes(cursor: opc.Cursor) -> u64 {
+///     let n: u64 = 0
+///     let attributes = cursor.attributes()
+///     while attributes.next() is .Some(_) { n += 1 }
+///     n
+/// }
+/// ```
+@inline
+pub fn Cursor.attributes(c: Cursor) -> Attributes { Attributes { cursor: c, it: c.token.attrs(c.scan.buffer()) } }
+
+/// The next attribute, without those that only give a prefix its meaning.
+///
+/// ```blood
+/// fn has_attributes(cursor: opc.Cursor) -> bool {
+///     let attributes = cursor.attributes()
+///     attributes.next().is_some()
+/// }
+/// ```
+@inline
+pub fn Attributes.next(mut a: Attributes) -> Option<Attribute> {
+    let buf = a.cursor.scan.buffer()
+    while a.it.next(buf) is .Some(at) {
+        if at.name_end - at.name_start >= 5 && std.bytes.starts_with(at.qualified(buf), b"xmlns") && (at.name_end - at.name_start == 5 || at.prefix_end - at.name_start == 5) { continue }
+        return .Some(Attribute { cursor: a.cursor, at })
+    }
+    .None
+}
+
+/// The name without its prefix.
+///
+/// ```blood
+/// fn is_reference(a: opc.Attribute) -> bool { std.bytes.eq(a.name(), b"r") }
+/// ```
+@inline
+pub fn Attribute.name(a: Attribute) -> [u8] { a.at.local(a.cursor.scan.buffer()) }
+
+/// Whether it has no prefix. Only such an attribute belongs to its element alone, so `x:r` isn't the `r` of a cell.
+///
+/// ```blood
+/// fn is_place(a: opc.Attribute) -> bool { a.is_plain() && std.bytes.eq(a.name(), b"r") }
+/// ```
+@inline
+pub fn Attribute.is_plain(a: Attribute) -> bool { a.at.local_start == a.at.name_start }
+
+/// The namespace. An attribute without a prefix is in none, so it gives `Space.other()`.
+///
+/// ```blood
+/// fn is_kept_space(a: opc.Attribute) -> bool { a.space() == opc.Space.xml() }
+/// ```
+pub fn Attribute.space(a: Attribute) -> Space {
+    let prefix = a.at.prefix(a.cursor.scan.buffer())
+    if prefix.len == 0 { Space.other() } else { find_binding(a.cursor, prefix) ?? Space.other() }
+}
+
+/// The value as the file writes it, without a copy. `&amp;` and the like are still in it, so use it for numbers and other
+/// values that can't have them.
+///
+/// ```blood
+/// fn is_shared(a: opc.Attribute) -> bool { std.bytes.eq(a.raw(), b"s") }
+/// ```
+@inline
+pub fn Attribute.raw(a: Attribute) -> [u8] { a.at.raw_value(a.cursor.scan.buffer()) }
+
+/// Where the value stands in the part, without its quotation marks: its first byte, and the one after its last. The places are
+/// those of `Step`, so this is what a change of the value cuts out.
+///
+/// ```blood
+/// fn with_value(xml: str, a: opc.Attribute, new: str) -> str {
+///     let (from, to) = a.place()
+///     "${xml[0..from]}$new${xml[to..xml.len()]}"
+/// }
+/// ```
+pub fn Attribute.place(a: Attribute) -> (u64, u64) {
+    let end = place(a.cursor)
+    let token = a.cursor.token
+    (end - (token.end - a.at.value_start), end - (token.end - a.at.value_end))
+}
+
+/// The value, with `&amp;` and the like turned into the characters that they stand for.
+///
+/// ```blood
+/// fn title(a: opc.Attribute) -> str { a.value() }
+/// ```
+pub fn Attribute.value(a: Attribute) -> str { attribute_text(a.raw()) }
+
+/// Adds the text of the latest `Step.Text` to `out`, with `&amp;` and the like resolved and every line end as `\n`.
+///
+/// ```blood
+/// fn text_inside(mut cursor: opc.Cursor) -> str fails { opc.Refused } {
+///     let out = std.bytes.Bytes.new()
+///     while cursor.next()? is .Text { .. } { cursor.text(mut out) }
+///     out.into_str_lossy()
+/// }
+/// ```
+pub fn Cursor.text(c: Cursor, mut out: std.bytes.Bytes) {
+    if c.token.kind is .Text | .Cdata { push_text_of(c.token.content(c.scan.buffer()), c.token.kind is .Text, mut out) }
+}
+
+/// A text of the file with every line end as `\n`. `entities` says whether `&amp;` stands for a character, as it does outside of CDATA.
+priv fn push_text_of(raw: [u8], entities: bool, mut out: std.bytes.Bytes) {
+    if std.bytes.find_byte(raw, 0, raw.len, 13) == raw.len {
+        if entities { xml.decode_into(raw, mut out) } else { out.push_bytes(raw) }
+        return
+    }
+    let lines = std.bytes.Bytes.with_capacity(raw.len)
+    for i in 0..raw.len {
+        if raw[i] == 10 && i > 0 && raw[i - 1] == 13 { continue }
+        lines.push_byte(if raw[i] == 13 { 10 } else { raw[i] })
+    }
+    if entities { xml.decode_into(lines.view_of(), mut out) } else { out.push_bytes(lines.view_of()) }
+}
+
+/// Passes over everything inside the element that was opened last, and over its end tag.
+///
+/// ```blood
+/// fn skip_extensions(mut cursor: opc.Cursor) fails { opc.Refused } {
+///     if cursor.next()? is .Open { .. } && cursor.name_is("extLst") { cursor.skip()? }
+/// }
+/// ```
+pub fn Cursor.skip(mut c: Cursor) fails { Refused } {
+    let inside: u64 = 1
+    while inside > 0 {
+        match c.next()? {
+            .Open { .. } => inside += 1,
+            .Close { .. } => inside -= 1,
+            .Text { .. } => {},
+            .End => return,
+        }
+    }
+}
