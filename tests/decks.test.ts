@@ -34,6 +34,11 @@ const CHANGES: ReadonlyArray<
   ["move", 33, { "1": 33 }],
   ["add", 180, { "3": 180 }],
   ["mix", 183],
+  // The presentation, its relations and the list of types. Some get the styles of tables too, and some a layout in their own master.
+  ["take", 182, { "3": 164, "4": 18 }],
+  ["take half", 182, { "3": 174, "4": 8 }],
+  ["adapt", 183, { "3": 116, "4": 10, "5": 55, "6": 2 }],
+  ["adapt half", 180, { "3": 124, "4": 9, "5": 46, "6": 1 }],
 ];
 
 let root = "";

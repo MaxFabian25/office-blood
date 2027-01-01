@@ -459,6 +459,39 @@ test "relations are copied as they are now, and all of them or none" {
     assert refusal_of(try change.finish()) == "xl/other.xml points at xl/later.xml, which isn't in the file."
 }
 
+test "relations come from another file with the parts that stand for theirs" {
+    let list = [
+        relation("rId3", "image", "../media/image1.png"), relation("rId9", "slide", "sheet1.xml#Sheet2!A1"), relation("rId4", "self", "#Sheet2!A1"), relation("x", "gone", "../gone.xml#a"), relation("y", "image", "NULL"),
+        relation("rId20", "comments", "../styles.xml"), "<Relationship Id=\"rId5\" Type=\"$OFFICE/hyperlink\" Target=\"https://example.com/\" TargetMode=\"External\"/>",
+    ]
+    let sheet = named("xl/worksheets/sheet1.xml")
+    let items: Vec<Item> = []
+    for x in full_book() { if !std.bytes.eq(x.name.view_of(), b"xl/worksheets/_rels/sheet1.xml.rels") { items.push(x.clone()) } }
+    let joined = ""
+    for x in list { joined.push(x) }
+    items.push(item("xl/worksheets/_rels/sheet1.xml.rels", relations(joined)))
+    let before = archive_with(items, false, "")
+    let other = opc.Change.of(open(before.clone())?)
+    let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)
+    let (new, image) = (named("xl/deep/er/new.xml"), named("xl/media/image1.png"))
+    change.add(new, "a/b", b"", .Stored)?
+    let moved = std.BTreeMap.new<opc.PartName, opc.PartName>()
+    moved.insert(sheet.clone(), new.clone())
+    // The picture has the same name here and could be another one.
+    let refusal = "xl/worksheets/sheet1.xml leads to xl/media/image1.png in the other file, and nothing here stands for that part."
+    assert refusal_of(try change.take_relations(other, sheet, new, moved, ["rId20"])) == refusal && change.relations(new)?.all().len == 0
+    moved.insert(image.clone(), named("xl/styles.xml"))
+    // Another part of that file has the name that the missing one gets here.
+    moved.insert(named("xl/missing-gone.xml"), named("xl/workbook.xml"))
+    change.take_relations(other, sheet, new, moved, ["rId20"])?
+    assert other.finish()? == before
+    let all = open(change.finish()?)?.relations(new)?
+    assert [(r.id.clone(), r.written.clone()) for r in all.all()] == [
+        ("rId3", "../../styles.xml"), ("rId9", "new.xml#Sheet2!A1"), ("rId4", "#Sheet2!A1"), ("x", "../../missing-gone.xml#a"), ("y", "NULL"), ("rId5", "https://example.com/"),
+    ]
+    assert all.all()[3].target == .Missing(named("xl/missing-gone.xml")) && all.all()[4].target == .Missing(named("xl/deep/er/NULL"))
+}
+
 test "a copied relation asks for its part at the end too" {
     for comes in [true, false] {
         let change = opc.Change.of(open(archive_with(full_book(), false, ""))?)

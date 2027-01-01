@@ -5,6 +5,7 @@ export { Office } from "./office.ts";
 export type {
   ChangeDeckOptions,
   ChangeWorkbookOptions,
+  Decks,
   DeckOptions,
   Limits,
   OfficeOptions,

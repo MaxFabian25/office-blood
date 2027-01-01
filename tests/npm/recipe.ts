@@ -399,6 +399,24 @@ export const recipe = Effect.gen(function* () {
     "pictures",
     pictures.map((bytes) => Array.from(bytes)),
   );
+  const joined = yield* office.changeDeck(
+    deck.file,
+    [
+      {
+        type: "takeSlides",
+        deck: "edited",
+        slides: [{ number: 2 }, { number: 1 }],
+        look: "source",
+        as: ["second", "first"],
+      },
+      { type: "takeSlides", deck: "edited", look: "destination" },
+      { type: "setNotes", slide: { named: "first" }, text: "From elsewhere" },
+    ],
+    { decks: { edited: edited.file } },
+  );
+  yield* file("deck with slides of another one", joined.file);
+  said("what stayed behind", [joined.changedParts, joined.leftOut]);
+  said("read joined deck", yield* office.readDeck(joined.file));
   const book = yield* office.writeWorkbook(NEW_WORKBOOK, { styles: STYLES });
   yield* file("new workbook", book);
   said("read workbook", yield* office.readWorkbook(book));

@@ -21,7 +21,7 @@ const BROKEN =
 const DECKS = publicFiles("deck").filter((file) => !BROKEN.test(file));
 const SEED = Number(process.env["SEED"] ?? 1);
 const CHANGES =
-  "text twice fill cell picture notes next delete copy move add shapes remove section".split(
+  "text twice fill cell picture notes next delete copy move add shapes remove section adapt".split(
     " ",
   );
 
@@ -90,9 +90,13 @@ function differences(one: string, other: string, before: string) {
   });
 }
 
+/** A new kind of change gets the decks of the first one. A prefix that the new spelling also uses elsewhere keeps `mc:AlternateContent` around
+ * a shape, so another share of the decks can differ without a fault. */
+const GROUPS = 14;
+
 for (const [group, change] of CHANGES.entries())
   test(`${change}, and then every kind of change, mean the same with other prefixes`, () => {
-    const files = DECKS.filter((_, i) => i % CHANGES.length === group);
+    const files = DECKS.filter((_, i) => i % GROUPS === group % GROUPS);
     const faults: Array<string> = [];
     let compared = 0;
     const copies = new Map<string, string>();
@@ -129,7 +133,9 @@ for (const [group, change] of CHANGES.entries())
         }
         if (row.refused !== "" || row.change.note === "") continue;
         compared++;
-        if (!Bun.deepEquals(row.change, other.change))
+        // The slides of the copy come from a copy too.
+        const made = { ...other.change, from: row.change.from };
+        if (!Bun.deepEquals(row.change, made))
           say(
             `${JSON.stringify(row.change)} and ${JSON.stringify(other.change)}`,
           );

@@ -22,8 +22,6 @@ These are left out on purpose:
 | Running macros                                                  | They are kept byte for byte                                                          |
 | Counts in `docProps/app.xml`, such as the number of slides      | They describe the file as its last program saw it, and a change here leaves them old |
 
-Taking slides from another deck comes after the first version. A slide from elsewhere brings its layout, master and theme along, so somebody has to choose between the old look and the new one.
-
 ## The split
 
 `pptx-blood` stands on two packages. `opc` has everything that all files of Office share: the archive, parts, relations, types, XML and limits. `xlsx-blood` writes the workbook behind a chart. Nothing about slides belongs in either of them.
@@ -51,14 +49,15 @@ A value that only its maker can build rules out a wrong one.
 
 A `Tree` of `opc` holds only places: where each tag and value of a part starts and ends. A change notes which bytes go and what comes instead, and `Cuts` cuts them in. The new XML is read once more before the deck takes it, so nothing that can't be read gets in. A change to the list of slides, a new shape and a new transition are also looked for in what came out, and a change that nobody would find again isn't made. `finish` packs the changed parts again and copies every other record as it is.
 
-| Change                       | Old parts that change                                                                             |
-| ---------------------------- | ------------------------------------------------------------------------------------------------- |
-| A text, also over split runs | The slide                                                                                         |
-| A picture                    | The slide and its relations, and the list of types when the kind is new                           |
-| A chart's numbers            | The chart and its workbook                                                                        |
-| Delete a slide               | The presentation, its relations and the list of types, and other slides only if they linked to it |
-| Copy a slide                 | The same three                                                                                    |
-| Add a slide from a layout    | The same three                                                                                    |
+| Change                        | Old parts that change                                                                                                 |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| A text, also over split runs  | The slide                                                                                                             |
+| A picture                     | The slide and its relations, and the list of types when the kind is new                                               |
+| A chart's numbers             | The chart and its workbook                                                                                            |
+| Delete a slide                | The presentation, its relations and the list of types, and other slides only if they linked to it                     |
+| Copy a slide                  | The same three                                                                                                        |
+| Add a slide from a layout     | The same three                                                                                                        |
+| Take slides from another deck | The same three, the style list of the tables when one comes, and the slide master of this deck when a layout joins it |
 
 **A slide's own parts** are those that nothing reaches from the start of the file without passing through that slide. Deleting removes them, and copying copies them. Notes and charts are copied even when another slide shows them too, because a change to one slide would show on both.
 
@@ -86,16 +85,50 @@ A `Tree` of `opc` holds only places: where each tag and value of a part starts a
 - **What goes is decided at the end,** when it is known whether anything still leads to it. A part that nothing led to in the old file stays.
 - **An address keeps its end,** such as `#Sheet2!A1`, when relations are copied.
 
+## Slides from another deck
+
+A slide never comes alone. It leads to a layout, a master, a theme, pictures, charts and notes, and other slides can lead to it. So `Deck.take_slides` takes all slides of a call together, and `src/take.blood` goes through four steps:
+
+1. **Every slide gets its part, its number and its ID first,** so that links and zooms can lead to any other slide of the call.
+2. **Each slide gets its layout.** With `.Source` the whole master comes, and with `.Destination` a layout of this deck is looked for.
+3. **What a slide leads to is copied,** once for a call when slides share it, such as a picture, and once for each slide when a later change would show on both, such as a chart or the notes.
+4. **The presentation comes last,** in one change with the new slides, masters, styles and layouts. If anything is refused before that, all new parts and relations go again.
+
+What PowerPoint does was measured with PowerPoint for Windows 16.0.20625, by taking slides with each of its two options and reading the files. The package does the same except where the table says so.
+
+| Question                                                                | Answer                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Which layouts come with `.Source`?                                      | The master with all of them, as in PowerPoint, so that somebody can go on with the new slides                                                                                                                                                                                                                                                                                                                        |
+| When is a master here "the same"?                                       | When its XML and everything that it leads to are equal, byte for byte, apart from the numbers of its layouts, which each deck gives itself. So two decks from one template keep one master, and taking twice doesn't add a second one.                                                                                                                                                                               |
+| Which layout fits with `.Destination`?                                  | Each slide gets its own answer, whatever came before it: the first with the same name, or else with the same purpose (`type`), that has a place for each one that the slide fills. A shape that fills a place without a size of its own would have none otherwise. If no layout does, the one of the slide joins the master here.                                                                                    |
+| Slides of another size?                                                 | They are made larger or smaller as a whole and stand in the middle. Masters and layouts are stretched, so that a bar from side to side still is one. Lines stay as wide as they are. All of that is what PowerPoint does. Letters in charts keep their size, which `LeftOut` says.                                                                                                                                   |
+| Letters that say nothing about themselves?                              | Their size, font and colour stand in `defaultTextStyle` of the presentation, which doesn't come along. PowerPoint writes their size on the slide, and so does this package. With `.Source` it writes the font and the colour too, where PowerPoint gives the whole deck the other default. A paragraph can say the size of its text in `a:pPr/a:defRPr`, and PowerPoint takes that one, so nothing is written there. |
+| Letters in a table?                                                     | PowerPoint takes their size from `otherStyle` of the master, and 18 points where that says nothing. Their font and colour come from the style of the table. It never looks at `defaultTextStyle` there. So only a slide of another size needs a size on them.                                                                                                                                                        |
+| A table without a style?                                                | It has none. `def` in the list of styles names the one for new tables, and PowerPoint shows a table without an ID plain, whatever `def` says. So nothing is written for it.                                                                                                                                                                                                                                          |
+| SmartArt on a slide of another size?                                    | PowerPoint shows it from a drawing with measures of its own (`dsp:drawing`) until somebody changes it, so that drawing grows with the slide                                                                                                                                                                                                                                                                          |
+| Which notes master?                                                     | That of this deck, or a new one when it has none                                                                                                                                                                                                                                                                                                                                                                     |
+| Where do they go?                                                       | Behind the last slide, into the last section. `Deck.move_slide` puts them elsewhere.                                                                                                                                                                                                                                                                                                                                 |
+| Comments?                                                               | They stay behind, unlike in PowerPoint, because a deck that slides go into is often for other people than those who commented. A copy within a deck leaves them out too.                                                                                                                                                                                                                                             |
+| Sections, custom shows, embedded fonts?                                 | They belong to the whole deck, so they stay and are named                                                                                                                                                                                                                                                                                                                                                            |
+| A link to a slide that stays, or to a macro?                            | The link goes, the words stay, and it is named. A dead link would make PowerPoint repair the file.                                                                                                                                                                                                                                                                                                                   |
+| A zoom on such a slide, or on a section?                                | Refused, because the zoom would be empty                                                                                                                                                                                                                                                                                                                                                                             |
+| Something that leads to a slide or a master in a way that nobody knows? | Refused                                                                                                                                                                                                                                                                                                                                                                                                              |
+| One deck strict and the other one not?                                  | Refused. Every namespace differs, and a translation would touch each byte.                                                                                                                                                                                                                                                                                                                                           |
+| Who pays?                                                               | The call has one budget, with the limits of the deck that the slides go into. What is read, walked and written from either deck counts. At the end each slide is read once with the limits of this deck, so nothing comes in that nobody could read here.                                                                                                                                                            |
+| A picture that the other deck lost?                                     | It stays lost, under a name that no part has or gets here. In the same way, a new part never gets the name of something that this deck lost.                                                                                                                                                                                                                                                                         |
+
+**What stays behind is an answer and not a refusal,** when the slide still says what it said. What would break the slide without a word is a refusal.
+
 ## From TypeScript
 
 `npm/kernel` joins both packages into one WebAssembly module, `office.wasm`, and `npm/src` is the Effect service around it.
 
-- **A call is JSON, and files are bytes beside it.** One call carries a list of changes, because a deck can't stay open between two calls. The kernel makes all of them or gives no file back.
+- **A call is JSON, and files are bytes beside it.** One call carries a list of changes, because a deck can't stay open between two calls. Decks that slides come from are files beside it too, and all of them together may take as many bytes as one file, because all are in memory at once. The kernel makes all of them or gives no file back.
 - **Every call gets a new instance of the module.** The memory of an instance never shrinks, and one that has trapped can't be used again. A new one takes about 6 ms.
 - **IDs cross as texts.** The key of an ID says which file it belongs to, so `Deck.shape_id` refuses one from another file.
 - **What the types of Blood rule out, the kernel refuses in words,** such as a negative width or a cell `7B`. It is a `RequestRefusal`.
 - **The sentences are those of the two packages.** `NAMES` in `call.blood` puts the TypeScript name in place of a Blood one, and a test finds a name that is missing there.
-- **The module is built for size with `--opt s`,** 2.95 MB or 1.10 MB with gzip. `-O3` was a quarter larger and no faster beyond the noise on a sheet with 838,000 cells, and `--opt z` took about half as long again.
+- **The module is built for size with `--opt s`,** 3.12 MB or 1.13 MB with gzip. `-O3` was a quarter larger and no faster beyond the noise on a sheet with 838,000 cells, and `--opt z` took about half as long again.
 - **A Worker takes files up to 16 MB** instead of 20 as in Blood, because JavaScript holds the old file and the new one beside the module.
 
 ## Files from strangers
@@ -158,6 +191,8 @@ These are the ones that PowerPoint opens and this package refuses:
 
 All steps are written and tested. On 30 December 2026, PowerPoint for Mac 16.118.1 opened 27 changed and new decks without a repair and showed the changes. "Edit Data" opened the workbooks of a new, a changed and a copied chart with the numbers of the chart. On 1 January 2027, PowerPoint for Windows 16.0.20625 opened nine of them without a repair and showed the changes, and "Edit Data" opened the workbooks of 20 new, changed and copied charts with the numbers of the chart. In one of 16 openings of one deck by a script, a changed chart came back from "Edit Data" without its series, although its workbook was right. The cause isn't known.
 
+For slides from another deck, PowerPoint for Windows got all 1,820 results on 1 January 2027, one for each public deck and each look. It opened 1,781 and refused 39. For each of those, it refused one of the two decks before the change too. Two results with a planted fault were refused as well. In a sample, the letters in 76 of 78 text boxes had the size, font and colour that they had before, times the scale of the slide. The other two are in a deck whose slide master gives titles and lists no size, which `LetterSize` names. LibreOffice opened 40 results, and the old pages of all of them stayed the same.
+
 | Step                    | What it adds                                                                 |
 | ----------------------- | ---------------------------------------------------------------------------- |
 | 1. Read                 | Every slide, shape, text, table, note and chart number of a deck             |
@@ -167,3 +202,4 @@ All steps are written and tested. On 30 December 2026, PowerPoint for Mac 16.118
 | 5. Charts               | New numbers, also more or fewer rows, and new columns, bars, lines and pies  |
 | 6. Strangers            | Damaged and hostile decks end in an answer or a refusal, within the limits   |
 | 7. npm                  | The same from Bun, Node, a browser and a Worker, with typed errors           |
+| 8. Two decks            | Slides from another deck, with its look or with that of this one             |

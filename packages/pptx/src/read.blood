@@ -303,7 +303,9 @@ pub fn Deck.layouts(d: Deck) -> Vec<Layout> { [l.layout.clone() for l in d.layou
 priv fn read_layout(d: Deck, b: Budget, id: LayoutId) -> KnownLayout fails { FileRefusal } {
     let k = d.known
     let t = xml_of(d, b, name_of(d, id.part))?
-    let out = KnownLayout { layout: Layout { id, name: "", places: [] }, marks: [] }
+    let out = KnownLayout { layout: Layout { id, name: "", places: [] }, marks: [], purpose: "" }
+    // The longest one that the standard has is `vertTitleAndTxOverChart`. `cust` and none at all say nothing.
+    if plain(t, t.root(), "type") is .Some(purpose) && purpose.len() <= 32 && purpose != "cust" { out.purpose = purpose }
     let .Some(slide) = t.child(t.root(), k.p, "cSld") else { return out }
     out.layout.name = plain(t, slide, "name") ?? ""
     let .Some(tree) = t.child(slide, k.p, "spTree") else { return out }

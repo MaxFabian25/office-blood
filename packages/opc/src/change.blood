@@ -888,7 +888,68 @@ pub fn Change.relate_outside(mut c: Change, from: PartName, kind: str, address: 
 /// ```
 pub fn Change.copy_relations(mut c: Change, from: PartName, to: PartName, moved: std.BTreeMap<PartName, PartName>, left_out: Vec<str>) fails { Refused } {
     let (list, is_asked) = relations_now(c, from)?
-    let all = new_relations(from.text, list)
+    give_relations(mut c, from, to, list, is_asked, moved, left_out)?
+}
+
+/// Gives `to` the relations that a part of another file has now, with the same IDs, so that the XML of that part can come along as it is.
+///
+/// `moved` says which part of this file stands for each part that they lead to, and `left_out` names the IDs that don't come. It is refused
+/// when a relation leads to a part that is in neither, because a part of this file can have the same name and be something else. A relation
+/// that leads to a missing part comes too, and leads to a name that no part here has.
+///
+/// ```blood
+/// /// A chart of another file, with its workbook.
+/// fn take_chart(mut change: opc.Change, other: opc.Change, chart: opc.PartName, book: opc.PartName) -> opc.PartName fails { opc.Refused } {
+///     let moved = std.BTreeMap.new<opc.PartName, opc.PartName>()
+///     for part in [chart.clone(), book.clone()] {
+///         let new = change.free_name(part)?
+///         change.add_packed(new, other.content_type(part) ?? "application/octet-stream", other.packed(part)?)?
+///         moved.insert(part.clone(), new)
+///     }
+///     let new = moved.get_cloned(chart) ?? chart.clone()
+///     change.take_relations(other, chart, new, moved, [])?
+///     new
+/// }
+/// ```
+pub fn Change.take_relations(mut c: Change, other: Change, from: PartName, to: PartName, moved: std.BTreeMap<PartName, PartName>, left_out: Vec<str>) fails { Refused } {
+    let (list, _) = relations_now(other, from)?
+    let left = std.BTreeMap.new<str, bool>()
+    for id in left_out { left.insert(id.clone(), true) }
+    let here: Vec<Relation> = []
+    for r in move list {
+        let is_itself = r.written[0..r.written.find("#") ?? r.written.len()].trim().len() == 0
+        match r.target {
+            .Part(name) => if moved.get_cloned(name) is .Some(new) { r.target = .Part(new) } else if !is_itself && !left.contains(r.id) { fail refuse(.MissingPart, from.text, 0, "${source_name(from.text)} leads to ${short(name.text)} in the other file, and nothing here stands for that part.") },
+            .Missing(name) => if !is_itself {
+                r.target = .Missing(c.free_name(missing_name(name, to))?)
+            },
+            .Outside(_) | .Bad(_) => {},
+        }
+        here.push(move r)
+    }
+    // One that led to a missing part may go on doing so, and the others have to lead somewhere at the end.
+    let is_asked = [r.target is .Part(_) for r in here]
+    // All of them have their names of this file by now. `moved` knows those of the other one, so a name doesn't go through it twice.
+    give_relations(mut c, from, to, here, is_asked, std.BTreeMap.new<PartName, PartName>(), left_out)?
+}
+
+/// The name for a part that the other file lacks. It is no usual one, so a part that comes later doesn't take it. Office calls a picture that it
+/// lost `NULL` and knows that word again, so it stays.
+priv fn missing_name(name: PartName, to: PartName) -> PartName {
+    let last = after_slash(name.text)
+    let new = if last == "NULL" { "${to.text[0..to.text.len() - after_slash(to.text).len()]}NULL" } else { "${name.text[0..name.text.len() - last.len()]}missing-$last" }
+    PartName.parse(new) ?? name.clone()
+}
+
+priv fn after_slash(text: str) -> str {
+    let from: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '/' { from = i + 1 } }
+    text[from..text.len()].clone()
+}
+
+/// The second half of both: `list` are relations of `from`, and `is_asked` says which of their parts have to be there at the end.
+priv fn give_relations(mut c: Change, from: PartName, to: PartName, list: Vec<Relation>, is_asked: Vec<bool>, moved: std.BTreeMap<PartName, PartName>, left_out: Vec<str>) fails { Refused } {
+    let all = new_relations(from.text, list.clone())
     let is_skipped = Vec.filled<bool>(all.list.len(), false)
     for id in left_out { if all.place(id) is .Some(k) { is_skipped[k] = true } }
     let taken = c.relations(to)?

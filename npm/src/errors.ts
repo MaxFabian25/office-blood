@@ -36,6 +36,7 @@ export const DeckChangeCode = Schema.Literals([
   "SERIES_LENGTH",
   "CHART_WORKBOOK",
   "ROW_LENGTH",
+  "OTHER_FORM",
 ]);
 export type DeckChangeCode = typeof DeckChangeCode.Type;
 

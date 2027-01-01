@@ -174,3 +174,63 @@ test("a deck of 20 MB with charts fits into 128 MB", async () => {
   if (process.env["SHOW"] !== undefined) console.log("deck", found);
   expect(Math.max(...found)).toBeLessThan(116);
 }, 60_000);
+
+test("a Worker takes slides with a large picture out of another deck within 128 MB", async () => {
+  const base = readZip(
+    fs.readFileSync(
+      path.resolve(import.meta.dirname, "decks/golden/scaled-stacked.pptx"),
+    ),
+  ).map((e) => ({ name: e.name, data: e.bytes() }));
+  const pictureOf = (size: number) => {
+    const picture = Buffer.alloc(size - 256 * 1024);
+    for (let at = 0; at < picture.length; at += 65_536)
+      crypto.getRandomValues(picture.subarray(at, at + 65_536));
+    return { name: "ppt/media/big.png", data: picture };
+  };
+  const shown = base.map(({ name, data }) =>
+    name === "ppt/slides/_rels/slide1.xml.rels"
+      ? {
+          name,
+          data: data
+            .toString()
+            .replace(
+              "</Relationships>",
+              `<Relationship Id="big" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/big.png"/></Relationships>`,
+            ),
+        }
+      : { name, data },
+  );
+  const found: Array<number> = [];
+  for (const share of [0.1, 0.5, 0.9]) {
+    const file = writeZip([...base, pictureOf(NPM_FILE * (1 - share))]);
+    const library = writeZip([...shown, pictureOf(NPM_FILE * share)]);
+    let size = 0;
+    const most = await changeInWorker(file, (office) =>
+      office
+        .changeDeck(
+          file,
+          [
+            {
+              type: "takeSlides",
+              deck: "library",
+              slides: [{ number: 1 }],
+              look: "destination",
+            },
+          ],
+          { decks: { library } },
+        )
+        .pipe(
+          Effect.tap(({ file }) =>
+            Effect.sync(() => {
+              size = file.length;
+            }),
+          ),
+        ),
+    );
+    // The picture came along.
+    expect(size).toBeGreaterThan(NPM_FILE - MEGABYTE);
+    found.push(most + library.length / MEGABYTE);
+  }
+  if (process.env["SHOW"] !== undefined) console.log("two decks", found);
+  expect(Math.max(...found)).toBeLessThan(116);
+}, 60_000);

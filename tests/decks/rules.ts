@@ -210,11 +210,19 @@ export interface Verdict {
   readonly faults: ReadonlyArray<string>;
 }
 
-/** Compares a deck with what came out of a change. `said` are the parts that the package calls changed. */
+/** A fault without its numbers, because a part from another deck gets another name here. */
+const anywhere = (fault: string) =>
+  fault.replace(/missing-/g, "").replace(/\d+/g, "#");
+
+/**
+ * Compares a deck with what came out of a change. `said` are the parts that the package calls changed. `source` is the deck
+ * that slides came from, whose own faults come along.
+ */
 export function judge(
   before: Buffer,
   after: Buffer,
   said: ReadonlyArray<string>,
+  source?: Buffer,
 ): Verdict {
   const [a, b] = [new Deck(before), new Deck(after)];
   const changed = [...a.parts]
@@ -239,6 +247,12 @@ export function judge(
   const missing = (fault: string) =>
     / leads to (.*), which isn't there$/.exec(fault)?.[1] ?? fault;
   const known = new Set([...old, ...old.map(missing)]);
+  const other = source === undefined ? undefined : new Deck(source);
+  const theirs = new Set(
+    (other === undefined ? [] : faults(other, new Set(other.parts.keys()))).map(
+      anywhere,
+    ),
+  );
   return {
     changed,
     gone,
@@ -251,7 +265,10 @@ export function judge(
         .filter((name) => !really.has(name))
         .map((name) => `${name} is said to be changed, and isn't`),
       ...faults(b, looked).filter(
-        (fault) => !known.has(fault) && !known.has(missing(fault)),
+        (fault) =>
+          !known.has(fault) &&
+          !known.has(missing(fault)) &&
+          !theirs.has(anywhere(fault)),
       ),
     ],
   };

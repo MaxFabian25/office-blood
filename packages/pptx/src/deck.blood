@@ -54,6 +54,8 @@ pub struct Deck {
     priv program: Option<str>
     /// The last new name of each kind.
     priv last_names: std.BTreeMap<str, opc.PartName>
+    /// Names of missing parts that relations lead to. No new part gets one.
+    priv lost: std.BTreeMap<opc.PartName, bool>
     /// The relations that the call in hand has added so far, each with its part. They go again when it is refused.
     priv fresh: Vec<(u32, str)>
     /// Parts as a change would leave them, while `check_readable` tries whether they can still be read. Empty at any other time.
@@ -77,8 +79,8 @@ priv enum Shown { Slide(u32), Section(u64, u64) }
 /// `Layout` has its place in `Deck.layouts`. `Used` and `Shared` are notes and charts, on one slide and on more.
 @derive(Copy, Eq) priv enum Role { Slide, Layout(u32), Used, Shared, Other }
 
-/// A layout, and how a slide names each of its places.
-priv struct KnownLayout { layout: Layout, marks: Vec<Mark> }
+/// A layout, how a slide names each of its places, and what the file says that it is for, such as `twoObj`. That is the same in every language.
+priv struct KnownLayout { layout: Layout, marks: Vec<Mark>, purpose: str }
 
 /// A slide in the list of the presentation: its number and the ID of its relation there.
 priv struct Entry { part: u32, number: u32, relation: str }
@@ -129,9 +131,14 @@ priv fn check_part_name(name: opc.PartName) fails { FileRefusal } {
 /// PowerPoint reads a slide or a layout whose type goes on with `; charset=utf-8`. Nothing behind the `;` counts here, whatever it says,
 /// because the XML itself names its encoding.
 priv fn is_xml(part: opc.PartName, content_type: Option<str>) -> bool {
-    let whole = std.text.ascii_lower_str(content_type ?? "")
-    let kind = whole[0..std.bytes.find_byte(whole, 0, whole.len(), ';')].trim()
+    let kind = bare_type(content_type ?? "")
     is_list(part) || kind.ends_with("xml") && !kind.starts_with("image/")
+}
+
+/// A type in small letters, without what stands behind a `;`.
+priv fn bare_type(content_type: str) -> str {
+    let whole = std.text.ascii_lower_str(content_type)
+    whole[0..std.bytes.find_byte(whole, 0, whole.len(), ';')].trim().clone()
 }
 
 /// Whether a part is a list of relations.
@@ -146,7 +153,7 @@ priv fn new_deck(move change: opc.Change, main: opc.PartName, parts: Vec<Part>, 
     let ways = Vec.filled<Option<Vec<u32>>>(parts.len(), .None)
     Deck {
         change, limits: limits.clone(), spaces, known, main: main.clone(), parts: parts.clone(), by_name, slides: [], layouts: [], open: Map.new<u32, Vec<u8>>(), open_bytes: 0, ways, has_loose: false, zooms: [], shows_as: Map.new<u32, u32>(), knows_zooms: false, media: [],
-        sizes: Map.new<u32, (f64, f64)>(), gone: Map.new<u32, Set<u32>>(), packing: .Deflated, program: .None, last_names: std.BTreeMap.new<str, opc.PartName>(), fresh: [], trial: Map.new<u32, Vec<u8>>(), opening: Spent { steps: 0, bytes: 0 }, made: key, is_strict, is_signed,
+        sizes: Map.new<u32, (f64, f64)>(), gone: Map.new<u32, Set<u32>>(), packing: .Deflated, program: .None, last_names: std.BTreeMap.new<str, opc.PartName>(), lost: std.BTreeMap.new<opc.PartName, bool>(), fresh: [], trial: Map.new<u32, Vec<u8>>(), opening: Spent { steps: 0, bytes: 0 }, made: key, is_strict, is_signed,
     }
 }
 
@@ -306,10 +313,25 @@ priv fn slide_at(d: Deck, name: opc.PartName) -> Option<SlideId> {
 
 /// Where a slide is in the presentation, or a refusal when it isn't one of this deck.
 priv fn position_of(d: Deck, slide: SlideId) -> u64 fails { ChangeRefusal } {
-    if slide.part.to_u64() >= d.parts.len() || d.parts[slide.part.to_u64()].key != slide.key { fail refuse_change(.OtherDeck, .None, "", "This slide belongs to another deck.") }
+    check_own(d, slide)?
     for i in 0..d.slides.len() { if d.slides[i].part == slide.part { return i } }
-    fail refuse_change(.Gone, .None, "", "This slide was deleted.")
+    fail slide_is_gone()
 }
+
+/// The same for many slides, with one way through the deck for all of them.
+priv fn positions_of(d: Deck, slides: Vec<SlideId>) -> Vec<u64> fails { ChangeRefusal } {
+    let places = Map.new<u32, u64>()
+    for i in 0..d.slides.len() { if !places.contains(d.slides[i].part) { places.insert(d.slides[i].part, i) } }
+    let out: Vec<u64> = []
+    for s in slides { check_own(d, s)?; out.push(places.get_cloned(s.part) ?? fail slide_is_gone()) }
+    out
+}
+
+priv fn check_own(d: Deck, slide: SlideId) fails { ChangeRefusal } {
+    if slide.part.to_u64() >= d.parts.len() || d.parts[slide.part.to_u64()].key != slide.key { fail refuse_change(.OtherDeck, .None, "", "This slide belongs to another deck.") }
+}
+
+priv fn slide_is_gone() -> ChangeRefusal { refuse_change(.Gone, .None, "", "This slide was deleted.") }
 
 /// The same for a change. One to a slide that the presentation lists twice would reach both places, or nobody could say which is meant.
 priv fn position_to_change(d: Deck, slide: SlideId) -> u64 fails { ChangeRefusal } {

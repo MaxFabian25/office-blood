@@ -95,6 +95,8 @@ pub enum ChangeCode {
     ChartWorkbook
     /// A row of a table doesn't have one cell for each column.
     RowLength
+    /// One of two decks has the strict form of the standard and the other one doesn't.
+    OtherForm
 }
 
 /// The code as other programs see it, such as `OTHER_DECK`. It never changes its meaning.
@@ -106,7 +108,7 @@ pub fn ChangeCode.name(c: ChangeCode) -> str {
     match c {
         .OtherDeck => "OTHER_DECK", .Gone => "GONE", .NotText => "NOT_TEXT", .NotAPicture => "NOT_A_PICTURE", .NotATable => "NOT_A_TABLE", .UnknownPicture => "UNKNOWN_PICTURE",
         .BadText => "BAD_TEXT", .OnlyRead => "ONLY_READ", .OutOfRange => "OUT_OF_RANGE", .InsideMerge => "INSIDE_MERGE", .WrongPlace => "WRONG_PLACE", .UsedElsewhere => "USED_ELSEWHERE", .Signed => "SIGNED",
-        .NotAChart => "NOT_A_CHART", .SeriesLength => "SERIES_LENGTH", .ChartWorkbook => "CHART_WORKBOOK", .RowLength => "ROW_LENGTH",
+        .NotAChart => "NOT_A_CHART", .SeriesLength => "SERIES_LENGTH", .ChartWorkbook => "CHART_WORKBOOK", .RowLength => "ROW_LENGTH", .OtherForm => "OTHER_FORM",
     }
 }
 

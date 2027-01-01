@@ -221,7 +221,8 @@ priv fn copy_whole(mut d: Deck, slide: SlideId) -> SlideId fails { FileRefusal, 
 
 /// What many slides can show without a copy, because nothing here changes it. That goes for a part without a type too.
 priv fn is_media(content_type: str) -> bool {
-    content_type.len() == 0 || content_type.starts_with("image/") || content_type.starts_with("video/") || content_type.starts_with("audio/") || content_type.starts_with("model/")
+    let kind = bare_type(content_type)
+    kind.len() == 0 || kind.starts_with("image/") || kind.starts_with("video/") || kind.starts_with("audio/") || kind.starts_with("model/")
 }
 
 // ---- The list of slides
@@ -253,42 +254,74 @@ priv fn member_of(members: Vec<(opc.Element, u64)>, number: u32) -> Option<opc.E
 
 /// Puts a new slide into the presentation, behind the slide at `after` or as the first one, and into the same section. `master` is the
 /// relation of a new master for notes, which the presentation has to name too.
-priv fn enter(mut d: Deck, b: Budget, part: u32, after: Option<u64>, master: Option<str>) -> SlideId fails { FileRefusal } {
+priv fn enter(mut d: Deck, b: Budget, part: u32, after: Option<u64>, master: Option<str>) -> SlideId fails { FileRefusal } { enter_all(mut d, b, [(part, .None)], after, master, [], [], [])?[0] }
+
+/// The same for several slides, one behind the other. Each can have its number already. `masters` are new slide masters with their IDs,
+/// `layouts` are new layouts, and `more` changes other parts of the deck together with the presentation.
+priv fn enter_all(mut d: Deck, b: Budget, parts: Vec<(u32, Option<u32>)>, after: Option<u64>, master: Option<str>, masters: Vec<(u32, u64)>, layouts: Vec<u32>, move more: Vec<Changed>) -> Vec<SlideId> fails { FileRefusal } {
     let k = d.known
     let w = work_on_main(d, b, 0)?
+    let main = w.slide.part
     let members = members_in(w.t, k)
     let numbers = [s.number.to_u64() for s in d.slides]
     // A section can still name a slide that another program deleted.
     for m in members { numbers.push(m.1) }
-    let number = free_number(numbers)
     let entries = entries_in(w.t, k)
     let last = last_section(w.t, k)
     settle(d, b)?
-    let id = relate(mut d, w.slide.part, "slide", part)?
+    let new: Vec<Entry> = []
+    for (part, given) in parts { new.push(Entry { part, number: given ?? free_numbers(numbers, 1)[0], relation: relate(mut d, main, "slide", part)? }) }
+    if masters.len() > 0 {
+        let list = w.t.child(w.t.root(), k.p, "sldMasterIdLst")
+        let pen = w.t.pen(list ?? w.t.root())
+        let names = if list.is_some() { pen.names.clone() } else { "" }
+        let x = new_draft()
+        if list.is_none() { x.put(b, "<${pen.p}sldMasterIdLst${pen.names}>") }
+        for (part, id) in masters { let relation = relate(mut d, main, "slideMaster", part)?; x.put(b, "<${pen.p}sldMasterId$names id=\"$id\" ${pen.r}id=\"$relation\"/>") }
+        if list is .Some(list) { w.cuts.append(w.t, list, x) } else {
+            x.put(b, "</${pen.p}sldMasterIdLst>")
+            let (at, _) = w.t.place_inside(w.t.root())
+            w.cuts.replace(w.t, at, at, x)
+        }
+    }
     if master is .Some(master) { list_notes_master(d, b, mut w, master) }
     let x = new_draft()
     let list = w.t.child(w.t.root(), k.p, "sldIdLst")
     let pen = w.t.pen(list ?? w.t.root())
-    let entry = "<${pen.p}sldId${pen.names} id=\"$number\" ${pen.r}id=\"$id\"/>"
-    if after is .Some(at) { x.put(b, entry); w.cuts.put_behind(w.t, entries[at], x) } else if list is .Some(list) { x.put(b, entry); w.cuts.append(w.t, list, x) } else {
+    let names = if list.is_some() || after.is_some() { pen.names.clone() } else { "" }
+    if after.is_none() && list.is_none() { x.put(b, "<${pen.p}sldIdLst${pen.names}>") }
+    for e in new { x.put(b, "<${pen.p}sldId$names id=\"${e.number}\" ${pen.r}id=\"${e.relation}\"/>") }
+    if after is .Some(at) { w.cuts.put_behind(w.t, entries[at], x) } else if list is .Some(list) { w.cuts.append(w.t, list, x) } else {
         // The standard puts the list behind those of the masters.
         let (at, _) = w.t.place_inside(w.t.root())
         for name in ["sldMasterIdLst", "notesMasterIdLst", "handoutMasterIdLst"] { if w.t.child(w.t.root(), k.p, name) is .Some(list) { at = w.t.place(list).1 } }
-        x.put(b, "<${pen.p}sldIdLst${pen.names}>$entry</${pen.p}sldIdLst>")
+        x.put(b, "</${pen.p}sldIdLst>")
         w.cuts.replace(w.t, at, at, x)
     }
     let beside: Option<opc.Element> = if after is .Some(at) { member_of(members, d.slides[at].number) } else { .None }
     if (if beside is .Some(e) { w.t.parent(e) } else { last }) is .Some(list) {
         let name = w.t.pen(list).p14
         let x = new_draft()
-        x.put(b, "<${name.prefix}sldId${name.names} id=\"$number\"/>")
+        for e in new { x.put(b, "<${name.prefix}sldId${name.names} id=\"${e.number}\"/>") }
         if beside is .Some(e) { w.cuts.put_behind(w.t, e, x) } else { w.cuts.append(w.t, list, x) }
     }
-    let slides = d.slides.clone()
-    let _ = try slides.insert(if after is .Some(at) { at + 1 } else { 0 }, Entry { part, number, relation: id })
-    keep_main(mut d, b, w, slides)?
-    d.parts[part.to_u64()].role = .Slide
-    SlideId { key: d.parts[part.to_u64()].key, part }
+    if masters.len() > 0 || layouts.len() > 0 {
+        // Whoever opens the finished deck reads these too.
+        let start = b.left()
+        for (part, _) in masters { let _ = xml_of(d, b, name_of(d, part))? }
+        for part in layouts { add_layout(mut d, b, part)? }
+        settle(d, b)?
+        let end = b.left()
+        d.opening = Spent { steps: d.opening.steps + start.steps - end.steps, bytes: d.opening.bytes + start.bytes - end.bytes }
+    }
+    let slides: Vec<Entry> = []
+    let at = if after is .Some(at) { at + 1 } else { 0 }
+    for i in 0..at { slides.push(d.slides[i].clone()) }
+    for e in new { slides.push(e.clone()) }
+    for i in at..d.slides.len() { slides.push(d.slides[i].clone()) }
+    keep_main_with(mut d, b, w, slides, move more)?
+    for e in new { d.parts[e.part.to_u64()].role = .Slide }
+    [SlideId { key: d.parts[e.part.to_u64()].key, part: e.part } for e in new]
 }
 
 /// The list of slides in the last section.
@@ -299,16 +332,22 @@ priv fn last_section(t: PartXml, k: Known) -> Option<opc.Element> {
     out
 }
 
-/// The number of a new slide: one more than the highest, or the first free one. PowerPoint takes those from 256 to 2147483647.
-priv fn free_number(numbers: Vec<u64>) -> u32 {
+/// Numbers for new slides: each one more than the highest, and where those end, the first free ones. PowerPoint takes those from 256 to
+/// 2147483647.
+priv fn free_numbers(numbers: Vec<u64>, count: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
     let highest: u64 = 255
     for n in numbers { highest = std.num.max(highest, n) }
-    if highest < 0x7fffffff { return highest.to_u32() + 1 }
+    while out.len() < count && highest < 0x7fffffff { highest += 1; out.push(highest.to_u32()) }
+    if out.len() == count { return out }
     let sorted = numbers.clone()
     sorted.sort()
-    let out: u64 = 256
-    for n in sorted { if n == out { out += 1 } }
-    out.to_u32()
+    let free: u64 = 256
+    for n in sorted {
+        while free < n && out.len() < count { out.push(free.to_u32()); free += 1 }
+        if free == n { free += 1 }
+    }
+    out
 }
 
 /// Puts a slide elsewhere. `to` is the place that it has afterwards, and 0 is the first. It joins the section of the slide before it. It is

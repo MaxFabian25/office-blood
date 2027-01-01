@@ -38,6 +38,10 @@ def charts(slide):
     return [x.chart.part.partname for x in walk(slide.shapes) if getattr(x, "has_chart", False) and x.has_chart]
 
 
+def pictures(slide):
+    return [x.image.sha1 if x._element.blip_rId else None for x in walk(slide.shapes) if x.shape_type == 13]
+
+
 def check(change, old, new, r):
     done = r["change"]
     before, after = list(old.slides), list(new.slides)
@@ -70,6 +74,26 @@ def check(change, old, new, r):
         return
     if change == "mix":
         assert len(after) == done["count"]
+        return
+    if change.startswith(("take", "adapt")):
+        source = list(Presentation(done["from"]).slides)
+        if change.endswith("half"):
+            source = source[::2]
+        assert at == len(before) and len(after) == at + len(source) == at + done["count"], "the number of slides"
+        assert [texts(s) for s in after] == [texts(s) for s in before + source], "words"
+        assert [notes(s) for s in after] == [notes(s) for s in before + source], "notes"
+        assert [[x.name for x in walk(s.shapes)] for s in after[at:]] == [[x.name for x in walk(s.shapes)] for s in source], "shapes"
+        assert [pictures(s) for s in after[at:]] == [pictures(s) for s in source], "pictures"
+        own = [x for s in after for x in charts(s)]
+        assert len(set(own)) >= len({x for s in before for x in charts(s)}) + sum(len(set(charts(s))) for s in source), "a shared chart"
+        if change.startswith("take"):
+            assert [s.slide_layout.name for s in after[at:]] == [s.slide_layout.name for s in source], "layouts"
+        else:
+            last = (before[-1].slide_layout.slide_master if before else old.slide_masters[0]).part.partname
+            assert all(s.slide_layout.slide_master.part.partname == last for s in after[at:]), "the master here"
+        for slide in after[at:]:
+            if slide.has_notes_slide:
+                assert slide.notes_slide.part.part_related_by("http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide") is slide.part, "the notes lead elsewhere"
         return
     assert len(after) == len(before)
     if change in ("numbers", "grow", "shrink"):
@@ -141,6 +165,9 @@ def main():
             try:
                 old = Presentation(r["file"])
                 len(old.slides)
+                if r["change"]["from"]:
+                    for slide in Presentation(r["change"]["from"]).slides:
+                        texts(slide), notes(slide), pictures(slide)
             except Exception:
                 closed += 1
                 continue

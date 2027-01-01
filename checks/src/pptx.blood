@@ -1,6 +1,6 @@
 /// Reads and changes decks for the tests: `checks deck read FOLDER FILE...` writes what the PowerPoint package reads from each file
 /// into FOLDER as 0.json, 1.json and so on, and a line for each that says whether it was refused. With another word in place of `read`
-/// it makes that change and writes 0.pptx, 1.pptx and so on. `checks deck cost all FILE...` measures each call.
+/// it makes that change and writes 0.pptx, 1.pptx and so on. `take` and `adapt` bring slides from the next file that has some. `checks deck cost all FILE...` measures each call.
 namespace checks.pptx
 
 @derive(std.Json) struct Series { name: str, values: Vec<Option<f64>> }
@@ -10,7 +10,7 @@ namespace checks.pptx
 @derive(std.Json) struct Deck { slides: Vec<Slide>, layouts: Vec<Layout> }
 @derive(std.Json) struct Done { file: str, refused: str, us: u64, change: Change }
 /// What was done: to which slide, counted from 0, and to which shape. Without a `note`, the deck has nothing to change that way.
-@derive(std.Json) pub struct Change { note: str = "", slide: u64 = 0, shape: str = "", count: u64 = 0, changed: Vec<str> = [] }
+@derive(std.Json) pub struct Change { note: str = "", slide: u64 = 0, shape: str = "", count: u64 = 0, changed: Vec<str> = [], from: str = "", left: Vec<str> = [] }
 
 /// A text with a break as U+000B, as python-pptx writes it, and without slide numbers.
 fn words(text: pptx_blood.Text) -> str {
@@ -119,6 +119,48 @@ fn change(op: str, move file: Vec<u8>, mut c: Change) -> Vec<u8> fails { pptx_bl
     let done = d.finish(kind)?
     c.changed = done.changed_parts.clone()
     done.file.clone()
+}
+
+/// A deck without slides, whose master nobody else has.
+pub fn small_deck() -> pptx_blood.Deck fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let c = pptx_blood.Rgb { red: 1, green: 2, blue: 3 }
+    let (wide, high) = (emu(12192000), emu(6858000))
+    let layouts: Vec<pptx_blood.NewLayout> = []
+    if pptx_blood.Area.of(emu(0), emu(0), wide, emu(900000)) is .Some(area) { layouts.push(pptx_blood.NewLayout { name: "Small", places: [pptx_blood.NewPlace { kind: .Title, area }] }) }
+    pptx_blood.Deck.blank(pptx_blood.DeckLook {
+        name: "Small", width: wide, height: high, title_font: "Arial", body_font: "Arial", layouts,
+        colors: pptx_blood.ThemeColors { text1: c, background1: c, text2: c, background2: c, link: c, followed_link: c, accents: pptx_blood.Accents { one: c, two: c, three: c, four: c, five: c, six: c } },
+        about: pptx_blood.About { title: "Small", creator: "checks", time: std.time.Timestamp { ns: 1798113600000000000 } },
+    })?
+}
+
+/// Takes the slides of the next deck that has any, in its look with `take` and in the one of the first deck with `adapt`. With `half` it takes every
+/// second one, so that links lead to slides that stay. A deck in the other form of the standard is passed over.
+fn take(op: str, files: Vec<str>, at: u64, mut c: Change) -> Vec<u8> needs { std.sys.Fs } fails { pptx_blood.FileRefusal, pptx_blood.ChangeRefusal } {
+    let d = pptx_blood.Deck.open(std.sys.Fs.read(files[at]) ?? [], pptx_blood.Limits {})?
+    for step in 1..files.len() {
+        let path = files[(at + step) % files.len()]
+        let other: Option<pptx_blood.Deck> = try pptx_blood.Deck.open(std.sys.Fs.read(path) ?? [], pptx_blood.Limits {})
+        let .Some(other) = other else { continue }
+        let all = other.slides()
+        if all.is_empty() { continue }
+        let slides: Vec<pptx_blood.SlideId> = []
+        for i in 0..all.len() { if i % 2 == 0 || !op.ends_with("half") { slides.push(all[i]) } }
+        let look: pptx_blood.TakenLook = if op.starts_with("take") { .Source } else { .Destination }
+        c.slide = d.slides().len()
+        c.from = path.clone()
+        let taken = try { d.take_slides(other, slides, look)? } catch {
+            pptx_blood.ChangeRefusal { code, slide, shape, message } => { if code == .OtherForm { continue }; fail pptx_blood.ChangeRefusal { code, slide, shape, message } },
+            pptx_blood.FileRefusal { code, part, at, message } => fail pptx_blood.FileRefusal { code, part, at, message },
+        }
+        c.note = op.clone()
+        c.count = taken.slides.len()
+        for x in taken.left_out { c.left.push("${x.slide ?? 0} ${x.kind} ${x.name}") }
+        let done = d.finish(.AsItWas)?
+        c.changed = done.changed_parts.clone()
+        return done.file.clone()
+    }
+    []
 }
 
 /// Other numbers for a chart: a new name and new values, or one more row and column, or one less. `c.note` has each refusal, and `c.count` says how
@@ -303,7 +345,7 @@ fn every(move file: Vec<u8>, mut c: Change) fails { pptx_blood.FileRefusal, pptx
     let before: Option<pptx_blood.SlideId> = .None
     for slide in d.slides() { if before == .Some(slide) { continue }; before = .Some(slide); if (try { c.count += d.read(slide)?.shapes.len(); true } catch { pptx_blood.FileRefusal { .. } => false, pptx_blood.ChangeRefusal { .. } => false }) == false { c.shape = "unread" } }
     let picture = d.add_picture(PNG)?
-    for step in ["words", "twice", "paragraphs", "cell", "picture", "fill", "notes", "next", "shapes", "place", "section", "copy", "delete", "move", "add", "remove", "charts", "numbers", "grow", "shrink"] {
+    for step in ["words", "twice", "paragraphs", "cell", "picture", "fill", "notes", "next", "shapes", "place", "section", "copy", "delete", "move", "add", "remove", "charts", "numbers", "grow", "shrink", "take", "adapt"] {
         try { one_of_each(mut d, step, picture)? } catch {
             pptx_blood.FileRefusal { code, .. } => c.changed.push("$step ${code.name()}"),
             pptx_blood.ChangeRefusal { code, .. } => c.changed.push("$step ${code.name()}"),
@@ -347,6 +389,8 @@ fn one_of_each(mut d: pptx_blood.Deck, step: str, picture: pptx_blood.MediaId) f
         "delete" => { d.delete_slide(first)?; d.delete_slide(d.slides()[0])? },
         "move" => d.move_slide(slides[slides.len() - 1], 0)?,
         "add" => { let c = Change {}; add(mut d, mut c)? },
+        "take" => { let new = small_deck()?; let _ = new.take_slides(d, [first], .Source)? },
+        "adapt" => { let new = small_deck()?; let _ = new.take_slides(d, [first], .Destination)? },
         _ => for shape in d.read(first)?.shapes {
             if step == "words" && shape.holds is .Text(_) { d.set_text(shape.id, "a\nb\nc")?; return }
             if step == "twice" && shape.holds is .Text(_) { let lines = "a"; for _ in 0..12 { lines = "$lines\n$lines" }; d.set_text(shape.id, lines)?; return }
@@ -386,8 +430,10 @@ pub fn run(args: Vec<str>) -> u8 needs { checks.main.Processor, std.sys.Fs, std.
     if args[0] == "copies" { return checks.deck_cost.run_copies(args[1..args.len()])? }
     if args[0] == "most" { return checks.deck_cost.run_most(args[1..args.len()])? }
     let (op, folder) = (args[0].clone(), args[1].clone())
+    let files = args.slice(2, args.len())
     for i in 2..args.len() {
-        let file = std.sys.Fs.read(args[i])?
+        let is_take = op.starts_with("take") || op.starts_with("adapt")
+        let file: Vec<u8> = if is_take { [] } else { std.sys.Fs.read(args[i])? }
         // The time of the processor, because a busy computer makes the clock say anything.
         let start = checks.main.processor_time()
         let refused = ""
@@ -398,7 +444,7 @@ pub fn run(args: Vec<str>) -> u8 needs { checks.main.Processor, std.sys.Fs, std.
                 pptx_blood.FileRefusal { code, message, .. } => refused = "${code.name()}: $message",
                 pptx_blood.ChangeRefusal { code, message, .. } => refused = "${code.name()}: $message",
             },
-            _ => try { out = change(op, move file, mut done)? } catch {
+            _ => try { out = if is_take { take(op, files, i - 2, mut done)? } else { change(op, move file, mut done)? } } catch {
                 pptx_blood.FileRefusal { code, message, .. } => refused = "${code.name()}: $message",
                 pptx_blood.ChangeRefusal { code, message, .. } => refused = "${code.name()}: $message",
             },

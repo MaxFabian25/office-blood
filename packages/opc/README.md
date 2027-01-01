@@ -35,6 +35,7 @@ fn sheet_names(move file: Vec<u8>) -> Vec<str> fails { opc.Refused } {
 | Take away many at once      | `Change.remove_all` and `Change.unrelate_all`                                                        |
 | Say what you changed        | `Change.finish_with_names`, which gives the file and the names of the parts that are different in it |
 | Copy a part                 | `Change.free_name`, `packed`, `content_type`, `add_packed` and `copy_relations`                      |
+| Take one from another file  | The same, with `take_relations` in place of `copy_relations`                                         |
 | Give a part another type    | `Change.retype`, as when a template becomes a presentation                                           |
 | Read what you changed       | `Change.bytes`, `Change.xml`, `Change.relations`, and `Change.before` for the old file               |
 | Write a new one             | `Change.fresh` or `Change.fresh_within`, and then the same                                           |

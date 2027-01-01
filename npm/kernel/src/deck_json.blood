@@ -312,7 +312,22 @@ pub enum DeckChange {
     MoveSlide { slide: OrText<SlideRef>, to: u32 }
     AddSlide { slide: NewSlide, @std.Json(rename: "as") as_name: Option<str> = .None }
     StartSection { slide: OrText<SlideRef>, name: str, id: Option<str> = .None }
+    /// `deck` names one of the other decks of the call. Without `slides`, all of its slides come, and `as_names` has a name for each new one.
+    TakeSlides { deck: str, slides: Option<Vec<OrText<SlideRef>>> = .None, look: TakenLook, @std.Json(rename: "as") as_names: Vec<str> = [] }
 }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum TakenLook { Source, Destination }
+
+/// What didn't come along with the slides of the change at this place.
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Eq, Show)
+pub struct LeftOut { change: u64, @std.Json(omit_empty) slide: Option<u32>, kind: LeftKind, name: str }
+
+@std.Json(rename_all: "camelCase")
+@derive(std.Json, Copy, Eq, Show)
+pub enum LeftKind { Comments, Link, CustomShow, Macro, Section, Font, TableStyle, LetterSize, LetterLook }
 
 @std.Json(rename_all: "camelCase", deny_unknown_fields)
 @derive(std.Json, Eq, Show)
