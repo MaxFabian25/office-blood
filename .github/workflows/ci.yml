@@ -20,10 +20,13 @@ concurrency:
 jobs:
   # Anybody can open a pull request here, so every job runs on GitHub's own machines and gets no secret.
   verify:
-    name: Verify on ${{ matrix.target }}
+    name: Verify on ${{ matrix.target }}${{ matrix.part != 'all' && format(' ({0})', matrix.part) || '' }}
     strategy:
       fail-fast: false
       matrix:
+        target: [linux-x64, linux-arm64, macos-arm64]
+        # A pull request shares its tests between two machines of each system. `scripts/affected.ts` says which ones each part has.
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["decks", "others"]' || '["all"]') }}
         include:
           - target: linux-x64
             runner: ubuntu-24.04
@@ -64,11 +67,13 @@ jobs:
           key: blood-store-${{ matrix.target }}-${{ hashFiles('scripts/blood.ts') }}-${{ hashFiles('**/*.blood') }}
           restore-keys: blood-store-${{ matrix.target }}-${{ hashFiles('scripts/blood.ts') }}-
       - run: bun run check && bun run format:check
+        if: matrix.part != 'decks'
         env:
           BLOOD_DB: ${{ runner.temp }}/blood-store
       # A pull request runs what its change can affect, and every other run everything, also the slow tests with their largest files.
       - run: bunx --no-install effect-config tests
         env:
+          PART: ${{ matrix.part }}
           BLOOD_DB: ${{ runner.temp }}/blood-store
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.ref == 'refs/heads/main' && steps.store.outputs.cache-hit != 'true'
