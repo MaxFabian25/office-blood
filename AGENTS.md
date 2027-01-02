@@ -143,7 +143,7 @@ These hold for Blood 0.0.28, and small programs showed the second, the fourth an
 
 ## Before you ask for a review
 
-Reviewers refused several changes here for each of these, and no check finds them. Try each one that your change can meet, on the program itself, and write in the pull request which input you tried. Leave out none in silence.
+Reviewers refused several changes here for each of these. Existing tests cover particular examples. Try a new one for each that your change can meet, on the program itself, and write in the pull request which input you tried. Leave out none in silence.
 
 - **Compare whole names and messages.** For each look at a name, a path or a message, try one that only begins, ends or looks like the one you mean. A folder called "problem with content" isn't an offer to repair, and neither is "cannot repair" (#8, #20, #25).
 - **Own what you close, stop or delete.** A program of the user can look like the one that you started. Start a second one of the same kind, and a file of the same name that appears while yours runs, and see that both are still there afterwards (#8, #20, #25).
@@ -151,7 +151,7 @@ Reviewers refused several changes here for each of these, and no check finds the
 - **Count the whole run.** A budget or a deadline must not begin again for each slide, sheet or program, and a stand-in that you start has to end with the test (#18, #26).
 - **Give a check nothing to check.** With an empty folder, one file missing or a report cut short, it has to fail and not say "0 of 0" (#8, #18, #20, #25).
 - **Find the input that makes each sentence false.** Take every "only", "never" and "each" in the README, a comment and the pull request, and run the case that it leaves out (#18).
-- **See a new test fail without the change,** and take what it expects from Office, never from our own answer (#25).
+- **See a new test fail without the change.** Take what it expects from Office where the package follows Office, and from the package's stated rule elsewhere, never from the program's output (#25, #26).
 
 ## Design principles
 
